@@ -2,7 +2,6 @@ package metadata
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -33,19 +32,12 @@ func hostGet(r *gin.Engine, path, peer string, headers map[string]string) (int, 
 // matches).
 func TestAmbiguousAddressIdentifiesNoInstance_DB(t *testing.T) {
 	requireDB(t)
-	ctx := context.Background()
 	const addr = "198.51.100.30"
 	n := seedMDNetwork(t)
 	a := seedInstance(t, nil)
 	b := seedInstance(t, nil)
 	for _, inst := range []string{a, b} {
-		var portID string
-		if err := testPool.QueryRow(ctx,
-			`INSERT INTO ports (project_id, network_id, device_id, device_owner, fixed_ips) VALUES ($1, $2, $3, 'compute:nova', $4::jsonb) RETURNING id`,
-			seededProjectID, n, inst, fmt.Sprintf(`[{"ip_address":%q}]`, addr)).Scan(&portID); err != nil {
-			t.Fatalf("seed port for %s: %v", inst, err)
-		}
-		t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM ports WHERE id = $1`, portID) })
+		seedGuestPort(t, seededProjectID, n, inst, addr)
 	}
 	code, body := networkGet(newMetadataTestRouter(), n, "/latest/meta-data/instance-id", addr, nil)
 	if code != http.StatusNotFound {
@@ -86,13 +78,7 @@ func TestGuestCannotClaimAnotherProjectsInstance_DB(t *testing.T) {
 	}
 	t.Cleanup(func() { testPool.Exec(ctx, "DELETE FROM projects WHERE id=$1", attacker) })
 
-	var portID string
-	if err := testPool.QueryRow(ctx,
-		`INSERT INTO ports (project_id, network_id, device_id, device_owner, fixed_ips) VALUES ($1, $2, $3, 'compute:nova', $4::jsonb) RETURNING id`,
-		attacker, n, victim, fmt.Sprintf(`[{"ip_address":%q}]`, "198.51.100.21")).Scan(&portID); err != nil {
-		t.Fatalf("seed attacker port: %v", err)
-	}
-	t.Cleanup(func() { testPool.Exec(ctx, "DELETE FROM ports WHERE id=$1", portID) })
+	seedGuestPort(t, attacker, n, victim, "198.51.100.21")
 
 	code, body := networkGet(newMetadataTestRouter(), n, "/latest/meta-data/instance-id", "198.51.100.21", nil)
 	if code != http.StatusNotFound {
