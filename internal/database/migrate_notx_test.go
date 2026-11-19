@@ -24,7 +24,7 @@ const notxMarker = foreignKeysOffMarker
 
 // notxBaseline is a SQLite baseline with a parent table that a child references.
 var notxBaseline = map[string]string{
-	"001_baseline.sqlite.up.sql": `
+	"001_baseline.sqlite.up.sql": appliedMigrationsDDL[SQLite] + `
 CREATE TABLE parent (id TEXT PRIMARY KEY, name TEXT NOT NULL, UNIQUE (name)) STRICT;
 CREATE TABLE child (id TEXT PRIMARY KEY, parent_id TEXT NOT NULL REFERENCES parent(id) ON DELETE CASCADE) STRICT;
 INSERT INTO parent (id, name) VALUES ('p1', 'a'), ('p2', 'b');
@@ -103,9 +103,10 @@ func TestForeignKeysOffMarkerRebuildsAReferencedTable(t *testing.T) {
 		t.Fatal(err)
 	}
 	db.Close()
-	if err := MigrateDown(url, dir); err != nil {
-		t.Fatalf("down: %v", err)
-	}
+	// The fixture has the shape of the pre-squash history the marker serves, without
+	// applied_migrations, which the state check refuses to take down; the migrator below is the
+	// same, the SQLite driver's marker handling included.
+	migrateFolderNoChecks(t, url, os.DirFS(dir), 1)
 	if n := notxCount(t, path, `SELECT count(*) FROM child`); n != 2 {
 		t.Fatalf("%d child rows after the down rebuild; want both kept", n)
 	}
@@ -158,15 +159,10 @@ func TestForeignKeysOffMarkerChecksForeignKeys(t *testing.T) {
 // cascade the rebuild's DROP TABLE through the referencing rows, and succeed.
 func TestForeignKeysOffMarkerOnlyOnTheFirstLine(t *testing.T) {
 	t.Run("after a byte-order mark", func(t *testing.T) {
-		dir, url, path := notxFolder(t, map[string]string{
-			"002_rebuild.sqlite.up.sql":   "\ufeff" + notxMarker + "\n" + notxRebuild,
-			"002_rebuild.sqlite.down.sql": notxMarker + "\n" + notxRebuild,
-		})
-		if err := MigrateUp(url, dir); err != nil {
-			t.Fatalf("up: %v", err)
-		}
-		if n := notxCount(t, path, `SELECT count(*) FROM child`); n != 2 {
-			t.Errorf("%d child rows after the rebuild; want both kept", n)
+		// Read on the marker check itself: no folder a reader accepts holds a migration that starts
+		// with one, since its first line must be a comment (verifyUp).
+		if marked, err := hasForeignKeysOffMarker([]byte("\ufeff" + notxMarker + "\n" + notxRebuild)); !marked || err != nil {
+			t.Errorf("hasForeignKeysOffMarker after a byte-order mark = %v, %v; want the marker read", marked, err)
 		}
 	})
 	for name, body := range map[string]string{
@@ -228,7 +224,7 @@ func TestForeignKeysOffMarkerIgnoredByPostgres(t *testing.T) {
 	}
 	url := scratchPostgres(t, env, "lightstack_notx_"+strings.ReplaceAll(uuid.NewString()[:8], "-", ""))
 	dir := writeMigrations(t, map[string]string{
-		"001_init.up.sql":   notxMarker + "\nCREATE TABLE notx_ok (id TEXT PRIMARY KEY);\n",
+		"001_init.up.sql":   notxMarker + "\n" + appliedMigrationsDDL[Postgres] + "CREATE TABLE notx_ok (id TEXT PRIMARY KEY);\n",
 		"001_init.down.sql": "DROP TABLE notx_ok;",
 		"002_half.up.sql":   notxMarker + "\nCREATE TABLE notx_half (id TEXT);\nCREATE TABLE notx_half (id TEXT);\n",
 		"002_half.down.sql": "DROP TABLE notx_half;",
