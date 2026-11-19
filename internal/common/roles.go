@@ -8,12 +8,12 @@ import (
 
 // RoleManager is a project's manager, upstream's persona between member and administrator. Where
 // upstream's policy gives an attribute to an administrator or the project's manager, Lightstack's
-// does too: a floating IP's chosen address (SPEC-033 T183). Migration 002 does not seed it;
+// does too: a floating IP's chosen address (SPEC-033 T183). The baseline, `001`, does not seed it;
 // an operator who wants project managers creates the role and assigns it on the project.
 const RoleManager = "manager"
 
 // RoleAdmin is the administrative role. It and RoleManager are the roles Lightstack gates behavior
-// on, so they get constants while `member` and `reader` (also seeded by migration 002)
+// on, so they get constants while `member` and `reader` (seeded beside admin by the baseline, `001`)
 // do not — nothing checks them. Roles are not a closed set: the roles table is
 // unconstrained and operators may define their own, so each is a name for a
 // role the code depends on, not an enumeration of what may exist.

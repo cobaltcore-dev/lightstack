@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/golang-migrate/migrate/v4"
+	migratedb "github.com/golang-migrate/migrate/v4/database"
 	_ "github.com/golang-migrate/migrate/v4/database/postgres"
 	migratesqlite "github.com/golang-migrate/migrate/v4/database/sqlite"
 	"github.com/golang-migrate/migrate/v4/source"
@@ -16,10 +17,16 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-// MigrationInfo contains migration status information
+// MigrationInfo contains migration status information: the version golang-migrate records, whether
+// it is dirty, and what that version is. A refused state comes back as GetMigrationStatus's error.
 type MigrationInfo struct {
 	Version uint
 	Dirty   bool
+	// Kind says what the recorded version is (FR-022): "none (empty database)", the baseline, a
+	// release migration ("release v0.8.0") or the open release migration of a build between
+	// releases. It is empty for a version the migrations do not hold: a pre-squash database, or
+	// one a newer Lightstack migrated.
+	Kind string
 }
 
 // withMigrator runs fn with a migrator for the backend dbURL selects, reading the
@@ -30,11 +37,18 @@ type MigrationInfo struct {
 // settings — never the pool itself, because closing the migrator closes its connection —
 // and under the migration file lock for the whole run (FR-030), since golang-migrate's
 // SQLite driver locks within one process only.
-// withMigrator opens the migrator for dbURL and runs fn. create tells the SQLite side
-// whether to create a missing database: true for commands that establish a schema (up,
-// goto, reset), false for commands that inspect or roll one back (status, down, force), so
-// a mistyped path is an error rather than a new empty database stamped with a version.
-func withMigrator(dbURL, migrationsPath string, create bool, fn func(m *migrate.Migrate) error) error {
+//
+// create tells the SQLite side whether to create a missing database: true for commands that
+// establish a schema (up, goto, reset), false for commands that inspect or roll one back (status,
+// down, force), so a mistyped path is an error rather than a new empty database stamped with a
+// version.
+//
+// check, unless nil, reads the database's state each time an operation of fn takes the migration
+// lock, while it holds it, and its error refuses the operation. So a migration proceeds from the
+// state check read, never from one another migrator left while this one waited for the lock
+// (FR-020). A refusal comes back as check returned it, however fn wrapped it.
+func withMigrator(dbURL, migrationsPath string, create bool, check func(dbURL, migrationsPath string) error,
+	fn func(m *migrate.Migrate) error) error {
 	backend, err := ParseURL(dbURL)
 	if err != nil {
 		return err
@@ -43,19 +57,73 @@ func withMigrator(dbURL, migrationsPath string, create bool, fn func(m *migrate.
 	if err != nil {
 		return err
 	}
-	m, cleanup, err := newMigrator(backend, dbURL, src, create)
+	var locked func() error
+	if check != nil {
+		locked = func() error { return check(dbURL, migrationsPath) }
+	}
+	m, cleanup, err := newMigrator(backend, dbURL, src, create, locked)
 	if err != nil {
 		_ = src.Close() // the migrator never took ownership; close the source here
 		return err
 	}
 	defer cleanup()
-	return fn(m)
+	return stateRefusal(fn(m))
+}
+
+// stateRefusal returns the refusal of the database's state that err carries — a *PreSquashError, a
+// *StaleError or a *NewerError, however the operation that met it wrapped it — or err itself. A refusal names its
+// cause and the way out; "failed to run migrations" in front of it would only repeat the caller's
+// own prefix.
+func stateRefusal(err error) error {
+	var p *PreSquashError
+	if errors.As(err, &p) {
+		return p
+	}
+	var s *StaleError
+	if errors.As(err, &s) {
+		return s
+	}
+	var n *NewerError
+	if errors.As(err, &n) {
+		return n
+	}
+	return err
+}
+
+// lockCheckedDriver is a golang-migrate database driver whose Lock runs check once it holds the
+// migration lock (withMigrator).
+type lockCheckedDriver struct {
+	migratedb.Driver
+	check func() error
+}
+
+// checkedLock returns drv with check run under its lock, or drv itself when check is nil.
+func checkedLock(drv migratedb.Driver, check func() error) migratedb.Driver {
+	if check == nil {
+		return drv
+	}
+	return &lockCheckedDriver{Driver: drv, check: check}
+}
+
+// Lock takes the migration lock, then runs the check. A refusal releases the lock again and is
+// returned, so the operation that asked for the lock does not run.
+func (d *lockCheckedDriver) Lock() error {
+	if err := d.Driver.Lock(); err != nil {
+		return err
+	}
+	if err := d.check(); err != nil {
+		if unlockErr := d.Unlock(); unlockErr != nil {
+			return errors.Join(err, unlockErr)
+		}
+		return err
+	}
+	return nil
 }
 
 // newMigrationSource reads the migrations folder through backend's view (migrate_view.go) as a
 // golang-migrate source.
 func newMigrationSource(migrationsPath string, backend Backend) (source.Driver, error) {
-	view, err := newMigrationView(os.DirFS(migrationsPath), backend)
+	view, err := newCheckedView(os.DirFS(migrationsPath), backend)
 	if err != nil {
 		return nil, err
 	}
@@ -67,17 +135,23 @@ func newMigrationSource(migrationsPath string, backend Backend) (source.Driver, 
 }
 
 // newMigrator builds a migrator for backend over src and returns a cleanup that closes it (and, on
-// SQLite, releases the migration lock). On error src is left for the caller to close.
-func newMigrator(backend Backend, dbURL string, src source.Driver, create bool) (*migrate.Migrate, func(), error) {
+// SQLite, releases the migration lock). check, unless nil, runs under the migration lock
+// (withMigrator). On error src is left for the caller to close.
+func newMigrator(backend Backend, dbURL string, src source.Driver, create bool, check func() error) (*migrate.Migrate, func(), error) {
 	switch backend {
 	case Postgres:
-		m, err := migrate.NewWithSourceInstance("iofs", src, dbURL)
+		drv, err := migratedb.Open(dbURL)
 		if err != nil {
+			return nil, nil, fmt.Errorf("failed to create migrator: %w", err)
+		}
+		m, err := migrate.NewWithInstance("iofs", src, "postgres", checkedLock(drv, check))
+		if err != nil {
+			_ = drv.Close()
 			return nil, nil, fmt.Errorf("failed to create migrator: %w", err)
 		}
 		return m, func() { closeMigrator(m) }, nil
 	case SQLite:
-		return newSQLiteMigrator(dbURL, src, create)
+		return newSQLiteMigrator(dbURL, src, create, check)
 	default:
 		return nil, nil, fmt.Errorf("database backend %q is not supported", backend)
 	}
@@ -85,8 +159,9 @@ func newMigrator(backend Backend, dbURL string, src source.Driver, create bool) 
 
 // newSQLiteMigrator opens a dedicated SQLite connection under the migration lock and builds a
 // migrator over it. create tells whether a missing file is created (up/goto/reset) or an error
-// (status/down/force), so a mistyped path is not stamped with a version.
-func newSQLiteMigrator(dbURL string, src source.Driver, create bool) (*migrate.Migrate, func(), error) {
+// (status/down/force), so a mistyped path is not stamped with a version. check, unless nil, runs
+// each time an operation takes golang-migrate's lock, which the file lock already serialises.
+func newSQLiteMigrator(dbURL string, src source.Driver, create bool, check func() error) (*migrate.Migrate, func(), error) {
 	path, err := sqlitePathFromURL(dbURL)
 	if err != nil {
 		return nil, nil, err
@@ -116,7 +191,7 @@ func newSQLiteMigrator(dbURL string, src source.Driver, create bool) (*migrate.M
 		return nil, nil, fmt.Errorf("failed to create migrator: %w", err)
 	}
 	// A file marked "-- lightstack:foreign-keys-off" runs with foreign keys off (migrate_notx.go).
-	m, err := migrate.NewWithInstance("iofs", src, "sqlite", &sqliteMigrationDriver{Driver: drv, db: db})
+	m, err := migrate.NewWithInstance("iofs", src, "sqlite", checkedLock(&sqliteMigrationDriver{Driver: drv, db: db}, check))
 	if err != nil {
 		_ = drv.Close()
 		unlock()
@@ -132,76 +207,41 @@ func closeMigrator(m *migrate.Migrate) {
 	}
 }
 
-// RefuseBelowBaseline refuses a SQLite target version below the baseline, where the SQLite schema
-// does not exist (contracts/migrations.md). Exported so lightstack-migrate can refuse goto/force
-// before it prompts for a destructive confirmation.
-func RefuseBelowBaseline(dbURL, migrationsPath string, version int) error {
-	if backend, err := ParseURL(dbURL); err != nil || backend != SQLite {
-		return err
-	}
-	baseline, err := baselineVersion(os.DirFS(migrationsPath))
+// GetMigrationStatus returns the current migration version, dirty state and database state, all from
+// one read of the database (inspectDatabase), so the refusal it returns is the one its version calls
+// for (FR-022). It opens no migrator: it neither waits for the migration lock nor creates
+// golang-migrate's version table in a database that has none. For a database migrated before the
+// squash it returns both the info and the *PreSquashError, so status can show the version and say
+// why it cannot go on (FR-011).
+func GetMigrationStatus(dbURL, migrationsPath string) (*MigrationInfo, error) {
+	in, err := inspectDatabase(dbURL, migrationsPath)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if version >= 0 && uint64(version) < baseline {
-		return fmt.Errorf("SQLite starts at its baseline %03d; version %d is below it", baseline, version)
+	if in.missing != "" {
+		// status creates nothing; it reports the file it did not find.
+		return &MigrationInfo{}, &MissingDatabaseError{Path: in.missing}
 	}
-	return nil
+	return &MigrationInfo{Version: uint(in.version), Dirty: in.dirty, Kind: in.kind}, in.refusal()
 }
 
-// refuseNewerDatabase refuses a database whose version is above the newest migration in the
-// folder. golang-migrate stops on one too, but as "no migration found for version N: read down
-// …", which does not tell an operator who has just restored a backup what went wrong.
-func refuseNewerDatabase(m *migrate.Migrate, dbURL, migrationsPath string) error {
-	current, _, err := m.Version()
-	if errors.Is(err, migrate.ErrNilVersion) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("failed to get migration version: %w", err)
+// MigrateUp applies all pending migrations. A database newer than every migration this binary
+// carries — one restored from a newer Lightstack's backup — is refused by name (SPEC-030 FR-008),
+// as CheckDatabaseState refuses it: golang-migrate would stop on it as "no migration found for
+// version N: read down …", which does not tell an operator what went wrong.
+func MigrateUp(dbURL, migrationsPath string) error {
+	if err := CheckDatabaseState(dbURL, migrationsPath); err != nil {
+		return err
 	}
 	backend, err := ParseURL(dbURL)
 	if err != nil {
 		return err
 	}
-	return refuseNewerVersion(uint64(current), migrationsPath, backend)
-}
-
-// refuseNewerVersion refuses a database version above the newest migration in backend's view of the
-// folder, naming both: the database was written by a newer Lightstack (SPEC-030 FR-008).
-func refuseNewerVersion(version uint64, migrationsPath string, backend Backend) error {
-	view, err := newMigrationView(os.DirFS(migrationsPath), backend)
+	open, err := assembleOpen(os.DirFS(migrationsPath), backend)
 	if err != nil {
 		return err
 	}
-	if latest := view.latestVersion(); version > latest {
-		return fmt.Errorf("the database is at migration version %d, but this Lightstack knows versions up to %d: "+
-			"it was written by a newer Lightstack. Run that version, or restore a backup this one wrote", version, latest)
-	}
-	return nil
-}
-
-// GetMigrationStatus returns current migration version and dirty state
-func GetMigrationStatus(dbURL, migrationsPath string) (*MigrationInfo, error) {
-	var info *MigrationInfo
-	err := withMigrator(dbURL, migrationsPath, false, func(m *migrate.Migrate) error {
-		version, dirty, err := m.Version()
-		if err != nil && !errors.Is(err, migrate.ErrNilVersion) {
-			return fmt.Errorf("failed to get migration version: %w", err)
-		}
-		info = &MigrationInfo{Version: version, Dirty: dirty}
-		return nil
-	})
-	return info, err
-}
-
-// MigrateUp applies all pending migrations. A database newer than every migration this binary
-// carries — one restored from a newer Lightstack's backup — is refused by name (SPEC-030 FR-008).
-func MigrateUp(dbURL, migrationsPath string) error {
-	return withMigrator(dbURL, migrationsPath, true, func(m *migrate.Migrate) error {
-		if err := refuseNewerDatabase(m, dbURL, migrationsPath); err != nil {
-			return err
-		}
+	return withMigrator(dbURL, migrationsPath, true, CheckDatabaseState, func(m *migrate.Migrate) error {
 		log.Info().Msg("Running database migrations...")
 		if err := m.Up(); err != nil {
 			if errors.Is(err, migrate.ErrNoChange) {
@@ -212,14 +252,22 @@ func MigrateUp(dbURL, migrationsPath string) error {
 		}
 		version, _, _ := m.Version()
 		log.Info().Uint("version", version).Msg("Migrations applied successfully")
+		// A build between releases applied fragments no release has frozen yet (FR-018): when they
+		// change, the database has to be recreated.
+		if open != nil && uint64(version) == open.version {
+			log.Warn().Uint("version", version).Msgf("applied the open release migration %03d (unreleased)", version)
+		}
 		return nil
 	})
 }
 
-// MigrateDown rolls back one migration. On SQLite the last step down runs the baseline's
-// down file and leaves an empty database.
+// MigrateDown rolls back one migration. The last step down runs the baseline's down file and
+// leaves an empty database.
 func MigrateDown(dbURL, migrationsPath string) error {
-	return withMigrator(dbURL, migrationsPath, false, func(m *migrate.Migrate) error {
+	if err := CheckDatabaseState(dbURL, migrationsPath); err != nil {
+		return err
+	}
+	return withMigrator(dbURL, migrationsPath, false, CheckDatabaseState, func(m *migrate.Migrate) error {
 		currentVersion, _, err := m.Version()
 		if err != nil {
 			if errors.Is(err, migrate.ErrNilVersion) {
@@ -237,13 +285,12 @@ func MigrateDown(dbURL, migrationsPath string) error {
 	})
 }
 
-// MigrateToVersion migrates to a specific version. On SQLite a version below the
-// baseline is refused.
+// MigrateToVersion migrates to a specific version.
 func MigrateToVersion(dbURL, migrationsPath string, targetVersion uint) error {
-	if err := RefuseBelowBaseline(dbURL, migrationsPath, int(targetVersion)); err != nil {
+	if err := CheckDatabaseState(dbURL, migrationsPath); err != nil {
 		return err
 	}
-	return withMigrator(dbURL, migrationsPath, true, func(m *migrate.Migrate) error {
+	return withMigrator(dbURL, migrationsPath, true, CheckDatabaseState, func(m *migrate.Migrate) error {
 		currentVersion, _, err := m.Version()
 		if err != nil && !errors.Is(err, migrate.ErrNilVersion) {
 			return fmt.Errorf("failed to get current version: %w", err)
@@ -281,7 +328,7 @@ func MigrateReset(dbURL, migrationsPath string) error {
 		if err := emptySQLiteSchema(dbURL); err != nil {
 			return err
 		}
-	} else if err := withMigrator(dbURL, migrationsPath, true, func(m *migrate.Migrate) error {
+	} else if err := withMigrator(dbURL, migrationsPath, true, nil, func(m *migrate.Migrate) error {
 		if err := m.Drop(); err != nil {
 			return fmt.Errorf("failed to drop database: %w", err)
 		}
@@ -363,12 +410,12 @@ func dropSQLiteObjects(ctx context.Context, db *sql.DB) error {
 }
 
 // ForceMigrationVersion sets the migration version without running migrations. Use this
-// to fix dirty state issues. On SQLite a version below the baseline is refused.
+// to fix dirty state issues.
 func ForceMigrationVersion(dbURL, migrationsPath string, version int) error {
-	if err := RefuseBelowBaseline(dbURL, migrationsPath, version); err != nil {
+	if err := CheckForceState(dbURL, migrationsPath); err != nil {
 		return err
 	}
-	return withMigrator(dbURL, migrationsPath, false, func(m *migrate.Migrate) error {
+	return withMigrator(dbURL, migrationsPath, false, CheckForceState, func(m *migrate.Migrate) error {
 		log.Warn().Int("version", version).Msg("Forcing migration version (use with caution)")
 		if err := m.Force(version); err != nil {
 			return fmt.Errorf("failed to force version: %w", err)
@@ -378,16 +425,24 @@ func ForceMigrationVersion(dbURL, migrationsPath string, version int) error {
 	})
 }
 
-// ValidateMigrations checks both backends' views of the migrations folder
-// (contracts/migrations.md): every up migration has its down migration and the reverse,
-// the folder holds exactly one SQLite baseline, and no version appears twice in a view.
+// ValidateMigrations checks the migrations folder (SPEC-032 contracts/migrations-folder.md): its
+// numbered files follow the grammar — the baseline pair at 001, release migrations numbered
+// consecutively from 002, nothing else (validateFolderNames) — and each backend's view passes the
+// checks every reader's does (newCheckedView: regular files, up files that match their checksums),
+// with every up migration paired with its down migration and the reverse, and no version twice.
 func ValidateMigrations(migrationsPath string) error {
 	if _, err := os.Stat(migrationsPath); os.IsNotExist(err) {
 		return fmt.Errorf("migrations directory does not exist: %s", migrationsPath)
 	}
 	src := os.DirFS(migrationsPath)
+	if err := validateFolderNames(src); err != nil {
+		return err
+	}
+	if _, err := readFragments(src); err != nil {
+		return err
+	}
 	for _, b := range []Backend{Postgres, SQLite} {
-		view, err := newMigrationView(src, b)
+		view, err := newCheckedView(src, b)
 		if err != nil {
 			return err
 		}
