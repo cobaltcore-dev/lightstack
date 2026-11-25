@@ -42,7 +42,7 @@ func TestCredentialRolesAreAtomic(t *testing.T) {
 		testPool.Exec(ctx, "DELETE FROM roles WHERE id=$1", roleID)
 		testPool.Exec(ctx, "DELETE FROM users WHERE id=$1", userID)
 	})
-	svc := NewService(failCredentialDB{testPool}, nil, nil)
+	svc := NewService(failCredentialDB{testPool}, nil)
 	r := gin.New()
 	r.POST("/users/:id/application_credentials", func(c *gin.Context) {
 		c.Set("user_id", userID)
