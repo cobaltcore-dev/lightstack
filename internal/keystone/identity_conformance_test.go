@@ -39,8 +39,8 @@ func doReqBody(r *gin.Engine, method, path, body string, headers map[string]stri
 func newIdentityConformanceRouter() (*gin.Engine, *AuthService) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	authSvc := NewAuthService(testPool, "spec031-test-secret", time.Hour, nil)
-	NewService(testPool, authSvc, nil).RegisterRoutes(&r.RouterGroup, func(c *gin.Context) {
+	authSvc := NewAuthService(testPool, "spec031-test-secret", time.Hour)
+	NewService(testPool, authSvc).RegisterRoutes(&r.RouterGroup, func(c *gin.Context) {
 		if roles := c.GetHeader("X-Test-Roles"); roles != "" {
 			c.Set("roles", strings.Split(roles, ","))
 		}
