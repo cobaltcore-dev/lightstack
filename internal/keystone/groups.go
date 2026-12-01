@@ -35,7 +35,7 @@ func (svc *Service) ListGroups(c *gin.Context) {
 	}
 	defer rows.Close()
 
-	var groups []gin.H
+	groups := []gin.H{}
 	for rows.Next() {
 		var id, name, domainID, description string
 		var createdAt time.Time
@@ -316,7 +316,7 @@ func (svc *Service) ListGroupUsers(c *gin.Context) {
 	}
 	defer rows.Close()
 
-	var users []gin.H
+	users := []gin.H{}
 	for rows.Next() {
 		var id, name, domainID string
 		var enabled bool

@@ -25,6 +25,9 @@ func countIn(t *testing.T, body, key string) int {
 	if err := json.Unmarshal(m[key], &arr); err != nil {
 		t.Fatalf("decode %s array: %v", key, err)
 	}
+	if arr == nil {
+		t.Fatalf("%s must be a JSON array, got %s", key, m[key])
+	}
 	return len(arr)
 }
 

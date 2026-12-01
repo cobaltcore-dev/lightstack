@@ -747,8 +747,7 @@ t_end
 
 t_begin keystone.applicationcredential.show.neg
 osc application credential show "$KE_MISSING_ID"
-_ke_assert_failed
-_ke_assert_http 404
+assert_missing_application_credential "$KE_MISSING_ID"
 t_end
 
 t_begin keystone.applicationcredential.delete
@@ -760,14 +759,12 @@ osc application credential delete cli-conf-ke-ac
 assert_rc 0
 # Use the returned id so this proves the API no longer has the credential.
 osc application credential show "$KE_APPLICATION_CREDENTIAL_ID"
-_ke_assert_failed
-_ke_assert_http 404
+assert_missing_application_credential "$KE_APPLICATION_CREDENTIAL_ID"
 t_end
 
 t_begin keystone.applicationcredential.delete.neg
 osc application credential delete "$KE_MISSING_ID"
-_ke_assert_failed
-_ke_assert_http 404
+assert_missing_application_credential "$KE_MISSING_ID"
 t_end
 
 # --- EC2 credentials -----------------------------------------------------------
