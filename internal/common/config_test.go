@@ -797,6 +797,7 @@ func TestShutdownTimeoutFitsInsideTheWriteDeadline(t *testing.T) {
 // every router and DHCP namespace, by its node name. With VXLAN on it must be set; with VXLAN off a
 // node is its own network node whatever the key says.
 func TestLoadConfigNeutronNetworkNode(t *testing.T) {
+	allowInsecureDefaultSecret(t)
 	load := func(t *testing.T, body, env string) *Config {
 		t.Helper()
 		path := filepath.Join(t.TempDir(), "lightstack.yaml")

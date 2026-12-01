@@ -34,6 +34,7 @@ func TestLoadConfigAppliesStatePath(t *testing.T) {
 // SPEC-031 FR-009: in real mode loadConfig refuses a libvirt_uri Lightstack cannot honour,
 // naming it. Stub mode never dials libvirt, so it does not check the value.
 func TestLoadConfigLibvirtURI(t *testing.T) {
+	t.Setenv("LIGHTSTACK_ALLOW_INSECURE_DEFAULT_SECRET", "1")
 	t.Cleanup(func() { paths.SetBase(paths.DefaultBase) })
 	load := func(mode, uri string) error {
 		path := filepath.Join(t.TempDir(), "lightstack.yaml")

@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"os"
 	"time"
-	"strconv"
-	"strings"
 
 	"github.com/golang-migrate/migrate/v4"
 	_ "github.com/golang-migrate/migrate/v4/database/postgres"
@@ -183,34 +181,29 @@ func refuseNewerVersion(version uint64, migrationsPath string, backend Backend) 
 	return nil
 }
 
-// LatestSourceMigrationVersion returns the highest migration version present
-// in migrationsPath, read from the <version>_<name>.up.sql file names — the
-// `lightstack migrate --dry-run` backing. Files that do not match the naming
-// scheme are ignored, matching the file source driver's behavior.
-func LatestSourceMigrationVersion(migrationsPath string) (uint, error) {
-	entries, err := os.ReadDir(migrationsPath)
+// PendingSourceMigrations counts the unapplied migrations in the selected backend's
+// view. SQLite starts at its baseline, so subtracting version numbers would count
+// migrations it never runs. A database written by a newer binary is refused.
+func PendingSourceMigrations(dbURL, migrationsPath string, current uint) (int, uint, error) {
+	backend, err := ParseURL(dbURL)
 	if err != nil {
-		return 0, fmt.Errorf("failed to read migrations directory: %w", err)
+		return 0, 0, err
 	}
-	var latest uint
-	for _, entry := range entries {
-		name := entry.Name()
-		if !strings.HasSuffix(name, ".up.sql") {
-			continue
-		}
-		underscore := strings.IndexByte(name, '_')
-		if underscore <= 0 {
-			continue
-		}
-		version, err := strconv.ParseUint(name[:underscore], 10, 32)
-		if err != nil {
-			continue
-		}
-		if uint(version) > latest {
-			latest = uint(version)
+	view, err := newMigrationView(os.DirFS(migrationsPath), backend)
+	if err != nil {
+		return 0, 0, err
+	}
+	if err := refuseNewerVersion(uint64(current), migrationsPath, backend); err != nil {
+		return 0, 0, err
+	}
+	pending := 0
+	for _, entry := range view.entries {
+		migration, ok := parseMigrationFile(entry.Name())
+		if ok && migration.direction == "up" && migration.version > uint64(current) {
+			pending++
 		}
 	}
-	return latest, nil
+	return pending, uint(view.latestVersion()), nil
 }
 
 // GetMigrationStatus returns current migration version and dirty state

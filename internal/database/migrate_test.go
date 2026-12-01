@@ -303,35 +303,35 @@ func TestMigrateUpRefusesANewerDatabase(t *testing.T) {
 	}
 }
 
-// TestLatestSourceMigrationVersion pins the `lightstack migrate --dry-run`
-// backing: the highest .up.sql version wins, and files that do not follow the
-// <version>_<name>.up.sql naming scheme are ignored like the file source
-// driver ignores them.
-func TestLatestSourceMigrationVersion(t *testing.T) {
-	dir := t.TempDir()
-	files := map[string]string{
-		"001_initial.up.sql":         "",
-		"002_add_servers.up.sql":     "",
-		"002_add_servers.down.sql":   "", // down migrations do not count
-		"10_add_ports.up.sql":        "", // no zero padding required
-		"README.md":                  "", // not a migration
-		"not-a-number_rename.up.sql": "", // malformed version prefix
+// Dry-run counts the backend's actual files, including SQLite's baseline skip.
+func TestPendingSourceMigrations(t *testing.T) {
+	dir := writeMigrations(t, map[string]string{
+		"001_init.up.sql": "", "001_init.down.sql": "",
+		"002_more.up.sql": "", "002_more.down.sql": "",
+		"073_baseline.sqlite.up.sql": "", "073_baseline.sqlite.down.sql": "",
+		"075_tail.up.sql": "", "075_tail.down.sql": "",
+		"080_pg.postgres.up.sql": "", "080_pg.postgres.down.sql": "",
+	})
+	for _, tc := range []struct {
+		url     string
+		current uint
+		pending int
+		latest  uint
+	}{
+		{"postgres://u:p@localhost/test", 0, 4, 80},
+		{"postgres://u:p@localhost/test", 73, 2, 80},
+		{"sqlite:///tmp/test.db", 0, 2, 75},
+		{"sqlite:///tmp/test.db", 73, 1, 75},
+		{"sqlite:///tmp/test.db", 75, 0, 75},
+	} {
+		t.Run(fmt.Sprintf("%s/%d", tc.url, tc.current), func(t *testing.T) {
+			pending, latest, err := PendingSourceMigrations(tc.url, dir, tc.current)
+			if err != nil || pending != tc.pending || latest != tc.latest {
+				t.Fatalf("got %d pending, latest %d, %v; want %d, %d", pending, latest, err, tc.pending, tc.latest)
+			}
+		})
 	}
-	for name, body := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	latest, err := LatestSourceMigrationVersion(dir)
-	if err != nil {
-		t.Fatalf("LatestSourceMigrationVersion: %v", err)
-	}
-	if latest != 10 {
-		t.Errorf("LatestSourceMigrationVersion = %d; want 10", latest)
-	}
-
-	if _, err := LatestSourceMigrationVersion(filepath.Join(dir, "does-not-exist")); err == nil {
-		t.Error("LatestSourceMigrationVersion accepted a missing directory; want error")
+	if _, _, err := PendingSourceMigrations("sqlite:///tmp/test.db", dir, 100); err == nil || !strings.Contains(err.Error(), "newer Lightstack") {
+		t.Fatalf("newer database was not refused: %v", err)
 	}
 }

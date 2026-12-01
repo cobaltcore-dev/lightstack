@@ -53,6 +53,7 @@ var entryPoints = []entryPoint{
 	{"lightstack-migrate", "lightstack-migrate", func(c string) []string {
 		return []string{"up", "-config", c, "-migrations", "../../migrations"}
 	}, 1},
+	{"migrate", "lightstack", func(c string) []string { return []string{"migrate", "--config", c, "--migrations", "../../migrations", "--dry-run"} }, 2},
 }
 
 // outcome is what run observed: the exit code, stderr, both streams combined (the structured log
@@ -71,7 +72,8 @@ func run(t *testing.T, ep entryPoint, url, extra string, env map[string]string) 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, filepath.Join(binDir, ep.bin), ep.args(config)...)
-	cmd.Env = scrubbedEnv(env)
+	// These cases test database and libvirt refusals with minimal config files.
+	cmd.Env = append(scrubbedEnv(env), "LIGHTSTACK_ALLOW_INSECURE_DEFAULT_SECRET=1")
 	var errBuf, outBuf bytes.Buffer
 	cmd.Stderr = &errBuf
 	cmd.Stdout = &outBuf

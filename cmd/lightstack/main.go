@@ -577,6 +577,10 @@ func runMigrate(args []string) int {
 		fmt.Fprintf(os.Stderr, "migrate: failed to load config: %v\n", err)
 		return 2
 	}
+	if err := checkDatabaseConfig(cfg, false); err != nil {
+		fmt.Fprintf(os.Stderr, "migrate: %v\n", err)
+		return 2
+	}
 	middleware.InitLogger(&cfg.Logging)
 
 	if *dryRun {
@@ -589,16 +593,16 @@ func runMigrate(args []string) int {
 			fmt.Fprintln(os.Stderr, "migrate: database is dirty; manual intervention required")
 			return 1
 		}
-		latest, err := database.LatestSourceMigrationVersion(*migrationsDir)
+		pending, latest, err := database.PendingSourceMigrations(cfg.Database.URL, *migrationsDir, status.Version)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "migrate: %v\n", err)
 			return 1
 		}
-		if status.Version >= latest {
+		if pending == 0 {
 			fmt.Println("No migrations to run")
 			return 0
 		}
-		fmt.Printf("%d pending migration(s) (current %d, latest %d)\n", latest-status.Version, status.Version, latest)
+		fmt.Printf("%d pending migration(s) (current %d, latest %d)\n", pending, status.Version, latest)
 		return 0
 	}
 
@@ -638,6 +642,11 @@ func loadConfigForCLI(path string) (*common.Config, error) {
 	cfg, err := common.LoadConfigForCLI(path)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.Nova.LibvirtMode == "real" {
+		if _, err := hypervisor.ParseLibvirtURI(cfg.Nova.LibvirtURI); err != nil {
+			return nil, err
+		}
 	}
 	paths.SetBase(cfg.StatePath)
 	return cfg, nil
