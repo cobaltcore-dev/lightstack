@@ -166,19 +166,19 @@ assert_regex() {
 assert_missing_application_credential() {
     local credential="$1" auth user token code base
     if [[ "$OSC_RC" != 0 ]] && printf '%s' "$OSC_ERR" | grep -Eq "'NoneType' object (is not subscriptable|has no attribute 'id')"; then
-        if ! auth=$("$OSC_BIN" token issue -f json); then
+        if ! auth=$(timeout -k 10 "$OSC_TIMEOUT" "$OSC_BIN" token issue -f json); then
             t_fail "could not authenticate the missing-credential API probe"
             return
         fi
-        user=$(printf '%s' "$auth" | jq -r '.user_id // empty')
-        token=$(printf '%s' "$auth" | jq -r '.id // empty')
-        if [[ -z "$user" || -z "$token" ]]; then
-            t_fail "missing-credential API probe received no user or token"
+        if ! user=$(printf '%s' "$auth" | jq -er '.user_id | select(type == "string" and length > 0)') ||
+           ! token=$(printf '%s' "$auth" | jq -er '.id | select(type == "string" and length > 0)'); then
+            t_fail "missing-credential API probe received invalid authentication JSON"
             return
         fi
         base="$OS_AUTH_URL"
         base="${base%/}"
-        if ! code=$(curl --silent --show-error --max-time "$OSC_TIMEOUT" --output /dev/null --write-out '%{http_code}'             -H "X-Auth-Token: $token" "$base/users/$user/application_credentials/$credential"); then
+        if ! code=$(curl --silent --show-error --max-time "$OSC_TIMEOUT" --output /dev/null --write-out '%{http_code}' \
+            -H "X-Auth-Token: $token" "$base/users/$user/application_credentials/$credential"); then
             t_fail "missing-credential API probe could not reach the server"
             return
         fi

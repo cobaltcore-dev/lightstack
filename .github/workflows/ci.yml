@@ -163,8 +163,8 @@ jobs:
           echo "✅ All Lightstack services are ready"
 
       - name: Run contract tests
-        continue-on-error: true
-        id: contract_tests
+        # Explicit bash enables pipefail: tee must not hide a failed Go test run.
+        shell: bash
         run: |
           cd test/contract && go test -v ./... -count=1 -timeout=10m 2>&1 | tee /tmp/contract_test_output.txt
         env:
@@ -176,49 +176,6 @@ jobs:
           OS_PROJECT_NAME: "default"
           OS_USER_DOMAIN_NAME: "Default"
           OS_PROJECT_DOMAIN_NAME: "Default"
-
-      - name: Check contract test results
-        run: |
-          # Parse test results
-          PASSED=$(grep -c "PASS:" /tmp/contract_test_output.txt || true)
-          FAILED=$(grep -c "FAIL:" /tmp/contract_test_output.txt || true)
-          SKIPPED=$(grep -c "SKIP:" /tmp/contract_test_output.txt || true)
-          TOTAL=$((PASSED + FAILED + SKIPPED))
-
-          if [ $TOTAL -eq 0 ]; then
-            echo "⚠️  Unable to parse test results, using run/fail counts"
-            PASSED=$(grep -c "^--- PASS:" /tmp/contract_test_output.txt || true)
-            FAILED=$(grep -c "^--- FAIL:" /tmp/contract_test_output.txt || true)
-            SKIPPED=$(grep -c "^--- SKIP:" /tmp/contract_test_output.txt || true)
-            TOTAL=$((PASSED + FAILED + SKIPPED))
-          fi
-
-          echo "📊 Contract Test Results:"
-          echo "   Total: $TOTAL"
-          echo "   Passed: $PASSED"
-          echo "   Failed: $FAILED"
-          echo "   Skipped: $SKIPPED"
-
-          if [ $TOTAL -eq 0 ]; then
-            echo "❌ No tests were executed"
-            exit 1
-          fi
-
-          # Calculate pass rate
-          PASS_RATE=$((PASSED * 100 / TOTAL))
-          echo "   Pass Rate: ${PASS_RATE}%"
-
-          # Target: 90% pass rate (258/286 tests)
-          # Acceptable: 85%+ (allows for minor regressions)
-          if [ $PASS_RATE -ge 85 ]; then
-            echo "✅ Contract tests meet quality threshold (${PASS_RATE}% >= 85%)"
-            echo "ℹ️  Current milestone: 90% achieved (258/286)"
-            echo "ℹ️  See CONTRACT_TEST_RESULTS.md for details"
-          else
-            echo "❌ Contract tests below quality threshold (${PASS_RATE}% < 85%)"
-            echo "ℹ️  This indicates a regression from the 90% milestone"
-            exit 1
-          fi
 
       - name: Cleanup
         if: always()
@@ -521,6 +478,9 @@ jobs:
     name: Helm Charts
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      HELM_VERSION: v3.22.1
+      HELM_UNITTEST_VERSION: v1.2.1
 
     steps:
       - name: Checkout code
@@ -528,20 +488,14 @@ jobs:
 
       # Same mechanism as `make install-tools`: the official get-helm-3 script plus the
       # helm-unittest plugin, which `make chart-test` hard-requires (Makefile:103-104).
-      - name: Install Helm and the helm-unittest plugin
+      - name: Install pinned Helm and helm-unittest
         run: |
-          if ! command -v helm >/dev/null 2>&1; then
-            # Downloaded, not piped: the default run shell is `bash -e` without pipefail,
-            # so `curl ... | bash` would swallow a failed download.
-            curl -fsSL -o "$RUNNER_TEMP/get-helm-3" \
-              https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3
-            bash "$RUNNER_TEMP/get-helm-3"
-          fi
-          if ! helm plugin list 2>/dev/null | grep -q '^unittest'; then
-            # helm-unittest ships no provenance file; recent Helm refuses an
-            # unverified plugin unless verification is explicitly skipped.
-            helm plugin install https://github.com/helm-unittest/helm-unittest --verify=false
-          fi
+          export HELM_PLUGINS="$RUNNER_TEMP/helm-plugins"
+          echo "HELM_PLUGINS=$HELM_PLUGINS" >> "$GITHUB_ENV"
+          curl -fsSL -o "$RUNNER_TEMP/get-helm-3" \
+            https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3
+          bash "$RUNNER_TEMP/get-helm-3" --version "$HELM_VERSION"
+          helm plugin install https://github.com/helm-unittest/helm-unittest --version "$HELM_UNITTEST_VERSION"
           helm version --short
 
       # Lints + renders + unit-tests both product charts: charts/lightstack, then
@@ -614,9 +568,7 @@ jobs:
           fi
 
           if [ "${{ needs.contract-tests.result }}" != "success" ]; then
-            echo "⚠️  Contract tests did not pass quality gate"
-            echo "ℹ️  Expected: 90% pass rate (258/286 tests)"
-            echo "ℹ️  See CONTRACT_TEST_RESULTS.md for known gaps"
+            echo "❌ PostgreSQL contract tests failed"
             exit 1
           fi
 
