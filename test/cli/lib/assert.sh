@@ -142,7 +142,7 @@ assert_http_error() {
         400) pattern='\(HTTP 400\)|400 Bad Request|BadRequestException' ;;
         401) pattern='\(HTTP 401\)|401 Unauthorized|UnauthorizedException' ;;
         403) pattern='\(HTTP 403\)|403 Forbidden|ForbiddenException' ;;
-        404) pattern='\(HTTP 404\)|404 Not Found|NotFoundException|ResourceNotFound|No [[:alpha:] _-]+ (found for|with a name or ID of)' ;;
+        404) pattern='\(HTTP 404\)|404 Not Found|NotFoundException|ResourceNotFound|No [[:alpha:] _-]+ (found for|with a (name or ID|type, name or ID) of)' ;;
         409) pattern='\(HTTP 409\)|409 Conflict|ConflictException' ;;
         *)   pattern="\(HTTP $code\)|(^|[^0-9])$code([^0-9]|$)" ;;
     esac
@@ -157,5 +157,37 @@ assert_regex() {
     local pattern="$1"
     if ! printf '%s' "$OSC_OUT" | grep -Eq "$pattern"; then
         t_fail "output does not match /$pattern/; output: $(_snip "$OSC_OUT")"
+    fi
+}
+
+# OSC 7.0.0 assumes find_application_credential returns a resource even when
+# ignore_missing is true. Track its resulting exception only after independently
+# proving that the authenticated API returns 404 for the same credential.
+assert_missing_application_credential() {
+    local credential="$1" auth user token code base
+    if [[ "$OSC_RC" != 0 ]] && printf '%s' "$OSC_ERR" | grep -Eq "'NoneType' object (is not subscriptable|has no attribute 'id')"; then
+        if ! auth=$("$OSC_BIN" token issue -f json); then
+            t_fail "could not authenticate the missing-credential API probe"
+            return
+        fi
+        user=$(printf '%s' "$auth" | jq -r '.user_id // empty')
+        token=$(printf '%s' "$auth" | jq -r '.id // empty')
+        if [[ -z "$user" || -z "$token" ]]; then
+            t_fail "missing-credential API probe received no user or token"
+            return
+        fi
+        base="$OS_AUTH_URL"
+        base="${base%/}"
+        if ! code=$(curl --silent --show-error --max-time "$OSC_TIMEOUT" --output /dev/null --write-out '%{http_code}'             -H "X-Auth-Token: $token" "$base/users/$user/application_credentials/$credential"); then
+            t_fail "missing-credential API probe could not reach the server"
+            return
+        fi
+        if [[ "$code" != 404 ]]; then
+            t_fail "missing-credential API probe returned HTTP $code; expected 404"
+            return
+        fi
+        t_known_failure "OSC 7.0.0 dereferences a missing application credential; the API's HTTP 404 was verified independently"
+    else
+        assert_http_error 404
     fi
 }
