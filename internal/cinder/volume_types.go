@@ -5,15 +5,25 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/cobaltcore-dev/lightstack/internal/database"
+
 	"github.com/cobaltcore-dev/lightstack/internal/common"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/rs/zerolog/log"
 )
 
 // CreateVolumeType creates a new volume type
 func (svc *Service) CreateVolumeType(c *gin.Context) {
+	// Admin-only: volume types, QoS specs and the
+	// manage/unmanage surface shape storage for every tenant and address
+	// host-level backends (upstream: volume_extension:* and
+	// volume_extension:volume_admin_actions:*, all admin_api). Checked before
+	// the body is bound so a non-admin gets 403, not a 400.
+	if !common.RequireAdmin(c, "cinder:CreateVolumeType") {
+		return
+	}
+
 	var req struct {
 		VolumeType struct {
 			Name        string  `json:"name" binding:"required"`
@@ -57,6 +67,15 @@ func (svc *Service) CreateVolumeType(c *gin.Context) {
 
 // UpdateVolumeType updates a volume type
 func (svc *Service) UpdateVolumeType(c *gin.Context) {
+	// Admin-only: volume types, QoS specs and the
+	// manage/unmanage surface shape storage for every tenant and address
+	// host-level backends (upstream: volume_extension:* and
+	// volume_extension:volume_admin_actions:*, all admin_api). Checked before
+	// the body is bound so a non-admin gets 403, not a 400.
+	if !common.RequireAdmin(c, "cinder:UpdateVolumeType") {
+		return
+	}
+
 	typeID := c.Param("id")
 
 	var req struct {
@@ -120,7 +139,22 @@ func (svc *Service) UpdateVolumeType(c *gin.Context) {
 
 // DeleteVolumeType deletes a volume type
 func (svc *Service) DeleteVolumeType(c *gin.Context) {
+	// Admin-only: volume types, QoS specs and the
+	// manage/unmanage surface shape storage for every tenant and address
+	// host-level backends (upstream: volume_extension:* and
+	// volume_extension:volume_admin_actions:*, all admin_api). Checked before
+	// the body is bound so a non-admin gets 403, not a 400.
+	if !common.RequireAdmin(c, "cinder:DeleteVolumeType") {
+		return
+	}
+
 	typeID := c.Param("id")
+
+	// See GetVolumeType: a non-UUID reference must 404, not 500 (SPEC-031).
+	if _, err := uuid.Parse(typeID); err != nil {
+		common.SendError(c, common.NewNotFoundError("volume type"))
+		return
+	}
 
 	result, err := svc.pool.Exec(c.Request.Context(),
 		"DELETE FROM volume_types WHERE id = $1",
@@ -152,7 +186,7 @@ func (svc *Service) ListVolumeTypeExtraSpecs(c *gin.Context) {
 		typeID,
 	).Scan(&extraSpecs)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("volume type"))
 		return
 	}
@@ -171,6 +205,15 @@ func (svc *Service) ListVolumeTypeExtraSpecs(c *gin.Context) {
 
 // CreateVolumeTypeExtraSpecs handles POST /v3/types/:id/extra_specs
 func (svc *Service) CreateVolumeTypeExtraSpecs(c *gin.Context) {
+	// Admin-only: volume types, QoS specs and the
+	// manage/unmanage surface shape storage for every tenant and address
+	// host-level backends (upstream: volume_extension:* and
+	// volume_extension:volume_admin_actions:*, all admin_api). Checked before
+	// the body is bound so a non-admin gets 403, not a 400.
+	if !common.RequireAdmin(c, "cinder:CreateVolumeTypeExtraSpecs") {
+		return
+	}
+
 	typeID := c.Param("id")
 
 	var req struct {
@@ -213,7 +256,7 @@ func (svc *Service) GetVolumeTypeExtraSpecKey(c *gin.Context) {
 		typeID,
 	).Scan(&extraSpecs)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("volume type"))
 		return
 	}
@@ -234,6 +277,15 @@ func (svc *Service) GetVolumeTypeExtraSpecKey(c *gin.Context) {
 
 // UpdateVolumeTypeExtraSpecKey handles PUT /v3/types/:id/extra_specs/:key
 func (svc *Service) UpdateVolumeTypeExtraSpecKey(c *gin.Context) {
+	// Admin-only: volume types, QoS specs and the
+	// manage/unmanage surface shape storage for every tenant and address
+	// host-level backends (upstream: volume_extension:* and
+	// volume_extension:volume_admin_actions:*, all admin_api). Checked before
+	// the body is bound so a non-admin gets 403, not a 400.
+	if !common.RequireAdmin(c, "cinder:UpdateVolumeTypeExtraSpecKey") {
+		return
+	}
+
 	typeID := c.Param("id")
 	key := c.Param("key")
 
@@ -256,7 +308,7 @@ func (svc *Service) UpdateVolumeTypeExtraSpecKey(c *gin.Context) {
 		typeID,
 	).Scan(&extraSpecs)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("volume type"))
 		return
 	}
@@ -296,6 +348,15 @@ func (svc *Service) UpdateVolumeTypeExtraSpecKey(c *gin.Context) {
 
 // DeleteVolumeTypeExtraSpecKey handles DELETE /v3/types/:id/extra_specs/:key
 func (svc *Service) DeleteVolumeTypeExtraSpecKey(c *gin.Context) {
+	// Admin-only: volume types, QoS specs and the
+	// manage/unmanage surface shape storage for every tenant and address
+	// host-level backends (upstream: volume_extension:* and
+	// volume_extension:volume_admin_actions:*, all admin_api). Checked before
+	// the body is bound so a non-admin gets 403, not a 400.
+	if !common.RequireAdmin(c, "cinder:DeleteVolumeTypeExtraSpecKey") {
+		return
+	}
+
 	typeID := c.Param("id")
 	key := c.Param("key")
 
@@ -306,7 +367,7 @@ func (svc *Service) DeleteVolumeTypeExtraSpecKey(c *gin.Context) {
 		typeID,
 	).Scan(&extraSpecs)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("volume type"))
 		return
 	}

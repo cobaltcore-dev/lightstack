@@ -2,38 +2,44 @@ package keystone
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"time"
 
+	"github.com/cobaltcore-dev/lightstack/internal/database"
+
 	"github.com/cobaltcore-dev/lightstack/internal/common"
-	"github.com/cobaltcore-dev/lightstack/pkg/cache"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog/log"
 )
 
 // Service handles Keystone API endpoints
 type Service struct {
-	pool        *pgxpool.Pool
+	pool        database.DB
 	authService *AuthService
-	cache       *cache.Cache
 }
 
 // NewService creates a new Keystone service
-func NewService(pool *pgxpool.Pool, authService *AuthService, cacheInstance *cache.Cache) *Service {
+func NewService(pool database.DB, authService *AuthService) *Service {
 	return &Service{
 		pool:        pool,
 		authService: authService,
-		cache:       cacheInstance,
 	}
 }
 
 // RegisterRoutes registers Keystone routes.
 // Public routes (auth) require no token. Management routes require a valid token.
 func (svc *Service) RegisterRoutes(r *gin.RouterGroup, authMiddleware gin.HandlerFunc) {
+	// Keystone's error envelope is {"error": {...}} (see
+	// common/identity_errors.go): keystoneauth1 — the client behind every
+	// identity command — parses only that shape, and every other body
+	// degrades to "Unrecognized schema in response body." Marked once here so
+	// every route below, plus the auth middleware and panic recovery inside,
+	// renders it.
+	r.Use(common.MarkIdentityErrors)
+
 	v3 := r.Group("/v3")
 
 	// Version discovery — no auth required
@@ -53,7 +59,11 @@ func (svc *Service) RegisterRoutes(r *gin.RouterGroup, authMiddleware gin.Handle
 
 	// All management routes require authentication
 	mgmt := v3.Group("")
-	mgmt.Use(authMiddleware)
+	// Canonicalize well-formed UUID path params after authentication. This keeps
+	// uppercase and compact UUIDs usable on SQLite text columns while leaving
+	// malformed params untouched so in-handler authorization can still return
+	// 403 before its 404 validation.
+	mgmt.Use(authMiddleware, canonicalizeUUIDParams)
 
 	// Malformed UUID path ids (params named "id" or "*_id") get a Keystone-verbatim
 	// 404 before the handler, on every management route EXCEPT the authz-gated ones
@@ -63,19 +73,22 @@ func (svc *Service) RegisterRoutes(r *gin.RouterGroup, authMiddleware gin.Handle
 	val := mgmt.Group("")
 	val.Use(uuidParamMiddleware)
 
-	// Users
-	val.GET("/users", svc.ListUsers)
-	val.POST("/users", svc.CreateUser)
-	val.GET("/users/:id", svc.GetUser)
-	val.PATCH("/users/:id", svc.UpdateUser)
-	mgmt.DELETE("/users/:id", svc.DeleteUser)            // authz-gated (admin)
-	mgmt.POST("/users/:id/password", svc.ChangePassword) // authz-gated (self-or-admin)
-	val.GET("/users/:id/projects", svc.GetUserProjects)
-	val.GET("/users/:id/groups", svc.GetUserGroups)
-	val.POST("/users/:id/application_credentials", svc.CreateApplicationCredential)
-	val.GET("/users/:id/application_credentials", svc.ListApplicationCredentials)
-	val.GET("/users/:id/application_credentials/:cred_id", svc.GetApplicationCredential)
-	val.DELETE("/users/:id/application_credentials/:cred_id", svc.DeleteApplicationCredential)
+	// Users. Authz: reads and writes of the user
+	// collection are admin-only; user-scoped subresources are self-or-admin.
+	// Routes with an authz check sit on `mgmt` and validate ids in-handler so
+	// 403 precedes the 404 (#515, asserted by TestIdentityAuthzPrecedence).
+	val.GET("/users", svc.ListUsers)                                                            // admin-only (in-handler)
+	val.POST("/users", svc.CreateUser)                                                          // admin-only (in-handler)
+	mgmt.GET("/users/:id", svc.GetUser)                                                         // self-or-admin
+	mgmt.PATCH("/users/:id", svc.UpdateUser)                                                    // self-or-admin, admin-only fields
+	mgmt.DELETE("/users/:id", svc.DeleteUser)                                                   // authz-gated (admin)
+	mgmt.POST("/users/:id/password", svc.ChangePassword)                                        // authz-gated (self-or-admin)
+	mgmt.GET("/users/:id/projects", svc.GetUserProjects)                                        // self-or-admin
+	mgmt.GET("/users/:id/groups", svc.GetUserGroups)                                            // self-or-admin
+	mgmt.POST("/users/:id/application_credentials", svc.CreateApplicationCredential)            // self-or-admin
+	mgmt.GET("/users/:id/application_credentials", svc.ListApplicationCredentials)              // self-or-admin
+	mgmt.GET("/users/:id/application_credentials/:cred_id", svc.GetApplicationCredential)       // self-or-admin
+	mgmt.DELETE("/users/:id/application_credentials/:cred_id", svc.DeleteApplicationCredential) // self-or-admin
 	// EC2/S3 credentials — authz-gated (self-or-admin via denyIfNotSelfOrAdmin);
 	// the :id (user) is validated in-handler after that check (SPEC-014 FR-005).
 	mgmt.POST("/users/:id/credentials/OS-EC2", svc.CreateEC2Credential)
@@ -83,36 +96,38 @@ func (svc *Service) RegisterRoutes(r *gin.RouterGroup, authMiddleware gin.Handle
 	mgmt.GET("/users/:id/credentials/OS-EC2/:access", svc.GetEC2Credential)
 	mgmt.DELETE("/users/:id/credentials/OS-EC2/:access", svc.DeleteEC2Credential)
 
-	// Projects (role assignments must come before /projects/:id to avoid conflicts)
-	val.GET("/projects", svc.ListProjects)
-	val.POST("/projects", svc.CreateProject)
-	val.PUT("/projects/:id/users/:user_id/roles/:role_id", svc.AssignRole)
-	val.DELETE("/projects/:id/users/:user_id/roles/:role_id", svc.UnassignRole)
-	val.GET("/projects/:id/users/:user_id/roles", svc.ListUserProjectRoles)
-	val.GET("/projects/:id/users/:user_id/roles/:role_id", svc.CheckRoleAssignment)
-	val.GET("/projects/:id", svc.GetProject)
-	val.PATCH("/projects/:id", svc.UpdateProject)
-	val.DELETE("/projects/:id", svc.DeleteProject)
+	// Projects (role assignments must come before /projects/:id to avoid conflicts).
+	// Authz: project management and role assignment
+	// are admin-only — the assignment pair is the privilege-escalation primitive.
+	val.GET("/projects", svc.ListProjects)                                           // admin-only (in-handler)
+	val.POST("/projects", svc.CreateProject)                                         // admin-only (in-handler)
+	mgmt.PUT("/projects/:id/users/:user_id/roles/:role_id", svc.AssignRole)          // admin-only
+	mgmt.DELETE("/projects/:id/users/:user_id/roles/:role_id", svc.UnassignRole)     // admin-only
+	mgmt.GET("/projects/:id/users/:user_id/roles", svc.ListUserProjectRoles)         // admin-only
+	mgmt.GET("/projects/:id/users/:user_id/roles/:role_id", svc.CheckRoleAssignment) // admin-only
+	mgmt.GET("/projects/:id", svc.GetProject)                                        // admin-only
+	mgmt.PATCH("/projects/:id", svc.UpdateProject)                                   // admin-only
+	mgmt.DELETE("/projects/:id", svc.DeleteProject)                                  // admin-only
 
-	// Groups
-	val.GET("/groups", svc.ListGroups)
-	val.POST("/groups", svc.CreateGroup)
-	val.GET("/groups/:id", svc.GetGroup)
-	val.PATCH("/groups/:id", svc.UpdateGroup)
-	val.DELETE("/groups/:id", svc.DeleteGroup)
-	val.GET("/groups/:id/users", svc.ListGroupUsers)
-	val.PUT("/groups/:id/users/:user_id", svc.AddUserToGroup)
-	val.DELETE("/groups/:id/users/:user_id", svc.RemoveUserFromGroup)
+	// Groups — admin-only.
+	val.GET("/groups", svc.ListGroups)   // admin-only (in-handler)
+	val.POST("/groups", svc.CreateGroup) // admin-only (in-handler)
+	mgmt.GET("/groups/:id", svc.GetGroup)
+	mgmt.PATCH("/groups/:id", svc.UpdateGroup)
+	mgmt.DELETE("/groups/:id", svc.DeleteGroup)
+	mgmt.GET("/groups/:id/users", svc.ListGroupUsers)
+	mgmt.PUT("/groups/:id/users/:user_id", svc.AddUserToGroup)
+	mgmt.DELETE("/groups/:id/users/:user_id", svc.RemoveUserFromGroup)
 
-	// Roles
-	val.GET("/roles", svc.ListRoles)
-	val.POST("/roles", svc.CreateRole)
-	val.GET("/roles/:id", svc.GetRole)
-	val.PATCH("/roles/:id", svc.UpdateRole)
-	val.DELETE("/roles/:id", svc.DeleteRole)
+	// Roles — admin-only.
+	val.GET("/roles", svc.ListRoles)   // admin-only (in-handler)
+	val.POST("/roles", svc.CreateRole) // admin-only (in-handler)
+	mgmt.GET("/roles/:id", svc.GetRole)
+	mgmt.PATCH("/roles/:id", svc.UpdateRole)
+	mgmt.DELETE("/roles/:id", svc.DeleteRole)
 
-	// Role Assignments
-	val.GET("/role_assignments", svc.ListRoleAssignments)
+	// Role Assignments — admin-only.
+	val.GET("/role_assignments", svc.ListRoleAssignments) // admin-only (in-handler)
 
 	// Domains.
 	//
@@ -125,24 +140,26 @@ func (svc *Service) RegisterRoutes(r *gin.RouterGroup, authMiddleware gin.Handle
 	// The exception is one route, one method, one alias. Every other non-identifier
 	// value on it still gets #515's verbatim 404, produced in-handler; and PATCH,
 	// DELETE and /config stay on `val`, where the middleware still answers.
-	val.GET("/domains", svc.ListDomains)
-	val.POST("/domains", svc.CreateDomain)
-	mgmt.GET("/domains/:id", svc.GetDomain) // alias-aware (see above)
-	val.PATCH("/domains/:id", svc.UpdateDomain)
-	val.DELETE("/domains/:id", svc.DeleteDomain)
-	val.GET("/domains/:id/config", svc.GetDomainConfig)
+	//
+	// Domain management is admin-only.
+	val.GET("/domains", svc.ListDomains)                 // admin-only (in-handler)
+	val.POST("/domains", svc.CreateDomain)               // admin-only (in-handler)
+	mgmt.GET("/domains/:id", svc.GetDomain)              // alias-aware (see above), admin-only
+	mgmt.PATCH("/domains/:id", svc.UpdateDomain)         // admin-only
+	mgmt.DELETE("/domains/:id", svc.DeleteDomain)        // admin-only
+	mgmt.GET("/domains/:id/config", svc.GetDomainConfig) // admin-only
 
-	// Services (catalog management)
-	val.GET("/services", svc.ListServices)
-	val.POST("/services", svc.CreateService)
-	val.GET("/services/:id", svc.GetService)
-	val.PATCH("/services/:id", svc.UpdateService)
-	val.DELETE("/services/:id", svc.DeleteService)
+	// Services (catalog management) — admin-only.
+	val.GET("/services", svc.ListServices)   // admin-only (in-handler)
+	val.POST("/services", svc.CreateService) // admin-only (in-handler)
+	mgmt.GET("/services/:id", svc.GetService)
+	mgmt.PATCH("/services/:id", svc.UpdateService)
+	mgmt.DELETE("/services/:id", svc.DeleteService)
 
-	// Endpoints
-	val.GET("/endpoints", svc.ListEndpoints)
-	val.POST("/endpoints", svc.CreateEndpoint)
-	val.DELETE("/endpoints/:id", svc.DeleteEndpoint)
+	// Endpoints — admin-only.
+	val.GET("/endpoints", svc.ListEndpoints)   // admin-only (in-handler)
+	val.POST("/endpoints", svc.CreateEndpoint) // admin-only (in-handler)
+	mgmt.DELETE("/endpoints/:id", svc.DeleteEndpoint)
 
 	// Credentials
 	val.GET("/credentials", svc.ListCredentials)
@@ -288,7 +305,7 @@ func (svc *Service) ValidateToken(c *gin.Context) {
 		return
 	}
 
-	claims, err := svc.authService.ValidateToken(tokenString)
+	claims, err := svc.authService.ValidateTokenContext(c.Request.Context(), tokenString)
 	if err != nil {
 		if osErr, ok := err.(*common.OpenStackError); ok {
 			common.SendError(c, osErr)
@@ -310,8 +327,37 @@ func (svc *Service) ValidateToken(c *gin.Context) {
 
 // RevokeToken revokes a token (DELETE /v3/auth/tokens)
 func (svc *Service) RevokeToken(c *gin.Context) {
-	// In JWT implementation, we don't maintain token blacklist
-	// Tokens expire naturally based on TTL
+	// Upstream validates the subject token and answers 404 when it names
+	// nothing revocable. Persist its hash until expiry so every instance
+	// rejects the token immediately after this endpoint returns (SPEC-031).
+	tokenString := c.GetHeader("X-Subject-Token")
+	if tokenString == "" {
+		common.SendError(c, common.NewBadRequestError("X-Subject-Token header required"))
+		return
+	}
+	claims, err := svc.authService.ValidateTokenContext(c.Request.Context(), tokenString)
+	if err != nil {
+		var osErr *common.OpenStackError
+		if errors.As(err, &osErr) {
+			if osErr.StatusCode == http.StatusUnauthorized {
+				common.SendError(c, common.NewIdentityNotFoundError("token", "requested"))
+			} else {
+				common.SendError(c, osErr)
+			}
+		} else {
+			common.SendError(c, common.NewInternalServerError("failed to validate token"))
+		}
+		return
+	}
+	if err := svc.authService.revokeToken(c.Request.Context(), tokenString, claims.ExpiresAt.Time); err != nil {
+		var osErr *common.OpenStackError
+		if errors.As(err, &osErr) {
+			common.SendError(c, osErr)
+		} else {
+			common.SendError(c, common.NewInternalServerError("failed to revoke token"))
+		}
+		return
+	}
 	c.Status(http.StatusNoContent)
 }
 
@@ -327,9 +373,14 @@ func (svc *Service) ListAuthProjects(c *gin.Context) {
 		return
 	}
 
-	claims, err := svc.authService.ValidateToken(tokenString)
+	claims, err := svc.authService.ValidateTokenContext(c.Request.Context(), tokenString)
 	if err != nil {
-		common.SendError(c, common.NewUnauthorizedError("invalid token"))
+		var osErr *common.OpenStackError
+		if errors.As(err, &osErr) && osErr.StatusCode != http.StatusUnauthorized {
+			common.SendError(c, osErr)
+		} else {
+			common.SendError(c, common.NewUnauthorizedError("invalid token"))
+		}
 		return
 	}
 
@@ -365,7 +416,7 @@ func (svc *Service) ListAuthProjects(c *gin.Context) {
 		projects = append(projects, gin.H{
 			"id":          id,
 			"name":        name,
-			"description": description.String,
+			"description": common.NullString(description),
 			"enabled":     enabled,
 			"domain_id":   domainID.String,
 			"links":       identityLink(c, "projects", id),
@@ -390,16 +441,21 @@ func (svc *Service) ListAuthProjects(c *gin.Context) {
 
 // ListUsers lists all users
 func (svc *Service) ListUsers(c *gin.Context) {
+	// Admin-only: the user collection exposes every
+	// account's name, enabled state and domain — identity enumeration.
+	if !common.RequireAdmin(c, "keystone:identity-management") {
+		return
+	}
 	var f listFilter
 	f.eq(c, "name", "name")
 	f.eqDomain(c, "domain_id", "domain_id")
 	f.eqBool(c, "enabled", "enabled")
 	rows, err := svc.pool.Query(c.Request.Context(),
-		"SELECT id, name, enabled, domain_id FROM users"+f.Where()+" ORDER BY name", f.Args()...,
+		"SELECT id, name, enabled, domain_id, email, description FROM users"+f.Where()+" ORDER BY name", f.Args()...,
 	)
 	if err != nil {
 		log.Error().Err(err).Str("operation", "list_users").Msg("Failed to query users")
-		common.SendError(c, common.NewInternalServerError("failed to query users"))
+		common.SendError(c, common.NewInternalServerError("failed to list users"))
 		return
 	}
 	defer rows.Close()
@@ -408,17 +464,25 @@ func (svc *Service) ListUsers(c *gin.Context) {
 	for rows.Next() {
 		var id, name, domainID string
 		var enabled bool
-		if err := rows.Scan(&id, &name, &enabled, &domainID); err != nil {
+		// email and description are nullable; scanning them into plain
+		// strings would turn a user without either into a 500 for the whole
+		// collection (SPEC-031: both were also missing from the response
+		// entirely, so 'user show' printed email: null for a user created
+		// with one).
+		var email, description sql.NullString
+		if err := rows.Scan(&id, &name, &enabled, &domainID, &email, &description); err != nil {
 			log.Error().Err(err).Str("operation", "list_users_scan").Msg("Failed to scan user row")
 			common.SendError(c, common.NewInternalServerError("failed to read users"))
 			return
 		}
 		users = append(users, gin.H{
-			"id":        id,
-			"name":      name,
-			"enabled":   enabled,
-			"domain_id": domainID,
-			"links":     identityLink(c, "users", id),
+			"id":          id,
+			"name":        name,
+			"enabled":     enabled,
+			"domain_id":   domainID,
+			"email":       common.NullString(email),
+			"description": common.NullString(description),
+			"links":       identityLink(c, "users", id),
 		})
 	}
 	if err := rows.Err(); err != nil {
@@ -434,12 +498,22 @@ func (svc *Service) ListUsers(c *gin.Context) {
 func (svc *Service) GetUser(c *gin.Context) {
 	userID := c.Param("id")
 
+	// Self-or-admin: user records (name, email,
+	// enabled) are only for the user itself or an admin.
+	userID, denied := denyIfNotSelfOrAdmin(c, userID)
+	if denied {
+		return
+	}
+
 	var id, name, domainID string
 	var enabled bool
+	// Nullable for the same reason as in ListUsers; SPEC-031: they were
+	// dropped entirely from the show response.
+	var email, description sql.NullString
 	err := svc.pool.QueryRow(c.Request.Context(),
-		"SELECT id, name, enabled, domain_id FROM users WHERE id = $1",
+		"SELECT id, name, enabled, domain_id, email, description FROM users WHERE id = $1",
 		userID,
-	).Scan(&id, &name, &enabled, &domainID)
+	).Scan(&id, &name, &enabled, &domainID, &email, &description)
 
 	if err != nil {
 		notFoundOr500(c, err, "user", userID)
@@ -447,16 +521,25 @@ func (svc *Service) GetUser(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"user": gin.H{
-		"id":        id,
-		"name":      name,
-		"enabled":   enabled,
-		"domain_id": domainID,
-		"links":     identityLink(c, "users", id),
+		"id":          id,
+		"name":        name,
+		"enabled":     enabled,
+		"domain_id":   domainID,
+		"email":       common.NullString(email),
+		"description": common.NullString(description),
+		"links":       identityLink(c, "users", id),
 	}})
 }
 
 // ListProjects lists all projects
 func (svc *Service) ListProjects(c *gin.Context) {
+	// Admin-only: the identity management surface
+	// must not honor a plain member — this is the role/assignment/catalog
+	// authority.
+	if !common.RequireAdmin(c, "keystone:identity-management") {
+		return
+	}
+
 	var f listFilter
 	f.eq(c, "name", "name")
 	f.eqDomain(c, "domain_id", "domain_id")
@@ -496,7 +579,7 @@ func (svc *Service) ListProjects(c *gin.Context) {
 		projects = append(projects, gin.H{
 			"id":          id,
 			"name":        name,
-			"description": description.String,
+			"description": common.NullString(description),
 			"enabled":     enabled,
 			"domain_id":   domainID.String,
 			"links":       identityLink(c, "projects", id),
@@ -531,6 +614,17 @@ func identityLink(c *gin.Context, collection, id string) gin.H {
 func (svc *Service) GetProject(c *gin.Context) {
 	projectID := c.Param("id")
 
+	// Admin-only: the identity management surface
+	// must not honor a plain member — this is the role/assignment/catalog
+	// authority.
+	if !common.RequireAdmin(c, "keystone:identity-management") {
+		return
+	}
+	// Authorization passed; validate the ids after it so 403 precedes the 404 (#515).
+	if denyIfMalformedID(c, "project", projectID) {
+		return
+	}
+
 	var id, name string
 	var description, domainID sql.NullString // nullable, as in ListProjects
 	var enabled bool
@@ -547,7 +641,7 @@ func (svc *Service) GetProject(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"project": gin.H{
 		"id":          id,
 		"name":        name,
-		"description": description.String,
+		"description": common.NullString(description),
 		"enabled":     enabled,
 		"domain_id":   domainID.String,
 		"links":       identityLink(c, "projects", id),
@@ -556,6 +650,13 @@ func (svc *Service) GetProject(c *gin.Context) {
 
 // CreateProject handles POST /v3/projects
 func (svc *Service) CreateProject(c *gin.Context) {
+	// Admin-only: the identity management surface
+	// must not honor a plain member — this is the role/assignment/catalog
+	// authority.
+	if !common.RequireAdmin(c, "keystone:identity-management") {
+		return
+	}
+
 	var req struct {
 		Project struct {
 			Name        string `json:"name" binding:"required"`
@@ -607,7 +708,7 @@ func (svc *Service) CreateProject(c *gin.Context) {
 		// a generic 500. Report the collision for what it is, the way CreateUser
 		// already does for users_name_key. Detected by SQLSTATE rather than by matching
 		// the error text (FR-004).
-		if common.IsUniqueViolation(err) {
+		if database.IsUniqueViolation(err) {
 			common.SendError(c, common.NewConflictError("project with name '"+req.Project.Name+"' already exists"))
 			return
 		}
@@ -629,6 +730,17 @@ func (svc *Service) CreateProject(c *gin.Context) {
 // UpdateProject handles PATCH /v3/projects/:id
 func (svc *Service) UpdateProject(c *gin.Context) {
 	projectID := c.Param("id")
+
+	// Admin-only: the identity management surface
+	// must not honor a plain member — this is the role/assignment/catalog
+	// authority.
+	if !common.RequireAdmin(c, "keystone:identity-management") {
+		return
+	}
+	// Authorization passed; validate the ids after it so 403 precedes the 404 (#515).
+	if denyIfMalformedID(c, "project", projectID) {
+		return
+	}
 
 	var req struct {
 		Project struct {
@@ -668,7 +780,7 @@ func (svc *Service) UpdateProject(c *gin.Context) {
 	// concurrent DELETE can make a successful PATCH look like a 404. RETURNING lists
 	// every column the response needs, because a partial PATCH must still echo the
 	// columns it did not touch (upstream Keystone returns the whole project). A miss
-	// is pgx.ErrNoRows, which notFoundOr500 maps to the verbatim 404.
+	// is database.ErrNoRows, which notFoundOr500 maps to the verbatim 404.
 	query := "UPDATE projects SET " + u.Assignments() +
 		" WHERE id = " + u.Arg(projectID) +
 		" RETURNING name, description, domain_id, enabled"
@@ -686,7 +798,7 @@ func (svc *Service) UpdateProject(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"project": gin.H{
 		"id":          projectID,
 		"name":        name,
-		"description": description.String,
+		"description": common.NullString(description),
 		"domain_id":   domainID.String,
 		"enabled":     enabled,
 		"links":       identityLink(c, "projects", projectID),
@@ -696,6 +808,17 @@ func (svc *Service) UpdateProject(c *gin.Context) {
 // DeleteProject handles DELETE /v3/projects/:id
 func (svc *Service) DeleteProject(c *gin.Context) {
 	projectID := c.Param("id")
+
+	// Admin-only: the identity management surface
+	// must not honor a plain member — this is the role/assignment/catalog
+	// authority.
+	if !common.RequireAdmin(c, "keystone:identity-management") {
+		return
+	}
+	// Authorization passed; validate the ids after it so 403 precedes the 404 (#515).
+	if denyIfMalformedID(c, "project", projectID) {
+		return
+	}
 
 	result, err := svc.pool.Exec(c.Request.Context(),
 		"DELETE FROM projects WHERE id = $1",
@@ -718,6 +841,13 @@ func (svc *Service) DeleteProject(c *gin.Context) {
 
 // ListRoles lists all roles
 func (svc *Service) ListRoles(c *gin.Context) {
+	// Admin-only: the identity management surface
+	// must not honor a plain member — this is the role/assignment/catalog
+	// authority.
+	if !common.RequireAdmin(c, "keystone:identity-management") {
+		return
+	}
+
 	var f listFilter
 	f.eq(c, "name", "name")
 	rows, err := svc.pool.Query(c.Request.Context(),
@@ -757,6 +887,17 @@ func (svc *Service) ListRoles(c *gin.Context) {
 func (svc *Service) GetRole(c *gin.Context) {
 	roleID := c.Param("id")
 
+	// Admin-only: the identity management surface
+	// must not honor a plain member — this is the role/assignment/catalog
+	// authority.
+	if !common.RequireAdmin(c, "keystone:identity-management") {
+		return
+	}
+	// Authorization passed; validate the ids after it so 403 precedes the 404 (#515).
+	if denyIfMalformedID(c, "role", roleID) {
+		return
+	}
+
 	var id, name string
 	err := svc.pool.QueryRow(c.Request.Context(),
 		"SELECT id, name FROM roles WHERE id = $1",
@@ -777,6 +918,13 @@ func (svc *Service) GetRole(c *gin.Context) {
 
 // CreateRole handles POST /v3/roles
 func (svc *Service) CreateRole(c *gin.Context) {
+	// Admin-only: the identity management surface
+	// must not honor a plain member — this is the role/assignment/catalog
+	// authority.
+	if !common.RequireAdmin(c, "keystone:identity-management") {
+		return
+	}
+
 	var req struct {
 		Role struct {
 			Name     string `json:"name" binding:"required"`
@@ -800,6 +948,12 @@ func (svc *Service) CreateRole(c *gin.Context) {
 		roleID, req.Role.Name, now,
 	)
 	if err != nil {
+		// roles.name is UNIQUE; a duplicate is the caller's conflict, not a
+		// server fault — upstream answers 409 (SPEC-031).
+		if database.IsUniqueViolation(err) {
+			common.SendError(c, common.NewConflictError("role already exists"))
+			return
+		}
 		log.Error().Err(err).Str("operation", "create_role").Msg("Failed to create role")
 		common.SendError(c, common.NewInternalServerError("failed to create role"))
 		return
@@ -815,6 +969,17 @@ func (svc *Service) CreateRole(c *gin.Context) {
 // UpdateRole handles PATCH /v3/roles/:id
 func (svc *Service) UpdateRole(c *gin.Context) {
 	roleID := c.Param("id")
+
+	// Admin-only: the identity management surface
+	// must not honor a plain member — this is the role/assignment/catalog
+	// authority.
+	if !common.RequireAdmin(c, "keystone:identity-management") {
+		return
+	}
+	// Authorization passed; validate the ids after it so 403 precedes the 404 (#515).
+	if denyIfMalformedID(c, "role", roleID) {
+		return
+	}
 
 	var req struct {
 		Role struct {
@@ -861,6 +1026,17 @@ func (svc *Service) UpdateRole(c *gin.Context) {
 func (svc *Service) DeleteRole(c *gin.Context) {
 	roleID := c.Param("id")
 
+	// Admin-only: the identity management surface
+	// must not honor a plain member — this is the role/assignment/catalog
+	// authority.
+	if !common.RequireAdmin(c, "keystone:identity-management") {
+		return
+	}
+	// Authorization passed; validate the ids after it so 403 precedes the 404 (#515).
+	if denyIfMalformedID(c, "role", roleID) {
+		return
+	}
+
 	result, err := svc.pool.Exec(c.Request.Context(),
 		"DELETE FROM roles WHERE id = $1",
 		roleID,
@@ -886,8 +1062,41 @@ func (svc *Service) AssignRole(c *gin.Context) {
 	userID := c.Param("user_id")
 	roleID := c.Param("role_id")
 
+	// Admin-only: role assignment is the privilege
+	// escalation primitive — without this check any authenticated user could
+	// grant itself (or anyone) the admin role on any project.
+	if !common.RequireAdmin(c, "keystone:identity-management") {
+		return
+	}
+	// Authorization passed; validate the ids after it so 403 precedes the 404 (#515).
+	if denyIfMalformedID(c, "project", projectID) || denyIfMalformedID(c, "user", userID) ||
+		denyIfMalformedID(c, "role", roleID) {
+		return
+	}
+
+	// The foreign keys prevent dangling assignments; these lookups preserve
+	// Keystone's resource-specific 404 instead of leaking a database error.
+	var projectExists, userExists, roleExists bool
+	err := svc.pool.QueryRow(c.Request.Context(), `
+		SELECT EXISTS(SELECT 1 FROM projects WHERE id = $1),
+		       EXISTS(SELECT 1 FROM users WHERE id = $2),
+		       EXISTS(SELECT 1 FROM roles WHERE id = $3)
+	`, projectID, userID, roleID).Scan(&projectExists, &userExists, &roleExists)
+	for _, tc := range []struct {
+		kind, id string
+		exists   bool
+	}{
+		{"project", projectID, projectExists},
+		{"user", userID, userExists},
+		{"role", roleID, roleExists},
+	} {
+		if existsOr404(c, err, tc.exists, tc.kind, tc.id) {
+			return
+		}
+	}
+
 	// Insert role assignment (idempotent)
-	_, err := svc.pool.Exec(c.Request.Context(),
+	_, err = svc.pool.Exec(c.Request.Context(),
 		`INSERT INTO role_assignments (id, user_id, project_id, role_id, created_at)
 		 VALUES (gen_random_uuid(), $1, $2, $3, NOW())
 		 ON CONFLICT (user_id, project_id, role_id) DO NOTHING`,
@@ -907,6 +1116,17 @@ func (svc *Service) UnassignRole(c *gin.Context) {
 	projectID := c.Param("id")
 	userID := c.Param("user_id")
 	roleID := c.Param("role_id")
+
+	// Admin-only: revoking roles is the inverse
+	// escalation — any user could strip an admin's role and lock the
+	// deployment out.
+	if !common.RequireAdmin(c, "keystone:identity-management") {
+		return
+	}
+	if denyIfMalformedID(c, "project", projectID) || denyIfMalformedID(c, "user", userID) ||
+		denyIfMalformedID(c, "role", roleID) {
+		return
+	}
 
 	result, err := svc.pool.Exec(c.Request.Context(),
 		"DELETE FROM role_assignments WHERE user_id = $1 AND project_id = $2 AND role_id = $3",
@@ -931,6 +1151,17 @@ func (svc *Service) UnassignRole(c *gin.Context) {
 func (svc *Service) ListUserProjectRoles(c *gin.Context) {
 	projectID := c.Param("id")
 	userID := c.Param("user_id")
+
+	// Admin-only: the identity management surface
+	// must not honor a plain member — this is the role/assignment/catalog
+	// authority.
+	if !common.RequireAdmin(c, "keystone:identity-management") {
+		return
+	}
+	// Authorization passed; validate the ids after it so 403 precedes the 404 (#515).
+	if denyIfMalformedID(c, "project", projectID) || denyIfMalformedID(c, "user", userID) {
+		return
+	}
 
 	rows, err := svc.pool.Query(c.Request.Context(),
 		`SELECT r.id, r.name
@@ -978,6 +1209,17 @@ func (svc *Service) CheckRoleAssignment(c *gin.Context) {
 	userID := c.Param("user_id")
 	roleID := c.Param("role_id")
 
+	// Admin-only: the identity management surface
+	// must not honor a plain member — this is the role/assignment/catalog
+	// authority.
+	if !common.RequireAdmin(c, "keystone:identity-management") {
+		return
+	}
+	// Authorization passed; validate the ids after it so 403 precedes the 404 (#515).
+	if denyIfMalformedID(c, "project", projectID) || denyIfMalformedID(c, "user", userID) || denyIfMalformedID(c, "role", roleID) {
+		return
+	}
+
 	var exists bool
 	err := svc.pool.QueryRow(c.Request.Context(),
 		`SELECT EXISTS(
@@ -1003,57 +1245,90 @@ func (svc *Service) CheckRoleAssignment(c *gin.Context) {
 
 // ListRoleAssignments handles GET /v3/role_assignments
 func (svc *Service) ListRoleAssignments(c *gin.Context) {
-	// Parse query parameters
-	userID := c.Query("user.id")
-	projectID := c.Query("scope.project.id")
-	roleID := c.Query("role.id")
-
-	// Build dynamic query. The `WHERE 1=1` placeholder the conditions used to hang off is gone:
-	// SQLFilter renders the whole clause, or nothing at all when no filter was asked for.
-	var f common.SQLFilter
-	if userID != "" {
-		f.Eq("ra.user_id", userID)
-	}
-	if projectID != "" {
-		f.Eq("ra.project_id", projectID)
-	}
-	if roleID != "" {
-		f.Eq("ra.role_id", roleID)
+	// Admin-only: role assignments grant authority and expose
+	// the identity management surface.
+	if !common.RequireAdmin(c, "keystone:identity-management") {
+		return
 	}
 
-	query := `SELECT ra.user_id, ra.project_id, ra.role_id, r.name as role_name
+	// Canonical UUID filters preserve alternate spellings on both database backends.
+	var f listFilter
+	f.eqID(c, "user.id", "ra.user_id")
+	f.eqID(c, "scope.project.id", "ra.project_id")
+	f.eqID(c, "role.id", "ra.role_id")
+
+	// include_names=true embeds entity names alongside the ids, the shape
+	// upstream returns and the one `role assignment list --names` (and
+	// openstacksdk's name-normalizing consumer) requires: user.name,
+	// user.domain.{id,name}, scope.project.name, scope.project.domain.{id,name},
+	// role.name. Without it only ids are emitted, as before (SPEC-031).
+	includeNames := common.QueryFlag(c, "include_names")
+
+	query := `SELECT ra.user_id, ra.project_id, ra.role_id, r.name
 	          FROM role_assignments ra
-	          INNER JOIN roles r ON ra.role_id = r.id` + f.Where()
+	          INNER JOIN roles r ON ra.role_id = r.id`
+	if includeNames {
+		query = `SELECT ra.user_id, u.name, ud.id, ud.name,
+		                ra.project_id, p.name, pd.id, pd.name,
+		                ra.role_id, r.name
+		         FROM role_assignments ra
+		         INNER JOIN roles r ON ra.role_id = r.id
+		         LEFT JOIN users u ON ra.user_id = u.id
+		         LEFT JOIN domains ud ON u.domain_id = ud.id
+		         LEFT JOIN projects p ON ra.project_id = p.id
+		         LEFT JOIN domains pd ON p.domain_id = pd.id`
+	}
+	query += f.Where()
 
 	rows, err := svc.pool.Query(c.Request.Context(), query, f.Args()...)
 	if err != nil {
 		log.Error().Err(err).Str("operation", "list_role_assignments").Msg("Failed to query role assignments")
-		common.SendError(c, common.NewInternalServerError("failed to query role assignments"))
+		common.SendError(c, common.NewInternalServerError("failed to list role assignments"))
 		return
 	}
 	defer rows.Close()
 
+	baseURL := common.BaseURL(c, 35357)
 	var assignments []gin.H
 	for rows.Next() {
-		var uid, pid, rid, rname string
-		if err := rows.Scan(&uid, &pid, &rid, &rname); err != nil {
+		var uid, pid, rid, rname sql.NullString
+		var uname, udomID, udomName, pname, pdomID, pdomName sql.NullString
+		if includeNames {
+			if err := rows.Scan(&uid, &uname, &udomID, &udomName,
+				&pid, &pname, &pdomID, &pdomName, &rid, &rname); err != nil {
+				log.Warn().Err(err).Msg("failed to scan role assignment row")
+				continue
+			}
+		} else if err := rows.Scan(&uid, &pid, &rid, &rname); err != nil {
 			log.Warn().Err(err).Msg("failed to scan role assignment row")
 			continue
 		}
-		assignments = append(assignments, gin.H{
-			"user": gin.H{
-				"id": uid,
-			},
-			"scope": gin.H{
-				"project": gin.H{
-					"id": pid,
-				},
-			},
+
+		user := gin.H{"id": uid.String}
+		project := gin.H{"id": pid.String}
+		if includeNames {
+			user["name"] = uname.String
+			user["domain"] = gin.H{"id": udomID.String, "name": udomName.String}
+			project["name"] = pname.String
+			project["domain"] = gin.H{"id": pdomID.String, "name": pdomName.String}
+		}
+		assignment := gin.H{
+			"user":  user,
+			"scope": gin.H{"project": project},
 			"role": gin.H{
-				"id":   rid,
-				"name": rname,
+				"id":   rid.String,
+				"name": rname.String,
 			},
-		})
+		}
+		// The self link names the user and project; a row without either
+		// (neither is creatable through the API today) would render empty
+		// path segments, so it gets no link at all.
+		if uid.Valid && pid.Valid && rid.Valid {
+			assignment["links"] = gin.H{
+				"assignment": baseURL + "/v3/projects/" + pid.String + "/users/" + uid.String + "/roles/" + rid.String,
+			}
+		}
+		assignments = append(assignments, assignment)
 	}
 	if err := rows.Err(); err != nil {
 		log.Error().Err(err).Msg("rows iteration error")
@@ -1139,7 +1414,7 @@ func (svc *Service) CreateUser(c *gin.Context) {
 	).Scan(&userID, &userName, &userEmail, &userDescription, &userEnabled, &userDomainID)
 
 	if err != nil {
-		if strings.Contains(err.Error(), "duplicate key") && strings.Contains(err.Error(), "users_name_key") {
+		if database.IsUniqueViolation(err) {
 			common.SendError(c, common.NewConflictError("user with name '"+req.User.Name+"' already exists"))
 			return
 		}
@@ -1170,6 +1445,20 @@ func (svc *Service) CreateUser(c *gin.Context) {
 func (svc *Service) UpdateUser(c *gin.Context) {
 	userID := c.Param("id")
 
+	// Self-or-admin: without this check any
+	// authenticated caller could reset any user's password — including the
+	// admin's — or disable any account, because this handler (unlike
+	// ChangePassword) never asked for the original password.
+	isAdmin := common.HasRole(c, common.RoleAdmin)
+	if !sameUser(c.GetString("user_id"), userID) && !isAdmin {
+		common.SendError(c, common.NewForbiddenError("cannot update another user"))
+		return
+	}
+	// Authorization passed; validate the id after it so 403 precedes the 404 (#515).
+	if denyIfMalformedID(c, "user", userID) {
+		return
+	}
+
 	var req struct {
 		User struct {
 			Name        *string `json:"name"`
@@ -1182,6 +1471,15 @@ func (svc *Service) UpdateUser(c *gin.Context) {
 
 	if err := c.ShouldBindJSON(&req); err != nil {
 		common.SendError(c, common.NewBadRequestError("invalid request body: "+err.Error()))
+		return
+	}
+
+	// A non-admin may only edit their own profile fields. Setting a password
+	// without the original (ChangePassword's contract) or flipping `enabled`
+	// stays admin-only — otherwise this route would be a weaker password
+	// change and a self-enable.
+	if !isAdmin && (req.User.Password != nil || req.User.Enabled != nil) {
+		common.SendError(c, common.NewForbiddenError("admin role required to set password or enabled"))
 		return
 	}
 
@@ -1227,7 +1525,7 @@ func (svc *Service) UpdateUser(c *gin.Context) {
 	}
 
 	// Add updated_at timestamp
-	u.SetExpr("updated_at = CURRENT_TIMESTAMP")
+	u.SetExpr("updated_at = NOW()")
 
 	// Execute update
 	query := "UPDATE users SET " + u.Assignments() + " WHERE id = " + u.Arg(userID)
@@ -1283,8 +1581,7 @@ func (svc *Service) DeleteUser(c *gin.Context) {
 	}
 
 	// Authorization passed; validate the id after it so 403 precedes this 404 (#515).
-	if uuid.Validate(userID) != nil {
-		common.SendError(c, common.NewIdentityNotFoundError("user", userID))
+	if denyIfMalformedID(c, "user", userID) {
 		return
 	}
 
@@ -1316,14 +1613,13 @@ func (svc *Service) ChangePassword(c *gin.Context) {
 
 	// Users may only change their own password; admins may change any user's password
 	callerID := c.GetString("user_id")
-	if callerID != userID && !common.HasRole(c, common.RoleAdmin) {
+	if !sameUser(callerID, userID) && !common.HasRole(c, common.RoleAdmin) {
 		common.SendError(c, common.NewForbiddenError("cannot change another user's password"))
 		return
 	}
 
 	// Authorization passed; validate the id after it so 403 precedes this 404 (#515).
-	if uuid.Validate(userID) != nil {
-		common.SendError(c, common.NewIdentityNotFoundError("user", userID))
+	if denyIfMalformedID(c, "user", userID) {
 		return
 	}
 
@@ -1367,7 +1663,7 @@ func (svc *Service) ChangePassword(c *gin.Context) {
 
 	// Update password
 	_, err = svc.pool.Exec(c.Request.Context(),
-		"UPDATE users SET password_hash = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2",
+		"UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2",
 		string(hashedBytes), userID,
 	)
 
@@ -1383,6 +1679,13 @@ func (svc *Service) ChangePassword(c *gin.Context) {
 // GetUserProjects returns projects for a user (GET /v3/users/:id/projects)
 func (svc *Service) GetUserProjects(c *gin.Context) {
 	userID := c.Param("id")
+
+	// Self-or-admin: a user's project membership is
+	// footprint information.
+	userID, denied := denyIfNotSelfOrAdmin(c, userID)
+	if denied {
+		return
+	}
 
 	// Check if user exists
 	var exists bool
@@ -1425,7 +1728,7 @@ func (svc *Service) GetUserProjects(c *gin.Context) {
 		projects = append(projects, gin.H{
 			"id":          id,
 			"name":        name,
-			"description": description.String,
+			"description": common.NullString(description),
 			"enabled":     enabled,
 			"domain_id":   domainID.String,
 			"links":       identityLink(c, "projects", id),
@@ -1443,6 +1746,12 @@ func (svc *Service) GetUserProjects(c *gin.Context) {
 // GetUserGroups returns groups for a user (GET /v3/users/:id/groups)
 func (svc *Service) GetUserGroups(c *gin.Context) {
 	userID := c.Param("id")
+
+	// Self-or-admin.
+	userID, denied := denyIfNotSelfOrAdmin(c, userID)
+	if denied {
+		return
+	}
 
 	// Check if user exists
 	var exists bool

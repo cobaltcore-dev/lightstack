@@ -5,9 +5,10 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/cobaltcore-dev/lightstack/internal/database"
+
 	"github.com/cobaltcore-dev/lightstack/pkg/hypervisor"
 	"github.com/cobaltcore-dev/lightstack/pkg/networking"
-	"github.com/jackc/pgx/v5"
 	"github.com/rs/zerolog/log"
 )
 
@@ -107,7 +108,7 @@ func (svc *Service) storedRootDisk(ctx context.Context, instanceID string) (stri
 	if err == nil {
 		return volumeRootDiskPath(volumeID, rbdPool, rbdImage), nil
 	}
-	if !errors.Is(err, pgx.ErrNoRows) {
+	if !errors.Is(err, database.ErrNoRows) {
 		return "", fmt.Errorf("reading the root volume of instance %s: %w", instanceID, err)
 	}
 	overlay := hypervisor.OverlayPath(instanceID)
@@ -194,6 +195,11 @@ func (svc *Service) reviveGuest(ctx context.Context, instanceID string) (string,
 	spec, err := svc.buildVMSpecFromStored(ctx, instanceID)
 	if err != nil {
 		return "", fmt.Errorf("rebuilding the guest definition: %w", err)
+	}
+	// The guest's ports are bound to this node first, as a booting guest's are, so their firewall is
+	// here when it starts (SPEC-033 FR-041; SPEC-033 T173).
+	if err := svc.bindBootPorts(ctx, spec.Networks); err != nil {
+		return "", fmt.Errorf("binding the guest's ports: %w", err)
 	}
 
 	domainID, err := svc.vmManager.CreateVM(ctx, hypervisor.GenerateVMXML(spec))

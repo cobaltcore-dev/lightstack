@@ -87,11 +87,13 @@ curl http://localhost:8774/v2.1
 curl http://localhost:9696/v2.0
 # Should return: {"versions": [...]}
 
-# All services (Metadata :8775 included; Placement :8778 is a stub whose
-# version discovery answers too, if you run it reachable)
-for port in 35357 8774 9696 8776 9292 8775 8778; do
+# JSON version discovery on every API except metadata, whose GET / is plain text.
+# Placement :8778 is a stub whose version discovery answers too, if you run it reachable.
+for port in 35357 8774 9696 8776 9292 8778; do
   echo "Port $port: $(curl -s http://localhost:$port | jq -r '.version.status // .versions[0].status // "ERROR"')"
 done
+# Metadata: a plain-text answer, so just check the status code.
+curl -sf http://localhost:8775/ >/dev/null && echo "Port 8775: ok" || echo "Port 8775: ERROR"
 ```
 
 ### Database Health
@@ -674,10 +676,10 @@ docker exec lightstack-postgres psql -U lightstack -d lightstack -c "
 # Primary-Replica setup
 services:
   postgres-primary:
-    image: postgres:18.4-alpine
+    image: postgres:18.7-alpine
 
   postgres-replica:
-    image: postgres:18.4-alpine
+    image: postgres:18.7-alpine
 ```
 
 > The `POSTGRES_REPLICATION_MODE` / `POSTGRES_MASTER_HOST` variables shown in earlier

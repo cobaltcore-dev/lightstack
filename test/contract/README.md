@@ -47,7 +47,12 @@ export OS_AUTH_URL=http://localhost:35357/v3
 export OS_USERNAME=admin
 export OS_PASSWORD=secret  # plain dev stack public default (local testing only)
 export OS_PROJECT_NAME=default
-export OS_USER_DOMAIN_NAME=Default
+export OS_USER_DOMAIN_NAME=Default   # the seeded domain name is case-sensitive
+
+# The database of the Lightstack under test, for the few fixtures the API cannot
+# create (contract.Seed). Tests that need it skip when it is unset.
+export LIGHTSTACK_DB_URL='postgres://lightstack:secret@localhost:5432/lightstack?sslmode=disable'
+# or, for a server running on SQLite: sqlite:///var/lib/lightstack/db/lightstack.db
 ```
 
 ### Run All Contract Tests
@@ -55,6 +60,9 @@ export OS_USER_DOMAIN_NAME=Default
 ```bash
 # Run all contract tests
 go test ./test/contract/... -v
+
+# Or use the runner script (preflight + auth check + per-service pass/fail summary)
+./test/run_contract_tests.sh
 
 # Run specific service tests
 go test ./test/contract/keystone/... -v
@@ -69,19 +77,31 @@ go test ./test/contract/keystone -run TestKeystoneCreateUser_Contract -v
 
 ### CI Integration
 
-Contract tests run in CI as a **soft gate**: the job requires only an **85% pass
-rate**, not 100%, so a handful of known-failing edge cases does not block a PR. The
-live, per-command conformance gate is the separate OpenStack CLI conformance suite,
+Contract tests run in the `contract-tests` job of the main CI pipeline
+(`.github/workflows/ci.yml`), as a **soft gate**: `continue-on-error` on the test step, and
+the follow-up step requires only an **85% pass rate**, not 100%, so a handful of
+known-failing edge cases does not block a PR. The live, per-command gate is the separate
+OpenStack CLI conformance suite (`cli-conformance` job, `test/cli/`, `make cli-coverage`),
 not this package.
 
 ```yaml
-# .github/workflows/ci.yml
-- name: Run Contract Tests
+# .github/workflows/ci.yml — contract-tests job
+- name: Run contract tests
   run: |
-    docker compose -f deployments/docker-compose.yml up -d
-    sleep 5  # Wait for lightstack to start
-    go test ./test/contract/... -v
+    cd test/contract && go test -v ./... -count=1 -timeout=10m
+  env:
+    OS_AUTH_URL: "http://localhost:35357/v3"
+    OS_USERNAME: "admin"
+    OS_PASSWORD: "secret"
+    OS_PROJECT_NAME: "default"
+    OS_USER_DOMAIN_NAME: "Default"
+    OS_PROJECT_DOMAIN_NAME: "Default"
 ```
+
+The job brings up `deployments/docker-compose.yml`, waits for all five
+service ports, then runs the suite. Note: the job is currently a soft gate
+(`continue-on-error` with a pass-rate floor) — see `ci.yml` for the current
+threshold logic.
 
 ## Writing Contract Tests
 
@@ -136,17 +156,19 @@ func TestKeystoneCreateUser_Contract(t *testing.T) {
 - **Cinder**: `github.com/gophercloud/gophercloud/openstack/blockstorage/v3/{volumes,snapshots}`
 - **Glance**: `github.com/gophercloud/gophercloud/openstack/imageservice/v2/{images,members}`
 
-## Test Coverage Status
+## Test Coverage
 
-The contract suite is a **soft gate** in CI with an **85% pass-rate floor**; it is not
-the live conformance gate. Per-command status comes from the separate CLI conformance
-suite.
+Current endpoint coverage per service (implemented vs. covered, including the list of
+endpoints with zero coverage) is tracked in
+[docs/testing/BLUEPRINT_TEST_COVERAGE.md](../../docs/testing/BLUEPRINT_TEST_COVERAGE.md) —
+consult that matrix instead of any older per-run count in this repo. A machine-generated
+CLI conformance report (`test/cli/results/`, produced by `make cli-coverage`) extends this
+coverage tracking to the `openstack` CLI surface.
 
-The last frozen contract run was **223 of 233 tests passing (95.7%) on 2026-03-30**.
-Treat that number as a historical snapshot, not the current pass rate:
-
-- **Snapshot**: [docs/testing/CONTRACT_TESTS_FINAL.md](../../docs/testing/CONTRACT_TESTS_FINAL.md) (2026-03-30, historical)
-- **Coverage**: ~335 functional operations vs the 330-endpoint OpenStack baseline (see [docs/blueprint.md](../../docs/blueprint.md))
+The contract suite is a **soft gate** with an **85% pass-rate floor**; per-command status
+comes from the CLI conformance suite above. The last frozen contract run was **223 of 233
+tests passing (95.7%) on 2026-03-30** — a historical snapshot, not the current pass rate:
+[docs/testing/CONTRACT_TESTS_FINAL.md](../../docs/testing/CONTRACT_TESTS_FINAL.md).
 
 ## Validation Gates
 
@@ -189,3 +211,4 @@ Timeline per endpoint: ~2 hours (write test 30min, confirm RED 2min, review 10mi
 - OpenStack API Reference: https://docs.openstack.org/api-ref/
 - Gophercloud Documentation: https://github.com/gophercloud/gophercloud
 - SPEC-000 Compliance: [docs/specs/000-api-compliance/README.md](../../docs/specs/000-api-compliance/README.md)
+- Test Coverage Matrix: [docs/testing/BLUEPRINT_TEST_COVERAGE.md](../../docs/testing/BLUEPRINT_TEST_COVERAGE.md)

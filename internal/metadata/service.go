@@ -11,10 +11,10 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cobaltcore-dev/lightstack/internal/database"
+
 	"github.com/cobaltcore-dev/lightstack/internal/common"
 	"github.com/gin-gonic/gin"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog/log"
 )
 
@@ -23,7 +23,7 @@ type Service struct {
 	// In production, this would run on 169.254.169.254
 	// For testing, it runs on localhost:8775
 	bindAddr string
-	pool     *pgxpool.Pool
+	pool     database.DB
 
 	// trustInstanceHeader believes X-Instance-ID from any caller
 	// (metadata.trust_instance_header). Test stacks only.
@@ -31,7 +31,7 @@ type Service struct {
 }
 
 // NewService creates a new metadata service
-func NewService(pool *pgxpool.Pool, bindAddr string) *Service {
+func NewService(pool database.DB, bindAddr string) *Service {
 	return &Service{
 		bindAddr: bindAddr,
 		pool:     pool,
@@ -80,13 +80,32 @@ func (svc *Service) RegisterRoutes(r *gin.RouterGroup) {
 	r.GET("/", svc.ListVersions)
 }
 
+// networkKey carries the network whose DHCP namespace a request arrived in (ServeNetwork).
+type networkKey struct{}
+
+// ServeNetwork serves h to the guests of one network. The listener in the network's DHCP namespace
+// serves the metadata engine through it (SPEC-033 R29), and a guest is then identified by its network
+// and its address, which stays unambiguous when two networks use one range, as upstream's may.
+func ServeNetwork(h http.Handler, networkID string) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), networkKey{}, networkID)))
+	})
+}
+
+// requestNetwork is the network a request arrived through, or "" when it came to the host's own
+// listener.
+func requestNetwork(ctx context.Context) string {
+	network, _ := ctx.Value(networkKey{}).(string)
+	return network
+}
+
 // instanceFromRequest identifies the calling guest by the TCP peer address of its
-// request: the fixed IP of one of its ports, which the per-bridge 169.254.169.254 DNAT
-// preserves. Nothing the caller sends can change that answer. Upstream Nova believes
-// X-Forwarded-For only behind its own metadata proxy (use_forwarded_for, off by
-// default) and X-Instance-ID only with that proxy's HMAC signature. No proxy stands in
-// front of this server, so gin's ClientIP, which believes X-Forwarded-For from anyone,
-// would let a guest answer as any address it could name.
+// request: the fixed IP of one of its ports, on the network whose DHCP namespace the
+// request arrived in (ServeNetwork). Nothing the caller sends can change that answer.
+// Upstream Nova believes X-Forwarded-For only behind its own metadata proxy
+// (use_forwarded_for, off by default) and X-Instance-ID only with that proxy's HMAC
+// signature. No proxy stands in front of this server, so gin's ClientIP, which believes
+// X-Forwarded-For from anyone, would let a guest answer as any address it could name.
 func (svc *Service) instanceFromRequest(c *gin.Context) (string, error) {
 	peer := c.RemoteIP()
 
@@ -98,31 +117,93 @@ func (svc *Service) instanceFromRequest(c *gin.Context) (string, error) {
 		return instanceID, nil
 	}
 
-	if net.ParseIP(peer) != nil {
-		// ports stores device_id (the attached instance) and fixed_ips as a JSONB
-		// array of {subnet_id, ip_address}; match the source IP against it.
-		//
-		// SPEC-009 v1 LIMITATION (single-node, #503): identity is matched by source
-		// IP alone, NOT scoped to the request's network. With non-overlapping tenant
-		// CIDRs the fixed IP is unique, so this is correct. Two tenants sharing a CIDR
-		// (e.g. both 10.0.0.0/24, each with a VM at 10.0.0.5) would cross-identify
-		// here — but that case is already unsupported at L2 in the flat single-node
-		// model (bridges share the gateway IP), so it is deferred to multi-node v2
-		// (#504), where per-tenant network namespaces + network-scoped metadata
-		// identity belong.
-		var instanceID string
-		err := svc.pool.QueryRow(c.Request.Context(),
-			`SELECT device_id FROM ports
-			 WHERE device_id IS NOT NULL AND fixed_ips @> $1::jsonb
-			 LIMIT 1`,
-			fmt.Sprintf(`[{"ip_address":%q}]`, peer),
-		).Scan(&instanceID)
-		if err == nil && instanceID != "" {
+	// A guest is named by its address only on the network its request came through. The host's own
+	// listener names no caller by address: guests ask through their network's namespace, and anyone
+	// else on the node's network holding some guest's address would read that guest's metadata
+	// (SPEC-033 T182).
+	if network := requestNetwork(c.Request.Context()); network != "" && net.ParseIP(peer) != nil {
+		// ports stores device_id (the attached instance) and fixed_ips as a JSON array of
+		// {subnet_id, ip_address}; match the source IP against it on that network. An address two
+		// instances hold there identifies neither.
+		instanceID, err := svc.instanceHolding(c.Request.Context(), peer, network)
+		if err != nil {
+			return "", err // a database failure is a 500, not "no such instance"
+		}
+		if instanceID != "" {
 			return instanceID, nil
 		}
 	}
 
-	return "", fmt.Errorf("cannot determine instance ID from request")
+	return "", errUnidentified
+}
+
+// errUnidentified: the caller could not be matched to an instance — a 404, as opposed to a
+// database failure while looking it up, which is a 500.
+var errUnidentified = errors.New("cannot determine instance ID from request")
+
+// writeIdentifyError answers an instanceFromRequest failure: 404 for a caller that cannot be
+// identified, 500 for a database error. plain selects the empty-body text form the EC2
+// endpoints use rather than the JSON error envelope.
+func writeIdentifyError(c *gin.Context, err error, plain bool) {
+	if errors.Is(err, errUnidentified) {
+		if plain {
+			c.String(http.StatusNotFound, "")
+		} else {
+			common.SendError(c, common.NewNotFoundError("instance"))
+		}
+		return
+	}
+	log.Warn().Err(err).Msg("metadata: identifying the instance failed")
+	if plain {
+		c.String(http.StatusInternalServerError, "")
+	} else {
+		common.SendError(c, common.NewInternalServerError("failed to identify the instance"))
+	}
+}
+
+// instanceHolding returns the instance whose port on network holds ip as a fixed IP, or "" when
+// none does. A database failure is returned as an error, so the caller answers 500 rather than a
+// 404 that tells the guest it has no instance.
+//
+// The text search only narrows the ports down to those whose fixed_ips mention the address
+// as a whole JSON string; the address itself is compared below.
+//
+// The port must belong to the same project as the instance it names. A port's device_id
+// is caller-settable (PUT /v2.0/ports/{id}), so without the join a tenant could point
+// their own port at another project's instance and read its metadata and user-data; the
+// join drops that row, because the port carries the caller's project, not the victim's.
+// Two different instances holding one address is ambiguous and resolves to "" (upstream's
+// metadata agent answers only when exactly one port matches).
+func (svc *Service) instanceHolding(ctx context.Context, ip, network string) (string, error) {
+	rows, err := svc.pool.Query(ctx, `SELECT p.device_id, p.fixed_ips FROM ports p
+		 JOIN instances i ON i.id = p.device_id AND i.project_id = p.project_id
+		 WHERE p.fixed_ips::text LIKE '%' || $1 || '%' AND p.network_id::text = $2`, strconv.Quote(ip), network)
+	if err != nil {
+		return "", fmt.Errorf("looking up the instance holding %s: %w", ip, err)
+	}
+	defer rows.Close()
+	holder := ""
+	for rows.Next() {
+		var deviceID string
+		var fixedIPs common.FixedIPs
+		if err := rows.Scan(&deviceID, &fixedIPs); err != nil {
+			// A single undecodable row must not hide a later exact match: log and skip it.
+			log.Warn().Err(err).Str("ip", ip).Msg("metadata: reading a port failed; skipping it")
+			continue
+		}
+		if deviceID == "" || !fixedIPs.Holds(ip) {
+			continue
+		}
+		if holder != "" && holder != deviceID {
+			log.Warn().Str("ip", ip).Msg("metadata: address held by more than one instance; not identifying")
+			return "", nil
+		}
+		holder = deviceID
+	}
+	if err := rows.Err(); err != nil {
+		return "", fmt.Errorf("looking up the instance holding %s: %w", ip, err)
+	}
+	return holder, nil
 }
 
 // trustsInstanceHeader reports whether a request from peer may name its instance with
@@ -139,7 +220,7 @@ func (svc *Service) trustsInstanceHeader(peer string) bool {
 func (svc *Service) GetMetaDataJSON(c *gin.Context) {
 	instanceID, err := svc.instanceFromRequest(c)
 	if err != nil {
-		common.SendError(c, common.NewNotFoundError("instance"))
+		writeIdentifyError(c, err, false)
 		return
 	}
 
@@ -152,7 +233,7 @@ func (svc *Service) GetMetaDataJSON(c *gin.Context) {
 		WHERE id = $1
 	`, instanceID).Scan(&uuid, &name, &hostname, &projectID, &userID, &keyName)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("instance"))
 		return
 	}
@@ -251,7 +332,7 @@ func (svc *Service) GetMetaDataJSON(c *gin.Context) {
 func (svc *Service) GetUserData(c *gin.Context) {
 	instanceID, err := svc.instanceFromRequest(c)
 	if err != nil {
-		c.String(http.StatusNotFound, "")
+		writeIdentifyError(c, err, true)
 		return
 	}
 
@@ -262,7 +343,7 @@ func (svc *Service) GetUserData(c *gin.Context) {
 		WHERE instance_id = $1
 	`, instanceID).Scan(&userData)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		// No user-data is not an error, just return empty
 		c.String(http.StatusOK, "")
 		return
@@ -280,82 +361,160 @@ func (svc *Service) GetUserData(c *gin.Context) {
 func (svc *Service) GetNetworkDataJSON(c *gin.Context) {
 	instanceID, err := svc.instanceFromRequest(c)
 	if err != nil {
-		common.SendError(c, common.NewNotFoundError("instance"))
+		writeIdentifyError(c, err, false)
 		return
 	}
 
-	// Query all ports for this instance
-	rows, err := svc.pool.Query(c.Request.Context(), `
-		SELECT p.id, p.mac_address, p.fixed_ip, p.network_id, n.name, s.cidr, s.gateway_ip, s.dns_nameservers
+	// Read each port once, then decode fixed_ips and resolve the referenced subnets.
+	// Doing this in Go keeps JSON array traversal and text-array decoding portable
+	// between PostgreSQL and SQLite, while preserving one link per port and one
+	// network entry per fixed address.
+	portRows, err := svc.pool.Query(c.Request.Context(), `
+		SELECT p.id::text, p.mac_address, p.fixed_ips, p.network_id::text
 		FROM ports p
 		JOIN networks n ON p.network_id = n.id
-		LEFT JOIN subnets s ON p.network_id = s.network_id
-		WHERE p.device_id = $1
-		ORDER BY p.created_at
+		WHERE p.device_id::text = $1
+		ORDER BY p.created_at, p.id
 	`, instanceID)
-
 	if err != nil {
 		log.Error().Err(err).Str("operation", "get_network_data_json").Str("instance_id", instanceID).Msg("failed to query instance ports")
 		common.SendError(c, common.NewInternalServerError("failed to get network data"))
 		return
 	}
-	defer rows.Close()
-
-	var links []gin.H
-	var networks []gin.H
-
-	linkID := 0
-	for rows.Next() {
-		var portID, mac, ip, networkID, networkName, cidr, gateway string
-		var dnsServers []string
-
-		if err := rows.Scan(&portID, &mac, &ip, &networkID, &networkName, &cidr, &gateway, &dnsServers); err != nil {
-			log.Error().Err(err).Str("instance_id", instanceID).Msg("failed to scan network data row")
+	type networkDataPort struct {
+		id, mac, networkID string
+		fixedIPs           common.FixedIPs
+	}
+	ports := []networkDataPort{}
+	networkIDs := []string{}
+	seenNetworkIDs := map[string]bool{}
+	for portRows.Next() {
+		var port networkDataPort
+		if err := portRows.Scan(&port.id, &port.mac, &port.fixedIPs, &port.networkID); err != nil {
+			log.Error().Err(err).Str("instance_id", instanceID).Msg("failed to scan network data port")
+			portRows.Close()
 			common.SendError(c, common.NewInternalServerError("failed to get network data"))
 			return
 		}
+		ports = append(ports, port)
+		if !seenNetworkIDs[port.networkID] {
+			seenNetworkIDs[port.networkID] = true
+			networkIDs = append(networkIDs, port.networkID)
+		}
+	}
+	if err := portRows.Err(); err != nil {
+		portRows.Close()
+		log.Error().Err(err).Msg("network data port rows iteration error")
+		common.SendError(c, common.NewInternalServerError("failed to get network data"))
+		return
+	}
+	portRows.Close()
 
-		// Create link (interface)
+	type networkDataSubnet struct {
+		cidr, gateway string
+		dnsServers    []string
+	}
+	subnets := map[string]networkDataSubnet{}
+	if len(networkIDs) > 0 {
+		subnetRows, err := svc.pool.Query(c.Request.Context(), `
+			SELECT id::text, cidr, COALESCE(gateway_ip, ''), dns_nameservers
+			FROM subnets WHERE network_id::text = ANY($1::text[])
+			ORDER BY network_id, id
+		`, networkIDs)
+		if err != nil {
+			log.Error().Err(err).Msg("failed to query network data subnets")
+			common.SendError(c, common.NewInternalServerError("failed to get network data"))
+			return
+		}
+		for subnetRows.Next() {
+			var id, cidr, gateway string
+			var dnsServers []string
+			if err := subnetRows.Scan(&id, &cidr, &gateway, &dnsServers); err != nil {
+				subnetRows.Close()
+				log.Error().Err(err).Msg("failed to scan network data subnet")
+				common.SendError(c, common.NewInternalServerError("failed to get network data"))
+				return
+			}
+			if dnsServers == nil {
+				dnsServers = []string{}
+			}
+			subnets[id] = networkDataSubnet{cidr: cidr, gateway: gateway, dnsServers: dnsServers}
+		}
+		if err := subnetRows.Err(); err != nil {
+			subnetRows.Close()
+			log.Error().Err(err).Msg("network data subnet rows iteration error")
+			common.SendError(c, common.NewInternalServerError("failed to get network data"))
+			return
+		}
+		subnetRows.Close()
+	}
+
+	links := []gin.H{}
+	networks := []gin.H{}
+	services := []gin.H{}
+	seenDNS := map[string]bool{}
+	for linkID, port := range ports {
+		linkName := fmt.Sprintf("tap%d", linkID)
 		links = append(links, gin.H{
-			"id":                   fmt.Sprintf("tap%d", linkID),
+			"id":                   linkName,
 			"type":                 "bridge",
-			"ethernet_mac_address": mac,
+			"ethernet_mac_address": port.mac,
 			"mtu":                  1500,
 		})
 
-		// Create network config
-		netConfig := gin.H{
-			"id":         fmt.Sprintf("network%d", linkID),
-			"link":       fmt.Sprintf("tap%d", linkID),
-			"type":       "ipv4",
-			"ip_address": ip,
-			"netmask":    cidrToNetmask(cidr), // Convert /24 → "255.255.255.0"
-		}
+		for _, fixedIP := range port.fixedIPs {
+			ip := fixedIP.IPAddress
+			if ip == "" {
+				continue
+			}
+			subnet := subnets[fixedIP.SubnetID]
 
-		if gateway != "" {
-			netConfig["gateway"] = gateway
+			// Match Nova metadata for each address family, with a distinct network ID
+			// even when several addresses share one link.
+			addressType := "ipv4"
+			if addr := net.ParseIP(ip); addr != nil && addr.To4() == nil {
+				addressType = "ipv6"
+			}
+			netConfig := gin.H{
+				"id":         fmt.Sprintf("network%d", len(networks)),
+				"link":       linkName,
+				"type":       addressType,
+				"network_id": port.networkID,
+				"ip_address": ip,
+				"netmask":    cidrToNetmask(subnet.cidr),
+				"routes":     []gin.H{},
+				"services":   []gin.H{},
+			}
+			if subnet.gateway != "" {
+				netConfig["gateway"] = subnet.gateway
+				zero := "0.0.0.0"
+				if addressType == "ipv6" {
+					zero = "::"
+				}
+				netConfig["routes"] = []gin.H{{"network": zero, "netmask": zero, "gateway": subnet.gateway}}
+			}
+			if len(subnet.dnsServers) > 0 {
+				netConfig["dns_nameservers"] = subnet.dnsServers
+				dnsServices := make([]gin.H, 0, len(subnet.dnsServers))
+				for _, dns := range subnet.dnsServers {
+					entry := gin.H{"type": "dns", "address": dns}
+					dnsServices = append(dnsServices, entry)
+					if !seenDNS[dns] {
+						services = append(services, entry)
+						seenDNS[dns] = true
+					}
+				}
+				netConfig["services"] = dnsServices
+			}
+			networks = append(networks, netConfig)
 		}
-
-		if len(dnsServers) > 0 {
-			netConfig["dns_nameservers"] = dnsServers
-		}
-
-		networks = append(networks, netConfig)
-		linkID++
-	}
-	// Fail rather than serve a partial network_data.json: a missing interface would
-	// leave the guest misconfigured, and cloud-init retries on error.
-	if err := rows.Err(); err != nil {
-		log.Error().Err(err).Msg("network data rows iteration error")
-		common.SendError(c, common.NewInternalServerError("failed to get network data"))
-		return
 	}
 
 	// Return network_data.json structure
 	c.JSON(http.StatusOK, gin.H{
 		"links":    links,
 		"networks": networks,
-		"services": []gin.H{},
+		"services": services,
 	})
 }
 
@@ -602,7 +761,7 @@ func ec2PublicKey(r ec2Request, sub string) {
 func (svc *Service) GetEC2MetaData(c *gin.Context) {
 	instanceID, err := svc.instanceFromRequest(c)
 	if err != nil {
-		c.String(http.StatusNotFound, "")
+		writeIdentifyError(c, err, true)
 		return
 	}
 	r := ec2Request{svc: svc, c: c, instanceID: instanceID}
@@ -691,6 +850,5 @@ func cidrToNetmask(cidr string) string {
 		}
 		return cidr
 	}
-	mask := ipNet.Mask
-	return fmt.Sprintf("%d.%d.%d.%d", mask[0], mask[1], mask[2], mask[3])
+	return net.IP(ipNet.Mask).String()
 }

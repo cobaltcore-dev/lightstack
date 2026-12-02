@@ -78,34 +78,20 @@ cd lightstack
 ```yaml
 services:
   postgres:
-    image: postgres:18.4-alpine
+    image: postgres:18.7-alpine
     container_name: lightstack-postgres
     environment:
-      POSTGRES_DB: lightstack
-      POSTGRES_USER: lightstack
-      POSTGRES_PASSWORD: secret
+      POSTGRES_DB: ${POSTGRES_DB:-lightstack}
+      POSTGRES_USER: ${POSTGRES_USER:-lightstack}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-secret}
     volumes:
       - postgres_data:/var/lib/postgresql
     ports:
       - "5432:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U lightstack"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-lightstack}"]
       interval: 5s
       timeout: 5s
-      retries: 5
-
-  redis:
-    image: redis:7-alpine
-    container_name: lightstack-redis
-    command: redis-server --appendonly yes
-    volumes:
-      - redis_data:/data
-    ports:
-      - "6379:6379"
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 5s
-      timeout: 3s
       retries: 5
 
   lightstack:
@@ -116,8 +102,6 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      redis:
-        condition: service_healthy
     ports:
       - "35357:35357"   # Keystone (identity)
       - "8774:8774"     # Nova (compute)
@@ -126,13 +110,12 @@ services:
       - "9292:9292"     # Glance (images)
       - "8775:8775"     # Metadata service
     environment:
-      LIGHTSTACK_DB_URL: "postgres://lightstack:secret@postgres:5432/lightstack?sslmode=disable"
-      LIGHTSTACK_JWT_SECRET: "change-me-in-production"
+      LIGHTSTACK_DB_URL: "postgres://${POSTGRES_USER:-lightstack}:${POSTGRES_PASSWORD:-secret}@postgres:5432/${POSTGRES_DB:-lightstack}?sslmode=disable"
+      LIGHTSTACK_JWT_SECRET: "${LIGHTSTACK_JWT_SECRET:-change-me-in-production}"
       LIGHTSTACK_ENDPOINT_HOST: "localhost"
-      LIGHTSTACK_REDIS_URL: "redis://redis:6379/0"
-      LIGHTSTACK_CACHE_ENABLED: "true"
+      LIGHTSTACK_METADATA_TRUST_INSTANCE_HEADER: "true"   # test stack only
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:35357/v3"]
+      test: ["CMD-SHELL", "curl -f http://localhost:35357/v3 || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 3
@@ -140,7 +123,6 @@ services:
 
 volumes:
   postgres_data:
-  redis_data:
 ```
 
 ### Step 3: Start Services
@@ -151,11 +133,20 @@ docker compose -f deployments/docker-compose.yml up -d
 
 **Expected output:**
 ```
-[+] Running 4/4
+[+] Running 3/3
  ✔ Container lightstack-postgres       Started (healthy)
- ✔ Container lightstack-redis          Started (healthy)
  ✔ Container lightstack                Started (healthy)
 ```
+
+#### Alternative: SQLite backend (no PostgreSQL)
+
+The default `docker-compose.yml` runs PostgreSQL. To run Lightstack on a single SQLite file instead — no PostgreSQL container — use the SQLite variant:
+
+```bash
+docker compose -f deployments/docker-compose-sqlite.yml up -d
+```
+
+It drops the `postgres` service and sets `LIGHTSTACK_DB_URL=sqlite:///var/lib/lightstack/db/lightstack.db`. The whole node-local state root `/var/lib/lightstack` lives on the named volume `lightstack_state` — the SQLite database (and its `-wal`/`-shm` sidecar files) under `db/`, plus the local Glance images and Cinder volumes the stack writes in local mode — so active records and their backing persist together across `down`/`up`. The backend is chosen by the URL scheme alone — no other change is needed. SQLite needs working POSIX file locks, so keep the state root on a **local filesystem**: a Docker named volume is local by default; do not back it with NFS or CephFS, whose locking can corrupt the database.
 
 ### Step 4: Verify Deployment
 
@@ -166,10 +157,9 @@ docker compose -f deployments/docker-compose.yml ps
 
 **Expected output:**
 ```
-NAME           IMAGE                COMMAND                  SERVICE    STATUS
-lightstack            lightstack       "/bin/sh -c '/app/o3…"   lightstack        Up (healthy)
-lightstack-redis      redis:7-alpine   "docker-entrypoint.s…"   redis       Up (healthy)
-lightstack-postgres   postgres:18.4-alpine   "docker-entrypoint.s…"   postgres   Up (healthy)
+NAME                  IMAGE                    COMMAND                  SERVICE     STATUS
+lightstack            lightstack               "/bin/sh -c '/app/o3…"   lightstack  Up (healthy)
+lightstack-postgres   postgres:18.7-alpine     "docker-entrypoint.s…"   postgres    Up (healthy)
 ```
 
 ```bash
@@ -233,7 +223,7 @@ All should return JSON with version information.
 │  ┌───────────────┴───────────────────────┐     │
 │  │  lightstack-postgres Container                │     │
 │  │  ┌──────────────────────────────────┐ │     │
-│  │  │  PostgreSQL 18.4                  │ │     │
+│  │  │  PostgreSQL 18.7                  │ │     │
 │  │  │  Database: lightstack            │ │     │
 │  │  │  Volume: postgres_data           │ │     │
 │  │  └──────────────────────────────────┘ │     │
@@ -315,11 +305,13 @@ lightstack:
     LIGHTSTACK_ENDPOINT_HOST: "localhost"
     LIGHTSTACK_ENDPOINT_SCHEME: "http"
 
-    # Set by the compose file, but NOT read by the binary —
-    # the cache is configured via the `cache:` block in lightstack.yaml only
-    LIGHTSTACK_REDIS_URL: "redis://redis:6379/0"
-    LIGHTSTACK_CACHE_ENABLED: "true"
+    # Test stacks only: trust X-Instance-ID from any caller. Never where real
+    # guests reach the metadata service.
+    LIGHTSTACK_METADATA_TRUST_INSTANCE_HEADER: "true"
 ```
+
+Caching is configured only through the `cache:` block in `lightstack.yaml`; there is no
+environment variable for it, and the bundled compose stack starts no cache container.
 
 Other supported variables include `LIGHTSTACK_METADATA_TRUST_INSTANCE_HEADER` (test stacks only), `LIGHTSTACK_KEYSTONE_RGW_COMPAT_TENANT_IDS`, and the `LIGHTSTACK_GLANCE_S3_*` family for Glance S3 storage.
 
@@ -410,7 +402,7 @@ docker exec -it lightstack /bin/sh
 # PostgreSQL container
 docker exec -it lightstack-postgres psql -U lightstack -d lightstack
 
-# Run migrations manually
+# Run migrations manually (the image also runs this before every start; either backend)
 docker exec lightstack /app/lightstack-migrate up
 
 # Check migration status
@@ -436,6 +428,112 @@ docker exec lightstack-postgres pg_dump -U lightstack lightstack > backup.sql
 # Restore database
 cat backup.sql | docker exec -i lightstack-postgres psql -U lightstack lightstack
 ```
+
+### Running on SQLite (single node)
+
+A single node can run without the PostgreSQL container: point the database at a file on a volume
+of its own, so it outlives the container.
+
+```yaml
+services:
+  lightstack:
+    environment:
+      LIGHTSTACK_DB_URL: "sqlite:///var/lib/lightstack/db/lightstack.db"
+      LIGHTSTACK_NODE_NAME: "node-a"   # stable across container recreation
+    volumes:
+      - lightstack-db:/var/lib/lightstack/db
+volumes:
+  lightstack-db:
+    name: lightstack-db   # un-prefixed, so the live backup below mounts this volume, not a project-prefixed one
+```
+
+Drop the `postgres` service and the `depends_on` entry that waits for it. `lightstack-migrate`
+creates and migrates the file on the first start; the `database ready` log line names it.
+`neutron.vxlan_enabled` must stay off. Back the database up with `lightstack-migrate backup`, never
+by copying the files while Lightstack runs ([Backup and restore on SQLite](#backup-and-restore-on-sqlite)).
+
+The KVM stack (`deployments/docker-compose-kvm.yml`) needs no edit: it mounts the whole state root
+at the same path, so `LIGHTSTACK_DB_URL=sqlite:///var/lib/lightstack/db/lightstack.db` in the
+environment of `docker compose` — or that URL as `database.url` in its config — selects SQLite.
+It ships a stable `LIGHTSTACK_NODE_NAME` (overridable per host) so block-storage recovery survives a
+container recreation: on Docker the container's hostname defaults to its container id and changes when
+the container is recreated, which would otherwise hide a predecessor's unfinished creates from the
+startup sweep ([README-KVM.md](../deployments/README-KVM.md)).
+
+### Backup and restore on SQLite
+
+These procedures are for the **real-mode** stack, `deployments/docker-compose-kvm.yml`, which mounts the
+whole state root (`/var/lib/lightstack` by default) from the host at the same path. Backups go to
+`<state_path>/backups`, so they land on the host. Stub-mode SQLite stacks such as
+`docker-compose-sqlite.yml` keep only `db/` on a volume and are not backed up. On PostgreSQL use
+`pg_dump` ([Database Management](#database-management)); `backup` and `check` refuse a PostgreSQL URL
+and say so.
+
+```bash
+KVM="docker compose -f deployments/docker-compose-kvm.yml"
+CFG=/opt/lightstack/config/lightstack.yaml       # the stack's config path; flags go before a file name
+```
+
+**Take a backup** while Lightstack runs. `lightstack-migrate backup` copies the database consistently
+from inside it:
+
+```bash
+$KVM exec lightstack /app/lightstack-migrate backup -config $CFG
+# ✅ Backup written to /var/lib/lightstack/backups/lightstack-20261028T143000Z.db
+```
+
+The backup is one file (no `-wal`/`-shm`), `0600` in a `0750` directory, named after its UTC time, and
+an existing file is never overwritten — pass a name to choose one. It is on the host's disk: copy it
+off the host. Nothing prunes old backups.
+
+**Check integrity**, also while running. It exits non-zero and lists the problems on a damaged
+database, and refuses one that holds no Lightstack schema (an empty file passes SQLite's own check),
+one that lacks any table, index or column its schema version requires (it lists them), and one an
+interrupted migration left marked dirty:
+
+```bash
+$KVM exec lightstack /app/lightstack-migrate check -config $CFG
+```
+
+**Restore.** Delete `lightstack.db-wal` and `lightstack.db-shm` before putting the backup in place:
+left there, SQLite replays the old write-ahead log onto the restored file and brings back the data
+written after the backup.
+
+```bash
+$KVM stop lightstack
+$KVM run --rm --entrypoint sh lightstack
+```
+
+In that container (same mounts and environment as the service):
+
+```sh
+S=/var/lib/lightstack                            # state_path
+rm -f $S/db/lightstack.db-wal $S/db/lightstack.db-shm
+cp $S/backups/lightstack-20261028T143000Z.db $S/db/lightstack.db
+chmod 600 $S/db/lightstack.db
+/app/lightstack-migrate check -config /opt/lightstack/config/lightstack.yaml
+exit
+```
+
+```bash
+$KVM start lightstack
+```
+
+A backup from an older Lightstack is migrated forward on start; one from a **newer** Lightstack is
+refused (`the database is at migration version N, but this Lightstack knows versions up to M`).
+
+**Recovery.** Restore the latest backup that passes `check`; what was written after it is lost.
+Without a usable backup, salvage with the `sqlite3` shell's `.recover`. The image ships no `sqlite3`,
+and Debian's and Ubuntu's builds cannot run `.recover` (`no such table: sqlite_dbpage`), so stop
+Lightstack, copy `lightstack.db` with its `-wal` and `-shm` (one database, three files) into one
+directory, and use Alpine's:
+
+```bash
+docker run --rm -v "$PWD":/w docker.io/library/alpine:3.24 sh -c 'umask 077 && apk add -q sqlite && sqlite3 /w/lightstack.db ".recover" | sqlite3 /w/recovered.db && chown "$(stat -c %u:%g /w/lightstack.db)" /w/recovered.db'
+```
+
+The result is best effort: restore `recovered.db` with the steps above, whose `check` refuses a file
+that holds no Lightstack schema, or only part of it, and lists what is missing.
 
 ### Update Lightstack
 

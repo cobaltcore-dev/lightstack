@@ -16,7 +16,7 @@ lightstack implements **~335 functional operations** across the five core OpenSt
 ## 🎯 What is lightstack?
 
 Just as **K3s** is to Kubernetes, **lightstack** is to OpenStack:
-- **Lightweight**: Single ~35MB binary vs multi-GB Python distributions
+- **Lightweight**: Single small binary vs multi-GB Python distributions
 - **Fast**: Go-based synchronous architecture (10x faster than traditional OpenStack)
 - **Simple**: One process, one database, zero message queues
 - **Drop-in Compatible**: Terraform's validated topology and OpenStack CLI run against lightstack (blueprint §6 documents the port-id workaround and coverage limits; Horizon's UI is API-compatible but **not** a drop-in for resource management — see the [compatibility report](docs/compatibility/HORIZON_COMPATIBILITY_REPORT.md))
@@ -71,8 +71,8 @@ Coverage is measured in *functional operations*, not raw routes — see [docs/bl
 **Migration Path**: Point your Terraform provider or OpenStack client to lightstack endpoints - no script changes required.
 
 ### Architecture
-- **Single Binary**: All services in one process (~35MB)
-- **PostgreSQL 18+**: Unified state management (73 migrations, 35+ tables)
+- **Single Binary**: All services in one process
+- **PostgreSQL 18+ or SQLite**: One state store, 85 migrations and 76 tables, identical on both
 - **Synchronous Architecture**: No RabbitMQ/message queues (10x faster)
 - **libvirt/KVM**: Real compute virtualization (stub mode for development)
 - **Storage Backends**: Ceph RBD, AWS S3, MinIO, local filesystem (hybrid failover support)
@@ -119,9 +119,9 @@ Just as K3s removed heavyweight components from Kubernetes:
 - Horizontal scaling via load balancer
 
 ### Multi-Tenancy
-- Network namespace per project
-- Linux bridges (single-node) or VXLAN (multi-node)
-- iptables-based security groups (eBPF in future)
+- One Linux bridge per network, joined across nodes by VXLAN
+- Routers, DHCP and metadata in namespaces on one network node
+- Security groups as each port's iptables chains, on the node its guest runs on
 - Project-scoped JWT tokens
 
 ## 📚 Documentation
@@ -182,14 +182,14 @@ git clone https://github.com/cobaltcore-dev/lightstack.git
 cd lightstack/deployments
 
 # 2. Start all services (lightstack + Horizon + PostgreSQL).
-#    Both secrets are required — the stack renders no insecure defaults.
+#    The JWT secret is required; the admin password is the shipped `secret`.
 export LIGHTSTACK_JWT_SECRET="$(openssl rand -base64 32)"
-export LIGHTSTACK_ADMIN_PASSWORD="$(openssl rand -base64 24)"
 docker compose -f docker-compose-horizon.yml up -d
 
 # 3. Access Horizon Dashboard
 open http://localhost/dashboard
-# Login: Domain=Default, User=admin, Password=$LIGHTSTACK_ADMIN_PASSWORD
+# Login: Domain=Default, User=admin, Password=secret
+# Change keystone.admin_password before exposing the deployment.
 ```
 
 **What's included**:
@@ -290,7 +290,8 @@ SESSION_TIMEOUT = 14400  # 4 hours (deliberately shorter than lightstack's 24h t
 CONSOLE_TYPE = 'VNC'  # a Horizon CONSOLES key; 'novnc' is not one, and fails without calling Nova
 ```
 
-**Login Credentials**: Domain=Default, User=admin, Password=the `LIGHTSTACK_ADMIN_PASSWORD` you set when starting the stack
+**Login Credentials**: Domain=Default, User=admin, Password=the seeded `secret` (change
+`keystone.admin_password` before exposing the deployment)
 
 ### 📖 Installation & Deployment
 
@@ -362,14 +363,14 @@ lightstack/
 │   ├── neutron/                # Network service
 │   ├── cinder/                 # Block storage
 │   ├── glance/                 # Image service
-│   ├── database/               # DB models and migrations (73 migrations)
+│   ├── database/               # DB models and migration runner (85 versions)
 │   ├── middleware/             # Auth, logging, CORS, recovery
 │   └── common/                 # Shared utilities
 ├── pkg/                         # Public/reusable packages
 │   ├── hypervisor/             # libvirt abstraction (real + stub modes)
 │   ├── networking/             # netlink, VXLAN, security groups
 │   └── storage/                # Storage backends (RBD, S3, local)
-├── migrations/                  # SQL migrations (146 files - 73 up/down pairs)
+├── migrations/                  # SQL migrations (85 versions, per-backend files)
 ├── test/contract/              # Contract tests (97 test files, TDD-first)
 ├── test/*.sh                   # Integration tests (20+ bash scripts)
 ├── config/                     # Configuration files (YAML)
@@ -419,16 +420,15 @@ See `docs/OPERATIONS.md` and `docs/UPGRADING.md` for day-to-day management.
 
 ## Default Credentials
 
-All install paths seed the same admin identity (`admin`, project `default`), but the
-password depends on the path:
+All install paths seed the same admin identity (`admin`, project `default`):
 
-- **Horizon compose:** the `LIGHTSTACK_ADMIN_PASSWORD` you exported — required, no default.
-- **Helm:** `secrets.adminPassword` — required, no default.
-- **Single-node script:** generated and written to `/root/.lightstack-env`.
-- **Plain Docker dev stack (API-only):** the public `admin` / `secret` default, opted into
-  by `LIGHTSTACK_ALLOW_INSECURE_DEFAULT_SECRET` for local testing only. Never expose it.
+- **Horizon compose, plain Docker dev stack, single-node script:** the shipped password
+  `secret`. Nothing in the binary refuses it — the deployment starts and serves with it.
+- **Helm:** `secrets.adminPassword` is a required value; the chart refuses to render without it.
 
-**⚠️ Change any seeded password before exposing a deployment.**
+**⚠️ Nothing enforces a change.** Change `keystone.admin_password` (or `secrets.adminPassword`
+for Helm) before the deployment is reachable by anyone you do not trust, and change the JWT
+secret with it. The shipped JWT placeholder only produces a `WARN` on stderr.
 
 ## 📊 Project Status
 

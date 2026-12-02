@@ -6,15 +6,15 @@
 ## Quick Start
 
 ```bash
-# Start everything (both secrets are required — no insecure defaults render)
+# Start everything (the JWT secret is required; the admin password is the shipped `secret`)
 cd lightstack/deployments
 export LIGHTSTACK_JWT_SECRET="$(openssl rand -base64 32)"
-export LIGHTSTACK_ADMIN_PASSWORD="$(openssl rand -base64 24)"
 docker compose -f docker-compose-horizon.yml up -d
 
 # Access Horizon
 open http://localhost/dashboard
-# Login: Domain=Default, User=admin, Password=$LIGHTSTACK_ADMIN_PASSWORD
+# Login: Domain=Default, User=admin, Password=secret
+# Change keystone.admin_password before exposing the deployment.
 
 # Check status
 docker compose -f docker-compose-horizon.yml ps
@@ -67,11 +67,11 @@ lightstack console-tokens list                        # noVNC console tokens (al
 ## OpenStack CLI Setup
 
 ```bash
-# Export environment (the admin password you set when starting the stack)
+# Export environment (the shipped dev default; change keystone.admin_password to rotate)
 export OS_AUTH_URL=http://localhost:35357/v3
 export OS_PROJECT_NAME=default
 export OS_USERNAME=admin
-export OS_PASSWORD="${LIGHTSTACK_ADMIN_PASSWORD:?set LIGHTSTACK_ADMIN_PASSWORD (see Quick Start above)}"
+export OS_PASSWORD=secret
 export OS_USER_DOMAIN_NAME=Default
 export OS_PROJECT_DOMAIN_NAME=Default
 export OS_IDENTITY_API_VERSION=3
@@ -169,14 +169,14 @@ cat backup-20260313.sql | docker exec -i lightstack-postgres psql -U lightstack 
 - **Horizon URL**: http://localhost/dashboard
 - **Domain**: Default
 - **Username**: admin
-- **Password**: the `LIGHTSTACK_ADMIN_PASSWORD` you exported before `up -d` (no default — the guard refuses admin/secret)
+- **Password**: `secret` — the shipped default; nothing refuses it, so change `keystone.admin_password` before exposing the stack
 - **Project**: default
 
 ## Production Checklist
 
 - [ ] Change postgres password
 - [ ] Generate secure JWT secret (`LIGHTSTACK_JWT_SECRET`)
-- [ ] Generate secure bootstrap admin password (`LIGHTSTACK_ADMIN_PASSWORD`)
+- [ ] Change the seeded admin password (`keystone.admin_password`)
 - [ ] Generate secure Horizon SECRET_KEY
 - [ ] Enable HTTPS
 - [ ] Configure ALLOWED_HOSTS

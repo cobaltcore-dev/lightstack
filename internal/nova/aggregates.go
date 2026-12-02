@@ -10,21 +10,23 @@ package nova
 // change something that was not theirs.
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
 
+	"github.com/cobaltcore-dev/lightstack/internal/database"
+
 	"github.com/cobaltcore-dev/lightstack/internal/common"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/rs/zerolog/log"
 )
 
 // ListAggregates lists all host aggregates
 func (svc *Service) ListAggregates(c *gin.Context) {
-	if !requireAdmin(c, "os-aggregates:index") {
+	if !common.RequireAdmin(c, "os-aggregates:index") {
 		return
 	}
 	rows, err := svc.pool.Query(c.Request.Context(), `
@@ -90,7 +92,7 @@ func (svc *Service) ListAggregates(c *gin.Context) {
 
 // CreateAggregate creates a new host aggregate
 func (svc *Service) CreateAggregate(c *gin.Context) {
-	if !requireAdmin(c, "os-aggregates:create") {
+	if !common.RequireAdmin(c, "os-aggregates:create") {
 		return
 	}
 	var req struct {
@@ -137,12 +139,29 @@ func (svc *Service) CreateAggregate(c *gin.Context) {
 	})
 }
 
+// aggregateRefOr404 answers 404 for a path reference that is not a UUID.
+// openstacksdk's find_aggregate probes by name first, so a name reaches the
+// uuid-typed query and used to surface the cast error as 500 — the client
+// aborts there instead of taking the 404 fallback it needs. A well-formed
+// but unknown UUID was already a clean 404.
+func aggregateRefOr404(c *gin.Context) (string, bool) {
+	ref := c.Param("id")
+	if _, err := uuid.Parse(ref); err != nil {
+		common.SendError(c, common.NewNotFoundError("aggregate"))
+		return "", false
+	}
+	return ref, true
+}
+
 // GetAggregate retrieves a specific host aggregate
 func (svc *Service) GetAggregate(c *gin.Context) {
-	if !requireAdmin(c, "os-aggregates:show") {
+	if !common.RequireAdmin(c, "os-aggregates:show") {
 		return
 	}
-	aggregateID := c.Param("id")
+	aggregateID, ok := aggregateRefOr404(c)
+	if !ok {
+		return
+	}
 
 	var (
 		name             string
@@ -159,7 +178,7 @@ func (svc *Service) GetAggregate(c *gin.Context) {
 		WHERE uuid = $1
 	`, aggregateID).Scan(&name, &availabilityZone, &metadata, &hosts, &createdAt, &updatedAt)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("aggregate"))
 		return
 	}
@@ -192,10 +211,9 @@ func (svc *Service) GetAggregate(c *gin.Context) {
 
 // UpdateAggregate updates a host aggregate
 func (svc *Service) UpdateAggregate(c *gin.Context) {
-	if !requireAdmin(c, "os-aggregates:update") {
+	if !common.RequireAdmin(c, "os-aggregates:update") {
 		return
 	}
-	aggregateID := c.Param("id")
 
 	var req struct {
 		Aggregate struct {
@@ -206,6 +224,11 @@ func (svc *Service) UpdateAggregate(c *gin.Context) {
 
 	if err := c.ShouldBindJSON(&req); err != nil {
 		common.SendError(c, common.NewBadRequestError("invalid request body"))
+		return
+	}
+
+	aggregateID, ok := aggregateRefOr404(c)
+	if !ok {
 		return
 	}
 
@@ -254,10 +277,13 @@ func (svc *Service) UpdateAggregate(c *gin.Context) {
 
 // DeleteAggregate deletes a host aggregate
 func (svc *Service) DeleteAggregate(c *gin.Context) {
-	if !requireAdmin(c, "os-aggregates:delete") {
+	if !common.RequireAdmin(c, "os-aggregates:delete") {
 		return
 	}
-	aggregateID := c.Param("id")
+	aggregateID, ok := aggregateRefOr404(c)
+	if !ok {
+		return
+	}
 
 	result, err := svc.pool.Exec(c.Request.Context(),
 		"DELETE FROM host_aggregates WHERE uuid = $1",
@@ -283,11 +309,14 @@ func (svc *Service) AggregateAction(c *gin.Context) {
 	// Gated here rather than in the three sub-handlers below: a gate placed on
 	// the recognised actions only would leave the unknown-action branch — and any
 	// action added later — reachable by any tenant (SPEC-023 FR-008f).
-	if !requireAdmin(c, "os-aggregates:action") {
+	if !common.RequireAdmin(c, "os-aggregates:action") {
 		return
 	}
 
-	aggregateID := c.Param("id")
+	aggregateID, ok := aggregateRefOr404(c)
+	if !ok {
+		return
+	}
 
 	var req map[string]any
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -334,7 +363,7 @@ func (svc *Service) AddHostToAggregate(c *gin.Context, aggregateID string, actio
 		aggregateID,
 	).Scan(&hosts)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("aggregate"))
 		return
 	}
@@ -390,7 +419,7 @@ func (svc *Service) RemoveHostFromAggregate(c *gin.Context, aggregateID string, 
 		aggregateID,
 	).Scan(&hosts)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("aggregate"))
 		return
 	}
@@ -431,6 +460,27 @@ func (svc *Service) RemoveHostFromAggregate(c *gin.Context, aggregateID string, 
 	svc.GetAggregate(c)
 }
 
+// mergeAggregateMetadata reads an aggregate's metadata under a row lock, merges updates into it and
+// writes it back, so updates racing for one aggregate keep every key.
+func mergeAggregateMetadata(ctx context.Context, tx database.Tx, aggregateID string, updates map[string]any) error {
+	var stored map[string]any
+	if err := tx.QueryRow(ctx,
+		"SELECT metadata FROM host_aggregates WHERE uuid = $1 FOR UPDATE", aggregateID,
+	).Scan(&stored); err != nil {
+		return err
+	}
+	if stored == nil {
+		stored = map[string]any{}
+	}
+	for k, v := range updates {
+		stored[k] = v
+	}
+	_, err := tx.Exec(ctx,
+		"UPDATE host_aggregates SET metadata = $1, updated_at = $2 WHERE uuid = $3",
+		stored, time.Now(), aggregateID)
+	return err
+}
+
 // SetAggregateMetadata sets metadata for an aggregate
 func (svc *Service) SetAggregateMetadata(c *gin.Context, aggregateID string, actionData any) {
 	actionMap, ok := actionData.(map[string]any)
@@ -457,13 +507,16 @@ func (svc *Service) SetAggregateMetadata(c *gin.Context, aggregateID string, act
 		return
 	}
 
-	// Update metadata (merge with existing)
-	_, err = svc.pool.Exec(c.Request.Context(), `
-		UPDATE host_aggregates
-		SET metadata = metadata || $1::jsonb, updated_at = $2
-		WHERE uuid = $3
-	`, metadata, time.Now(), aggregateID)
-
+	// Merge into the stored metadata in one transaction, so updates racing for one aggregate
+	// keep every key.
+	ctx := c.Request.Context()
+	err = database.WithTx(ctx, svc.pool, func(tx database.Tx) error {
+		return mergeAggregateMetadata(ctx, tx, aggregateID, metadata)
+	})
+	if errors.Is(err, database.ErrNoRows) {
+		common.SendError(c, common.NewNotFoundError("aggregate"))
+		return
+	}
 	if err != nil {
 		log.Error().Err(err).Str("operation", "set_aggregate_metadata").Msg("database error")
 		common.SendError(c, common.NewInternalServerError("failed to set aggregate metadata"))

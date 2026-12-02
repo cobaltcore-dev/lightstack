@@ -38,9 +38,8 @@ Deploy Lightstack and Horizon together using `docker-compose-horizon.yml`:
 
 ```bash
 cd lightstack/deployments
-# Both secrets are required — the stack renders no insecure defaults
+# The JWT secret is required; the admin password is the shipped `secret`
 export LIGHTSTACK_JWT_SECRET="$(openssl rand -base64 32)"
-export LIGHTSTACK_ADMIN_PASSWORD="$(openssl rand -base64 24)"
 docker compose -f docker-compose-horizon.yml up -d
 ```
 
@@ -64,9 +63,8 @@ Deploy Horizon separately to existing Lightstack installation:
 
 ```bash
 cd lightstack/deployments
-# Both secrets are required — the stack renders no insecure defaults
+# The JWT secret is required; the admin password is the shipped `secret`
 export LIGHTSTACK_JWT_SECRET="$(openssl rand -base64 32)"
-export LIGHTSTACK_ADMIN_PASSWORD="$(openssl rand -base64 24)"
 docker compose -f docker-compose-horizon.yml up -d horizon
 ```
 
@@ -188,12 +186,12 @@ CUSTOM_WELCOME_MESSAGE = "Welcome to lightstack - Lightweight OpenStack"
 ```text
 Domain: Default
 Username: admin
-Password: the LIGHTSTACK_ADMIN_PASSWORD you exported before starting the stack
+Password: secret
 ```
 
-There is no default password — the stack requires a real
-`LIGHTSTACK_ADMIN_PASSWORD` and the secret guard refuses the public
-`admin`/`secret` pair.
+`secret` is the password the shipped `config/lightstack.yaml` seeds, and nothing in the
+binary refuses it — the stack starts and serves with it. Change `keystone.admin_password`
+before the deployment is reachable by anyone you do not trust.
 
 ---
 

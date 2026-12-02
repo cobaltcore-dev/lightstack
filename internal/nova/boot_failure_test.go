@@ -6,6 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -13,6 +16,8 @@ import (
 
 	"github.com/cobaltcore-dev/lightstack/internal/neutron"
 	"github.com/cobaltcore-dev/lightstack/pkg/hypervisor"
+	"github.com/cobaltcore-dev/lightstack/pkg/paths"
+	"github.com/cobaltcore-dev/lightstack/pkg/storage"
 	"github.com/gin-gonic/gin"
 )
 
@@ -39,24 +44,128 @@ func (e tenantErr) TenantMessage() string { return string(e) }
 
 // fakeNeutron is a NeutronService whose behaviour each test chooses.
 type fakeNeutron struct {
-	allocErrFor map[string]error // network id -> error to return
-	usableErr   map[string]error // network id -> pre-flight verdict
+	allocErrFor map[string]error             // network id -> error to return
+	usableErr   map[string]error             // network id -> pre-flight verdict
+	portFor     map[string]*neutron.PortInfo // network id -> successful port payload
 	allocCalls  int
+	released    []string // instance ids passed to ReleaseInstancePorts (N-6)
 
 	// The admin flag each call carried. Guarded because allocation runs in the
 	// VM-creation goroutine while the test reads.
 	mu          sync.Mutex
 	usableAdmin []bool
 	allocAdmin  []bool
+
+	refreshed  [][]string // the ports of every RefreshPortFilters call
+	refreshErr error      // what RefreshPortFilters returns
+
+	allocs []allocCall // every AllocatePortForInstance call, in order
+
+	converged [][]string // the floating IPs of every ConvergeDisassociated call
+
+	bound   []bindCall                // every BindPort call, in order
+	bindErr error                     // what BindPort returns
+	onBind  func(portID, node string) // runs in each BindPort before it answers
+
+	withdrawn   [][]string           // the ports of every WithdrawPorts call
+	withdrawErr error                // what WithdrawPorts returns
+	onWithdraw  func(ports []string) // runs in each WithdrawPorts before it answers
+	restored    int                  // how many withdrawals were restored
 }
 
-func (f *fakeNeutron) AllocatePortForInstance(_ context.Context, networkID, _, _ string, _ []string, admin bool) (any, error) {
+// WithdrawPorts records the ports, runs onWithdraw and returns withdrawErr; its restore counts.
+func (f *fakeNeutron) WithdrawPorts(_ context.Context, portIDs []string) (func(), error) {
+	f.mu.Lock()
+	f.withdrawn = append(f.withdrawn, append([]string(nil), portIDs...))
+	hook := f.onWithdraw
+	f.mu.Unlock()
+	if hook != nil {
+		hook(portIDs)
+	}
+	return func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.restored++
+	}, f.withdrawErr
+}
+
+// bindCall is what one BindPort call was given.
+type bindCall struct{ port, node string }
+
+// BindPort records the binding, runs onBind and returns bindErr.
+func (f *fakeNeutron) BindPort(_ context.Context, portID, node string) error {
+	f.mu.Lock()
+	f.bound = append(f.bound, bindCall{port: portID, node: node})
+	hook := f.onBind
+	f.mu.Unlock()
+	if hook != nil {
+		hook(portID, node)
+	}
+	return f.bindErr
+}
+
+// RebindPort records the binding back as a binding.
+func (f *fakeNeutron) RebindPort(ctx context.Context, portID, _, node string) error {
+	return f.BindPort(ctx, portID, node)
+}
+
+// bindings returns every BindPort call so far, in order.
+func (f *fakeNeutron) bindings() []bindCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]bindCall(nil), f.bound...)
+}
+
+// ConvergeDisassociated records the floating IPs it is asked to converge.
+func (f *fakeNeutron) ConvergeDisassociated(_ context.Context, was []neutron.FloatingIPAssociation) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.converged = append(f.converged, floatingAddresses(was))
+}
+
+// floatingAddresses are the addresses of the floating IPs given.
+func floatingAddresses(was []neutron.FloatingIPAssociation) []string {
+	out := make([]string, 0, len(was))
+	for _, a := range was {
+		out = append(out, a.Address)
+	}
+	return out
+}
+
+// allocCall is what one AllocatePortForInstance call was given.
+type allocCall struct {
+	networkID string
+	groups    []string
+	copyFrom  string
+}
+
+// allocations returns every allocation so far, in order.
+func (f *fakeNeutron) allocations() []allocCall {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]allocCall(nil), f.allocs...)
+}
+
+// RefreshPortFilters records the ports it is asked to rebuild and returns refreshErr.
+func (f *fakeNeutron) RefreshPortFilters(_ context.Context, portIDs, _ []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.refreshed = append(f.refreshed, append([]string(nil), portIDs...))
+	return f.refreshErr
+}
+
+func (f *fakeNeutron) AllocatePortForInstance(_ context.Context, req neutron.InstancePort) (any, error) {
+	networkID, groups, copyFrom, admin := req.NetworkID, req.SecurityGroupIDs, req.CopyGroupsFrom, req.Admin
 	f.mu.Lock()
 	f.allocAdmin = append(f.allocAdmin, admin)
+	f.allocs = append(f.allocs, allocCall{networkID: networkID, groups: append([]string(nil), groups...), copyFrom: copyFrom})
 	f.mu.Unlock()
 	f.allocCalls++
 	if err, ok := f.allocErrFor[networkID]; ok && err != nil {
 		return nil, err
+	}
+	if p, ok := f.portFor[networkID]; ok && p != nil {
+		return p, nil
 	}
 	return nil, errors.New("fakeNeutron: no port payload configured")
 }
@@ -69,6 +178,23 @@ func (f *fakeNeutron) NetworkUsableBy(_ context.Context, networkID, _ string, ad
 		return err
 	}
 	return nil
+}
+
+// ReleaseInstancePorts records the rollback calls so a
+// test can assert that a failed boot released the ports it had already
+// allocated.
+func (f *fakeNeutron) ReleaseInstancePorts(_ context.Context, instanceID string) error {
+	f.mu.Lock()
+	f.released = append(f.released, instanceID)
+	f.mu.Unlock()
+	return nil
+}
+
+// releasedInstances returns the instance ids whose ports were released.
+func (f *fakeNeutron) releasedInstances() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.released...)
 }
 
 // adminFlags returns the admin flag of every pre-flight and every allocation so far.
@@ -499,5 +625,115 @@ func TestFailedBootLeavesADeletableServer(t *testing.T) {
 	}
 	if orphanPorts != 0 {
 		t.Errorf("%d ports still reference the deleted server (FR-019)", orphanPorts)
+	}
+}
+
+// A multi-network boot that fails on a later network used
+// to leak the ports already allocated for the earlier ones — rows the API kept
+// listing for a server that would never run, with leases still reserved. The
+// failure path must release what it allocated (the rollback is scoped to the
+// instance's nova-owned ports by the network service).
+func TestFailedBootReleasesAllocatedPorts(t *testing.T) {
+	requireDB(t)
+
+	good := seedBootNetwork(t, seededProjectID, "n6-good-net")
+	bad := seedBootNetwork(t, seededProjectID, "n6-bad-net")
+	fake := &fakeNeutron{
+		portFor: map[string]*neutron.PortInfo{
+			good: {ID: "11111111-1111-1111-1111-111111111111", NetworkID: good,
+				MAC: "52:54:00:12:34:56", IPAddress: "192.168.100.10"},
+		},
+		allocErrFor: map[string]error{
+			bad: errors.New("subnet exhausted"),
+		},
+	}
+	_, r := newBootService(t, fake)
+
+	const name = "n6-partial-release"
+	cleanupServerNamed(t, name)
+
+	body := fmt.Sprintf(`{"server":{"name":%q,"flavorRef":"m1.small","imageRef":%q,"networks":[{"uuid":%q},{"uuid":%q}]}}`,
+		name, seededImageID(t), good, bad)
+	if code, respBody := doReq(r, http.MethodPost, "/v2.1/servers", body, bootHdr()); code != http.StatusAccepted && code != http.StatusCreated {
+		t.Fatalf("create = %d. body: %s", code, respBody)
+	}
+
+	if got := awaitInstanceStatus(t, name, "ERROR"); got != "ERROR" {
+		t.Fatalf("status = %q; want ERROR (the later network's failure fails the boot)", got)
+	}
+
+	var instanceID string
+	if err := testPool.QueryRow(t.Context(),
+		`SELECT id::text FROM instances WHERE name = $1 AND project_id = $2`, name, seededProjectID,
+	).Scan(&instanceID); err != nil {
+		t.Fatalf("resolving the failed instance: %v", err)
+	}
+
+	released := fake.releasedInstances()
+	if len(released) != 1 || released[0] != instanceID {
+		t.Errorf("ReleaseInstancePorts calls = %v; want exactly [%s] — the ports allocated for the good network must be rolled back with the failed boot", released, instanceID)
+	}
+}
+
+// The release must not fire on the success path: a booted server keeps its ports.
+// One network, one working port payload; the instance reaches ACTIVE and no
+// release is recorded.
+func TestSuccessfulBootKeepsItsPorts(t *testing.T) {
+	requireDB(t)
+
+	// A fully successful boot stages a per-instance qcow2 overlay, which
+	// needs qemu-img. The CI unit-test runner does not install it (the same
+	// guard pkg/storage's tests use); without the guard this test fails there
+	// with the boot in ERROR on overlay staging instead of testing port
+	// release.
+	if _, err := exec.LookPath("qemu-img"); err != nil {
+		t.Skip("qemu-img not installed — the success-path boot needs overlay staging")
+	}
+
+	// Redirect the node-local state root into a test directory BEFORE the
+	// service is built: the boot runs in a goroutine the service's Shutdown
+	// (registered by newBootService, and so running LAST in cleanup's LIFO
+	// order) must stop before this restore runs, or a still-booting goroutine
+	// could read the paths global mid-rewrite (round 3 of this review). The
+	// image store resolves the root per call, so /var/lib is never touched.
+	origBase := paths.Base()
+	paths.SetBase(t.TempDir())
+	t.Cleanup(func() { paths.SetBase(origBase) })
+
+	good := seedBootNetwork(t, seededProjectID, "n6-ok-net")
+	fake := &fakeNeutron{
+		portFor: map[string]*neutron.PortInfo{
+			good: {ID: "22222222-2222-2222-2222-222222222222", NetworkID: good,
+				MAC: "52:54:00:12:34:57", IPAddress: "192.168.100.11"},
+		},
+	}
+	_, r := newBootService(t, fake)
+
+	const name = "n6-keep-ports"
+	cleanupServerNamed(t, name)
+
+	// The boot path stages a per-instance overlay over the image's local raw
+	// base; without the base file the boot fails for reasons unrelated to
+	// ports. Stage a real base in the redirected root.
+	imgID := seededImageID(t)
+	basePath := storage.LocalImagePath(imgID)
+	if err := os.MkdirAll(filepath.Dir(basePath), 0o755); err != nil {
+		t.Fatalf("staging image base dir: %v", err)
+	}
+	if err := os.WriteFile(basePath, make([]byte, 1<<20), 0o644); err != nil {
+		t.Fatalf("staging image base file: %v", err)
+	}
+
+	body := fmt.Sprintf(`{"server":{"name":%q,"flavorRef":"m1.small","imageRef":%q,"networks":[{"uuid":%q}]}}`,
+		name, imgID, good)
+	if code, respBody := doReq(r, http.MethodPost, "/v2.1/servers", body, bootHdr()); code != http.StatusAccepted && code != http.StatusCreated {
+		t.Fatalf("create = %d. body: %s", code, respBody)
+	}
+
+	if got := awaitInstanceStatus(t, name, "ACTIVE"); got != "ACTIVE" {
+		t.Fatalf("status = %q; want ACTIVE (nothing on this path fails)", got)
+	}
+	if released := fake.releasedInstances(); len(released) != 0 {
+		t.Errorf("ReleaseInstancePorts calls = %v; want none — a booted server keeps its ports", released)
 	}
 }

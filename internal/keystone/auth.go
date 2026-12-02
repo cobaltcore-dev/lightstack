@@ -2,6 +2,8 @@ package keystone
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,11 +15,8 @@ import (
 
 	"github.com/cobaltcore-dev/lightstack/internal/common"
 	"github.com/cobaltcore-dev/lightstack/internal/database"
-	"github.com/cobaltcore-dev/lightstack/pkg/cache"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog/log"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -39,10 +38,9 @@ type TokenClaims struct {
 
 // AuthService handles authentication operations
 type AuthService struct {
-	pool             *pgxpool.Pool
+	pool             database.DB
 	jwtSecret        []byte
 	tokenTTL         time.Duration
-	cache            *cache.Cache
 	glanceS3Endpoint string // resolved cfg.Glance.S3Endpoint, advertised as the `s3` catalog endpoint
 	// rgwCompatTenantIDs is the resolved keystone.rgw_compat_tenant_ids flag:
 	// render token.project.id in OpenStack's established dash-free form in the
@@ -51,12 +49,11 @@ type AuthService struct {
 }
 
 // NewAuthService creates a new auth service
-func NewAuthService(pool *pgxpool.Pool, jwtSecret string, tokenTTL time.Duration, cacheInstance *cache.Cache) *AuthService {
+func NewAuthService(pool database.DB, jwtSecret string, tokenTTL time.Duration) *AuthService {
 	return &AuthService{
 		pool:      pool,
 		jwtSecret: []byte(jwtSecret),
 		tokenTTL:  tokenTTL,
-		cache:     cacheInstance,
 	}
 }
 
@@ -260,7 +257,7 @@ func (s *AuthService) AuthenticatePassword(ctx context.Context, req *AuthRequest
 		domainName,
 	).Scan(&domainID)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		return nil, "", common.NewUnauthorizedError("invalid domain")
 	}
 	if err != nil {
@@ -274,7 +271,7 @@ func (s *AuthService) AuthenticatePassword(ctx context.Context, req *AuthRequest
 		username, domainID,
 	).Scan(&user.ID, &user.Name, &user.PasswordHash, &user.Enabled, &user.DomainID)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		return nil, "", common.NewUnauthorizedError("invalid credentials")
 	}
 	if err != nil {
@@ -301,11 +298,16 @@ func (s *AuthService) AuthenticatePassword(ctx context.Context, req *AuthRequest
 		projectName := req.Auth.Scope.Project.Name
 		projectIDParam := req.Auth.Scope.Project.ID
 
-		// A non-UUID project id cannot name a project (projects.id is a UUID
-		// column): fail with the same 401 as a missing project instead of
-		// letting Postgres reject the parameter as a 500.
-		if projectIDParam != "" && uuid.Validate(projectIDParam) != nil {
-			return nil, "", common.NewUnauthorizedError("project not found")
+		// A non-UUID project id cannot name a project: fail with the same 401 as a
+		// missing project. A valid alternate spelling (no dashes, upper case,
+		// braces) — the dash-free one is what rgw_compat_tenant_ids advertises —
+		// is looked up in its canonical form, which is how ids are stored.
+		if projectIDParam != "" {
+			id, err := uuid.Parse(projectIDParam)
+			if err != nil {
+				return nil, "", common.NewUnauthorizedError("project not found")
+			}
+			projectIDParam = id.String()
 		}
 
 		// Fetch project (with domain filter)
@@ -323,7 +325,7 @@ func (s *AuthService) AuthenticatePassword(ctx context.Context, req *AuthRequest
 		err := s.pool.QueryRow(ctx, query, params...).Scan(
 			&proj.ID, &proj.Name, &proj.Description, &proj.Enabled, &proj.DomainID,
 		)
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, database.ErrNoRows) {
 			return nil, "", common.NewUnauthorizedError("project not found")
 		}
 		if err != nil {
@@ -454,7 +456,7 @@ func (s *AuthService) AuthenticatePassword(ctx context.Context, req *AuthRequest
 		}
 
 		// Add service catalog
-		resp.Token.Catalog = BuildServiceCatalog(s.pool, projectID, requestHost, s.cache, s.glanceS3Endpoint)
+		resp.Token.Catalog = BuildServiceCatalog(s.pool, projectID, requestHost, s.glanceS3Endpoint)
 	}
 
 	return resp, tokenString, nil
@@ -467,7 +469,7 @@ func (s *AuthService) AuthenticateToken(ctx context.Context, req *AuthRequest, r
 	}
 
 	// Validate the provided token
-	claims, err := s.ValidateToken(req.Auth.Identity.Token.ID)
+	claims, err := s.ValidateTokenContext(ctx, req.Auth.Identity.Token.ID)
 	if err != nil {
 		return nil, "", err
 	}
@@ -479,7 +481,7 @@ func (s *AuthService) AuthenticateToken(ctx context.Context, req *AuthRequest, r
 		claims.UserID,
 	).Scan(&user.ID, &user.Name, &user.PasswordHash, &user.Enabled, &user.DomainID)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		return nil, "", common.NewUnauthorizedError("user not found")
 	}
 	if err != nil {
@@ -503,10 +505,14 @@ func (s *AuthService) AuthenticateToken(ctx context.Context, req *AuthRequest, r
 		projectName := req.Auth.Scope.Project.Name
 		projectIDParam := req.Auth.Scope.Project.ID
 
-		// Same non-UUID guard as the password path: a malformed id is a 401,
-		// not a 500 from Postgres's uuid parser.
-		if projectIDParam != "" && uuid.Validate(projectIDParam) != nil {
-			return nil, "", common.NewUnauthorizedError("project not found")
+		// Same guard as the password path: a malformed id is a 401, an alternate
+		// spelling is looked up in its canonical form.
+		if projectIDParam != "" {
+			id, err := uuid.Parse(projectIDParam)
+			if err != nil {
+				return nil, "", common.NewUnauthorizedError("project not found")
+			}
+			projectIDParam = id.String()
 		}
 
 		// Fetch project
@@ -524,7 +530,7 @@ func (s *AuthService) AuthenticateToken(ctx context.Context, req *AuthRequest, r
 		err := s.pool.QueryRow(ctx, query, params...).Scan(
 			&proj.ID, &proj.Name, &proj.Description, &proj.Enabled, &proj.DomainID,
 		)
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, database.ErrNoRows) {
 			return nil, "", common.NewUnauthorizedError("project not found")
 		}
 		if err != nil {
@@ -659,7 +665,7 @@ func (s *AuthService) AuthenticateToken(ctx context.Context, req *AuthRequest, r
 		}
 
 		// Add service catalog
-		resp.Token.Catalog = BuildServiceCatalog(s.pool, projectID, requestHost, s.cache, s.glanceS3Endpoint)
+		resp.Token.Catalog = BuildServiceCatalog(s.pool, projectID, requestHost, s.glanceS3Endpoint)
 	}
 
 	return resp, tokenString, nil
@@ -740,7 +746,7 @@ func (s *AuthService) BuildTokenResponse(ctx context.Context, claims *TokenClaim
 		// deleted user — render no user (RGW's envelope parser requires
 		// one, so the token is dead for it).
 		log.Warn().Str("operation", "validate_token").Str("user_id", claims.UserID).Msg("Token user disabled; omitting user from validation response")
-	case errors.Is(err, pgx.ErrNoRows):
+	case errors.Is(err, database.ErrNoRows):
 		log.Warn().Err(err).Str("operation", "validate_token").Str("user_id", claims.UserID).Msg("Token user not found; omitting user from validation response")
 	default:
 		log.Error().Err(err).Str("operation", "validate_token").Str("user_id", claims.UserID).Msg("Failed to query user; omitting user from validation response")
@@ -778,7 +784,7 @@ func (s *AuthService) BuildTokenResponse(ctx context.Context, claims *TokenClaim
 			// scoped token without one: the correct outcome for a dead
 			// scope).
 			log.Warn().Str("operation", "validate_token").Str("project_id", claims.ProjectID).Msg("Token project disabled; omitting project from validation response")
-		case errors.Is(err, pgx.ErrNoRows):
+		case errors.Is(err, database.ErrNoRows):
 			// The token's project no longer exists: render no project — the
 			// closest safe shape (RGW's parser rejects a scoped token without
 			// a project, which is the correct outcome for a dead scope).
@@ -826,14 +832,21 @@ func (s *AuthService) BuildTokenResponse(ctx context.Context, claims *TokenClaim
 		}
 
 		// Service catalog from the CANONICAL project id, like the issue paths.
-		resp.Token.Catalog = BuildServiceCatalog(s.pool, claims.ProjectID, requestHost, s.cache, s.glanceS3Endpoint)
+		resp.Token.Catalog = BuildServiceCatalog(s.pool, claims.ProjectID, requestHost, s.glanceS3Endpoint)
 	}
 
 	return resp
 }
 
-// ValidateToken validates and parses a JWT token
+// ValidateToken validates and parses a JWT token. It uses a background context
+// for callers that do not have an HTTP request context (such as unit tests).
 func (s *AuthService) ValidateToken(tokenString string) (*TokenClaims, error) {
+	return s.ValidateTokenContext(context.Background(), tokenString)
+}
+
+// ValidateTokenContext validates a JWT and checks its revocation record. The
+// database lookup makes revocation effective across all Lightstack instances.
+func (s *AuthService) ValidateTokenContext(ctx context.Context, tokenString string) (*TokenClaims, error) {
 	token, err := jwt.ParseWithClaims(tokenString, &TokenClaims{}, func(token *jwt.Token) (any, error) {
 		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
@@ -855,10 +868,63 @@ func (s *AuthService) ValidateToken(tokenString string) (*TokenClaims, error) {
 		if claims.ExpiresAt == nil {
 			return nil, common.NewUnauthorizedError("token missing expiry")
 		}
+		// A node token (SPEC-033 research R27) is signed with the same secret, and it is a node's,
+		// never a user's: it would authenticate a request as nobody.
+		if slices.Contains(claims.Audience, common.NodeTokenAudience) {
+			return nil, common.NewUnauthorizedError("not a user token")
+		}
+		revoked, err := s.tokenIsRevoked(ctx, tokenString)
+		if err != nil {
+			return nil, err
+		}
+		if revoked {
+			return nil, common.NewUnauthorizedError("token has been revoked")
+		}
 		return claims, nil
 	}
 
 	return nil, common.NewUnauthorizedError("invalid token claims")
+}
+
+func (s *AuthService) tokenIsRevoked(ctx context.Context, tokenString string) (bool, error) {
+	// A nil pool is used only by middleware tests that exercise JWT signature
+	// validation in isolation. The application always wires a database pool.
+	if s.pool == nil {
+		return false, nil
+	}
+	hash := sha256.Sum256([]byte(tokenString))
+	var revoked bool
+	err := s.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM token_revocations
+			WHERE token_hash = $1 AND expires_at_unix > $2
+		)`, hex.EncodeToString(hash[:]), time.Now().Unix()).Scan(&revoked)
+	if err != nil {
+		log.Error().Err(err).Msg("failed to check token revocation")
+		return false, common.NewServiceUnavailableError("token validation is temporarily unavailable")
+	}
+	return revoked, nil
+}
+
+func (s *AuthService) revokeToken(ctx context.Context, tokenString string, expiresAt time.Time) error {
+	if s.pool == nil {
+		return common.NewServiceUnavailableError("token revocation is temporarily unavailable")
+	}
+	hash := sha256.Sum256([]byte(tokenString))
+	_, err := s.pool.Exec(ctx, `
+		INSERT INTO token_revocations (token_hash, expires_at_unix)
+		VALUES ($1, $2) ON CONFLICT (token_hash) DO NOTHING`,
+		hex.EncodeToString(hash[:]), expiresAt.Unix())
+	if err != nil {
+		log.Error().Err(err).Msg("failed to persist token revocation")
+		return common.NewServiceUnavailableError("token revocation is temporarily unavailable")
+	}
+	// Prune expired hashes opportunistically. Cleanup failure does not undo a
+	// successful revocation; it only leaves harmless, already-expired rows.
+	if _, err := s.pool.Exec(ctx, `DELETE FROM token_revocations WHERE expires_at_unix <= $1`, time.Now().Unix()); err != nil {
+		log.Warn().Err(err).Msg("failed to prune expired token revocations")
+	}
+	return nil
 }
 
 // HashPassword hashes a password using bcrypt
@@ -881,26 +947,9 @@ func (s *AuthService) CheckPassword(password, hash string) bool {
 // broke every command one step *before* the self-links that feature fixed were ever
 // fetched. Empty when a request carries no usable host, in which case the configured host
 // and then "localhost" apply, so an endpoint is always absolute and parseable (FR-032).
-func BuildServiceCatalog(pool *pgxpool.Pool, projectID, requestHost string, cacheInstance *cache.Cache, s3Endpoint string) []CatalogEntry {
+func BuildServiceCatalog(pool database.DB, projectID, requestHost, s3Endpoint string) []CatalogEntry {
 	ctx := context.Background()
 	host := catalogHost(requestHost)
-
-	// The cache key carries the HOST as well as the project (FR-031a).
-	//
-	// Not an optimisation — a correctness requirement, and a security one. Endpoints now
-	// derive from a client-supplied value, so a key naming only the project would let one
-	// caller's Host header decide the endpoints another caller in the same project is
-	// handed, and therefore where that caller sends its token. The comment this replaced
-	// asserted the catalog was immutable, which this feature makes false.
-	// ...but only the deployment's OWN host is cached; see catalogCacheable.
-	cacheable := cacheInstance != nil && catalogCacheable(host)
-	if cacheable {
-		cacheKey := "service_catalog:" + projectID + ":" + host
-		var cached []CatalogEntry
-		if err := cacheInstance.Get(ctx, cacheKey, &cached); err == nil {
-			return cached
-		}
-	}
 
 	catalog := []CatalogEntry{}
 
@@ -975,11 +1024,10 @@ func BuildServiceCatalog(pool *pgxpool.Pool, projectID, requestHost string, cach
 			serviceMap[serviceID].Endpoints = append(serviceMap[serviceID].Endpoints, endpoint)
 		}
 	}
-	// A partial read must not become the served catalog: it would be cached for 24h
-	// (below) and hand every token issued in that window a catalog with endpoints
-	// missing. Fall back to the complete hardcoded catalog and do NOT cache.
+	// A partial read must not become the served catalog: it would hand this token a
+	// catalog with endpoints missing. Fall back to the complete hardcoded catalog.
 	if err := rows.Err(); err != nil {
-		log.Error().Err(err).Msg("service catalog rows iteration error; serving hardcoded catalog uncached")
+		log.Error().Err(err).Msg("service catalog rows iteration error; serving hardcoded catalog")
 		return buildHardcodedCatalog(projectID, host, s3Endpoint)
 	}
 
@@ -991,11 +1039,6 @@ func BuildServiceCatalog(pool *pgxpool.Pool, projectID, requestHost string, cach
 	// Fall back to hardcoded if query returned nothing
 	if len(catalog) == 0 {
 		return buildHardcodedCatalog(projectID, host, s3Endpoint)
-	}
-
-	// Store in cache (24h TTL per config), for the configured host only.
-	if cacheable {
-		cacheInstance.TrySet(ctx, "service_catalog:"+projectID+":"+host, catalog, 24*time.Hour)
 	}
 
 	return catalog
@@ -1017,25 +1060,6 @@ func BuildServiceCatalog(pool *pgxpool.Pool, projectID, requestHost string, cach
 // reads one, and trusting a client-supplied forwarding header raises the same hazard
 // FR-031a exists to close — on a direct connection it is attacker-chosen. A deployment
 // behind a proxy configures the proxy to preserve Host; see docs/CONFIGURATION.md.
-// catalogCacheable reports whether a catalog built for this host may be cached.
-//
-// Only the deployment's OWN advertised host is. The cache key carries the host because it
-// has to (FR-031a: otherwise one caller's Host header decides another's endpoints, and so
-// where that caller sends its token) — but the host comes from a client-supplied header,
-// which means callers choose the key space. With caching enabled, a tenant varying that
-// one header writes a Redis key per value, each held 24 hours in a store shared across the
-// deployment, with no eviction policy this product configures. Restricting the cache to the
-// configured host puts the bound back where it was: one entry per project.
-//
-// THE COST, stated rather than implied: when LIGHTSTACK_ENDPOINT_HOST is unset the configured host
-// is "localhost", so a deployment addressed by any other name caches nothing here. That is
-// deliberate. The catalog is a single joined query, caching is opt-in (cache.enabled
-// defaults to false), and an optional saving is worth less than a bound that cannot be
-// exceeded by a caller.
-func catalogCacheable(host string) bool {
-	return host == catalogHost("")
-}
-
 func catalogHost(requestHost string) string {
 	if h := common.HostWithoutPort(requestHost); h != "" {
 		return h

@@ -207,7 +207,8 @@ X-Auth-Token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
 
 All services use **host networking** (`network_mode: host`) for KVM and namespace access.
 
-**File**: `deployments/docker-compose-turnkey.yml`
+**File**: create `deployments/docker-compose-turnkey.yml` (the shipped KVM stack is
+`deployments/docker-compose-kvm.yml`; this example adds Horizon and memcached to it)
 
 ```yaml
 services:
@@ -224,6 +225,10 @@ services:
       - /var/run/libvirt:/var/run/libvirt   # the socket's directory: survives a re-created socket
       - /var/lib/lightstack:/var/lib/lightstack   # state root (state_path), same path on both sides
       - /opt/lightstack/config:/opt/lightstack/config:ro
+      # The host's network namespaces, shared both ways: the router and DHCP namespaces outlive the
+      # container (SPEC-033 FR-036). The host's /run must be a shared mount, as systemd makes it.
+      - /run/netns:/run/netns:rshared
+      - /lib/modules:/lib/modules:ro   # for modprobe br_netfilter at start (FR-046)
 
   horizon:
     image: quay.io/openstack.kolla/horizon:2025.2-ubuntu-noble
@@ -360,7 +365,8 @@ sudo -u postgres psql lightstack -c "UPDATE endpoints SET url = REPLACE(url, 'ht
 **Solutions**:
 1. Verify real mode: `grep libvirt_mode /opt/lightstack/config/lightstack.yaml`
 2. Check privileged mode: `docker inspect lightstack | jq '.[].HostConfig.Privileged'`
-3. Fix libvirt socket permissions: `sudo chmod 666 /var/run/libvirt/libvirt-sock`
+3. Check that a libvirt socket is mounted: `docker exec lightstack ls -l /var/run/libvirt/` lists
+   `virtqemud-sock` with the modular daemons or `libvirt-sock` with `libvirtd`
 4. Verify namespaces: `docker exec lightstack ip netns list`
 
 **Problem**: VMs have no network connectivity

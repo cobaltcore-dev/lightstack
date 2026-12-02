@@ -57,19 +57,21 @@ docker compose -f deployments/docker-compose.yml up -d
 > trusts an instance-identifying header (a test-only setting). On a shared
 > host, do not expose 8775 beyond localhost.
 
-Three containers start:
+Two containers start:
 
 ```
 $ docker compose -f deployments/docker-compose.yml ps
 NAME                 STATUS
 lightstack           Up (healthy)
 lightstack-postgres  Up (healthy)
-lightstack-redis     Up (healthy)
 ```
 
-- `postgres:18.4-alpine` — state database
-- `redis:7-alpine` — optional cache
+- `postgres:18.7-alpine` — state database
 - `lightstack` — all services in one container (built from `build/package/Dockerfile`)
+
+Caching is configured only through the `cache:` block in `lightstack.yaml`; the bundled
+stack starts no cache container, so leave it disabled or point the block at a cache server
+you run yourself.
 
 ### 2. Configure your OpenStack client
 
@@ -91,7 +93,8 @@ openstack token issue
 openstack service list
 ```
 
-You should get a token and a catalog listing the five core services plus Placement.
+You should get a token and a catalog listing the five core services plus Placement and the
+S3 (`rgw`) object-store entry.
 
 ### 4. Launch your first (stub) VM
 
@@ -120,13 +123,12 @@ docker compose -f deployments/docker-compose.yml down -v       # wipe data too
 
 ## Path B — Docker Compose with the Horizon dashboard
 
-Adds the OpenStack Horizon web UI (Flamingo 2025.2). This compose file **requires
-both** a JWT secret and a bootstrap admin password before it will start:
+Adds the OpenStack Horizon web UI (Flamingo 2025.2). This compose file **requires** a JWT
+secret before it will start; the admin password is the shipped `secret`:
 
 ```bash
 cd lightstack
 export LIGHTSTACK_JWT_SECRET="$(openssl rand -base64 32)"
-export LIGHTSTACK_ADMIN_PASSWORD="$(openssl rand -base64 24)"
 docker compose -f deployments/docker-compose-horizon.yml up -d
 ```
 
@@ -134,7 +136,8 @@ Open **http://localhost/dashboard** and log in with:
 
 - **Domain:** `Default`
 - **User:** `admin`
-- **Password:** `$LIGHTSTACK_ADMIN_PASSWORD` (the value you generated above)
+- **Password:** `secret` (the shipped default — change `keystone.admin_password` before
+exposing the deployment)
 
 Creating networks, volumes and instances from the dashboard works (verified in stub
 and real mode). Known open gaps are tracked in
@@ -153,8 +156,8 @@ cd lightstack
 
 # Start PostgreSQL (18) and apply migrations
 make db-up
-make migrate   # shells out to the golang-migrate CLI — make install-tools once
-               # if it is missing; make run also auto-applies at startup
+make migrate   # runs lightstack-migrate via `go run` — no external CLI needed;
+               # make run also auto-applies at startup
 
 # Build and run (config/lightstack.yaml is used by default)
 make run
@@ -224,21 +227,23 @@ script reference: [scripts/README.md](../scripts/README.md).
 ## Default credentials
 
 All install paths seed the same admin identity (`admin`, project `default`, domain
-`Default`), but the password depends on the path:
+`Default`):
 
-- **Path A (plain Docker dev stack):** `admin` / `secret` — the public default, opted
-  into by `LIGHTSTACK_ALLOW_INSECURE_DEFAULT_SECRET` for local testing only.
-- **Path B (Horizon stack):** `admin` / `$LIGHTSTACK_ADMIN_PASSWORD` — required, no default.
-- **Helm:** `admin` / `secrets.adminPassword` — required, no default.
-- **Single-node script:** generated and saved in `/root/.lightstack-env`.
+- **Paths A, B and E (Docker stacks, single-node script):** `admin` / `secret` — the public
+  dev default from the shipped `config/lightstack.yaml`. Nothing refuses it: the stack
+  starts and serves with it, so change `keystone.admin_password` before exposing it.
+  The single-node script generates the JWT secret (and a PostgreSQL password when none is
+  entered); the admin password it writes to `/root/.lightstack-env` is `secret`.
+- **Path D (Helm):** `admin` / `secrets.adminPassword` — a required chart value; the chart
+  refuses to render without it.
 
-> **⚠️ Change any seeded password before exposing a deployment.** Also replace the JWT
-> secret — anyone who knows it can forge admin tokens. In Docker, set
-> `LIGHTSTACK_JWT_SECRET` and `LIGHTSTACK_ADMIN_PASSWORD` in your environment or in
-> `deployments/.env` (Compose V2 resolves `.env` from the compose file's directory):
-> `cp .env.example deployments/.env`. In the Helm chart, set `secrets.jwtSecret` and
-> `secrets.adminPassword` (both required, no defaults). The plain dev stack may keep its
-> public defaults only because it sets the opt-out explicitly.
+> **⚠️ Change the password and the JWT secret before exposing a deployment.** Anyone who
+> knows the JWT secret can forge admin tokens; the shipped config carries
+> `change-me-in-production`, and the binary only warns about it. In Docker, set
+> `LIGHTSTACK_JWT_SECRET` in your environment or in `deployments/.env` (Compose V2
+> resolves `.env` from the compose file's directory): `cp .env.example deployments/.env`.
+> In the Helm chart, set `secrets.jwtSecret` and `secrets.adminPassword` (both required,
+> no defaults).
 
 ## Troubleshooting quick hits
 
@@ -248,7 +253,7 @@ All install paths seed the same admin identity (`admin`, project `default`, doma
 | `The resource could not be found` (404) on auth | Wrong `OS_AUTH_URL` path — it must end in `/v3`. |
 | Authentication fails | Domain names are case-sensitive: `OS_USER_DOMAIN_NAME=Default`. |
 | Compose build fails | Run from the repo root with `-f deployments/docker-compose.yml`. |
-| Port already in use | Something else holds 35357/8774/9696/8776/9292/8775 (plus 5432/6379 for the stack's postgres/redis) — stop it or edit the port mapping. |
+| Port already in use | Something else holds 35357/8774/9696/8776/9292/8775 (plus 5432 for the stack's postgres) — stop it or edit the port mapping. |
 
 More: [TROUBLESHOOTING.md](TROUBLESHOOTING.md)
 

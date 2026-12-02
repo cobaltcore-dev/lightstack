@@ -30,6 +30,42 @@ func EnsureInstanceDir(instanceID string) error {
 	return os.MkdirAll(InstanceDir(instanceID), 0o755)
 }
 
+// PrepareInstanceDir creates the per-instance directory and, in real mode, makes it owned
+// by the user libvirt runs QEMU as (read from its capabilities by the console socket
+// directory's preparation). QEMU opens each guest's serial console.log — the <log file>
+// chardev — itself, so the directory must be writable by that user. Older libvirt opened
+// that log as root in the daemon, which masked the gap; the modular virtqemud does not, so a
+// root-owned directory makes the domain fail to start ("console.log: Permission denied").
+// Lightstack keeps write access to stage the overlay because root is exempt from the
+// directory's mode. Stub mode — or real mode before QEMU's user is known — just creates the
+// directory. Idempotent.
+//
+// Every guest start calls it immediately before QEMU launches, once the preparation has
+// succeeded over the current connection (SPEC-031 FR-014, FR-015), so the user it chowns to
+// is the one libvirt reports now: a directory created while QEMU's user was unknown, left
+// root-owned by an earlier release, or owned by a QEMU user that has since changed is made
+// QEMU's then.
+func (m *VMManager) PrepareInstanceDir(instanceID string) error {
+	dir := InstanceDir(instanceID)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if m.mode != "real" {
+		return nil
+	}
+	owner := m.qemuOwner.Load()
+	if owner == nil {
+		// QEMU's user is not known yet. The create paths call this before a guest start, which
+		// prepares first and then calls it again; nothing launches into this directory before
+		// it is QEMU's.
+		return nil
+	}
+	if err := os.Chown(dir, owner.uid, owner.gid); err != nil {
+		return fmt.Errorf("making instance dir %s QEMU's (%d:%d): %w", dir, owner.uid, owner.gid, err)
+	}
+	return nil
+}
+
 // RemoveInstanceDir removes an instance's per-instance disk directory and its
 // contents (the overlay). Best-effort: a missing directory is not an error, so
 // it is safe to call in stub mode where no overlay was ever staged.

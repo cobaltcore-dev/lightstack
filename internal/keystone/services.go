@@ -5,15 +5,23 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/cobaltcore-dev/lightstack/internal/database"
+
 	"github.com/cobaltcore-dev/lightstack/internal/common"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/rs/zerolog/log"
 )
 
 // ListServices returns all services in the catalog
 func (svc *Service) ListServices(c *gin.Context) {
+	// Admin-only: the identity management surface
+	// must not honor a plain member — this is the role/assignment/catalog
+	// authority.
+	if !common.RequireAdmin(c, "keystone:identity-management") {
+		return
+	}
+
 	var f listFilter
 	f.eq(c, "type", "type")
 	f.eq(c, "name", "name")
@@ -63,6 +71,13 @@ func (svc *Service) ListServices(c *gin.Context) {
 
 // CreateService creates a new service in the catalog
 func (svc *Service) CreateService(c *gin.Context) {
+	// Admin-only: the identity management surface
+	// must not honor a plain member — this is the role/assignment/catalog
+	// authority.
+	if !common.RequireAdmin(c, "keystone:identity-management") {
+		return
+	}
+
 	var req struct {
 		Service struct {
 			Type        string `json:"type" binding:"required"`
@@ -114,6 +129,17 @@ func (svc *Service) CreateService(c *gin.Context) {
 func (svc *Service) GetService(c *gin.Context) {
 	serviceID := c.Param("id")
 
+	// Admin-only: the identity management surface
+	// must not honor a plain member — this is the role/assignment/catalog
+	// authority.
+	if !common.RequireAdmin(c, "keystone:identity-management") {
+		return
+	}
+	// Authorization passed; validate the ids after it so 403 precedes the 404 (#515).
+	if denyIfMalformedID(c, "service", serviceID) {
+		return
+	}
+
 	var id, svcType, name string
 	var description *string
 	var enabled bool
@@ -124,7 +150,7 @@ func (svc *Service) GetService(c *gin.Context) {
 		WHERE id = $1
 	`, serviceID).Scan(&id, &svcType, &name, &description, &enabled)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewIdentityNotFoundError("service", serviceID))
 		return
 	}
@@ -152,6 +178,17 @@ func (svc *Service) GetService(c *gin.Context) {
 func (svc *Service) DeleteService(c *gin.Context) {
 	serviceID := c.Param("id")
 
+	// Admin-only: the identity management surface
+	// must not honor a plain member — this is the role/assignment/catalog
+	// authority.
+	if !common.RequireAdmin(c, "keystone:identity-management") {
+		return
+	}
+	// Authorization passed; validate the ids after it so 403 precedes the 404 (#515).
+	if denyIfMalformedID(c, "service", serviceID) {
+		return
+	}
+
 	result, err := svc.pool.Exec(c.Request.Context(),
 		"DELETE FROM services WHERE id = $1",
 		serviceID)
@@ -173,6 +210,17 @@ func (svc *Service) DeleteService(c *gin.Context) {
 // UpdateService updates a service (PATCH /v3/services/:id)
 func (svc *Service) UpdateService(c *gin.Context) {
 	serviceID := c.Param("id")
+
+	// Admin-only: the identity management surface
+	// must not honor a plain member — this is the role/assignment/catalog
+	// authority.
+	if !common.RequireAdmin(c, "keystone:identity-management") {
+		return
+	}
+	// Authorization passed; validate the ids after it so 403 precedes the 404 (#515).
+	if denyIfMalformedID(c, "service", serviceID) {
+		return
+	}
 
 	// Parse request body
 	var req struct {
@@ -227,7 +275,7 @@ func (svc *Service) UpdateService(c *gin.Context) {
 	)
 
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, database.ErrNoRows) {
 			common.SendError(c, common.NewIdentityNotFoundError("service", serviceID))
 			return
 		}
@@ -256,6 +304,13 @@ func (svc *Service) UpdateService(c *gin.Context) {
 
 // ListEndpoints returns all endpoints in the catalog
 func (svc *Service) ListEndpoints(c *gin.Context) {
+	// Admin-only: the identity management surface
+	// must not honor a plain member — this is the role/assignment/catalog
+	// authority.
+	if !common.RequireAdmin(c, "keystone:identity-management") {
+		return
+	}
+
 	var f listFilter
 	f.eq(c, "interface", "e.interface")
 	f.eqID(c, "service_id", "e.service_id")
@@ -308,6 +363,13 @@ func (svc *Service) ListEndpoints(c *gin.Context) {
 
 // CreateEndpoint creates a new endpoint in the catalog
 func (svc *Service) CreateEndpoint(c *gin.Context) {
+	// Admin-only: the identity management surface
+	// must not honor a plain member — this is the role/assignment/catalog
+	// authority.
+	if !common.RequireAdmin(c, "keystone:identity-management") {
+		return
+	}
+
 	var req struct {
 		Endpoint struct {
 			ServiceID string `json:"service_id" binding:"required"`
@@ -359,6 +421,17 @@ func (svc *Service) CreateEndpoint(c *gin.Context) {
 // DeleteEndpoint deletes an endpoint from the catalog
 func (svc *Service) DeleteEndpoint(c *gin.Context) {
 	endpointID := c.Param("id")
+
+	// Admin-only: the identity management surface
+	// must not honor a plain member — this is the role/assignment/catalog
+	// authority.
+	if !common.RequireAdmin(c, "keystone:identity-management") {
+		return
+	}
+	// Authorization passed; validate the ids after it so 403 precedes the 404 (#515).
+	if denyIfMalformedID(c, "endpoint", endpointID) {
+		return
+	}
 
 	result, err := svc.pool.Exec(c.Request.Context(),
 		"DELETE FROM endpoints WHERE id = $1",

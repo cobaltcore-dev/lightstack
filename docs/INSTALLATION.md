@@ -67,11 +67,13 @@ cd lightstack
 docker compose -f deployments/docker-compose.yml up -d
 ```
 
-This starts:
+This starts two containers:
 - **PostgreSQL** on port 5432
-- **Redis** on port 6379
 - **lightstack APIs** on ports 35357, 8774, 9696, 8776, 9292, 8775
   (Placement also listens on 8778, but it is not published by compose)
+
+Caching is off unless `cache.enabled` is set in `lightstack.yaml`; the stack starts no cache
+container.
 
 #### Step 3: Wait for Services
 
@@ -244,7 +246,6 @@ docker compose -f deployments/docker-compose.yml ps
 
 # Should show:
 # lightstack            Up (healthy)
-# lightstack-redis      Up (healthy)
 # lightstack-postgres   Up (healthy)
 ```
 
@@ -288,9 +289,16 @@ openstack quota show --compute
 
 ### 4. Create Test VM
 
+No image is seeded, so upload one first (the same steps as the quickstart):
+
 ```bash
 # Create network
 openstack network create test-net
+openstack subnet create --network test-net --subnet-range 10.0.0.0/24 test-subnet
+
+# Download and upload a test image
+curl -LO https://download.cirros-cloud.net/0.6.2/cirros-0.6.2-x86_64-disk.img
+openstack image create --file cirros-0.6.2-x86_64-disk.img --disk-format qcow2 cirros
 
 # Create VM
 openstack server create \
@@ -503,7 +511,6 @@ docker exec lightstack /app/lightstack-migrate status                    # Migra
 | Placement | 8778 | Placement API (stub; not published by compose) |
 | Metadata | 8775 | VM Metadata |
 | PostgreSQL | 5432 | Database |
-| Redis | 6379 | Cache |
 
 ---
 

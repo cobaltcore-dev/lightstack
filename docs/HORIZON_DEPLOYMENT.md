@@ -51,7 +51,7 @@ SECRET_KEY = 'CHANGE-THIS-IN-PRODUCTION-' + os.urandom(32).hex()
 # OpenStack Backend Configuration
 OPENSTACK_HOST = "lightstack"  # Docker service name (or IP if not using Docker)
 OPENSTACK_KEYSTONE_URL = "http://%s:35357/v3" % OPENSTACK_HOST
-OPENSTACK_KEYSTONE_DEFAULT_ROLE = "member"  # matches the seeded role (admin/member/reader)
+OPENSTACK_KEYSTONE_DEFAULT_ROLE = "member"  # matches the seeded roles (admin/member/reader)
 
 # API Version Configuration (matches Lightstack)
 OPENSTACK_API_VERSIONS = {
@@ -238,7 +238,7 @@ http://localhost/dashboard
 **Login Credentials**:
 - Domain: `Default`
 - User Name: `admin`
-- Password: the password configured for your Lightstack admin (`LIGHTSTACK_ADMIN_PASSWORD` on the Horizon compose stack)
+- Password: `secret` — the shipped `keystone.admin_password`; change it before exposing the deployment
 
 ### Option 2: Development/Testing Setup
 
@@ -457,7 +457,7 @@ docker exec lightstack-horizon ping -c 3 lightstack
    ```bash
    export OS_AUTH_URL=http://localhost:35357/v3
    export OS_USERNAME=admin
-   export OS_PASSWORD="${LIGHTSTACK_ADMIN_PASSWORD:?set the Lightstack admin password}"
+   export OS_PASSWORD=secret   # shipped default; change keystone.admin_password to rotate
    export OS_PROJECT_NAME=default
    export OS_USER_DOMAIN_NAME=Default
    export OS_PROJECT_DOMAIN_NAME=Default
@@ -564,18 +564,19 @@ openstack console log show test-vm
 For production HA setup:
 
 1. **Multiple Horizon instances**: Run 2+ Horizon containers behind load balancer
-2. **Shared session storage**: Use Redis/Memcached for sessions
+2. **Shared session storage**: Use Memcached for sessions
 3. **Persistent volumes**: Use network storage for static files
 4. **Health checks**: Configure load balancer health checks
 
-Example with Redis sessions:
+Example with Memcached sessions (the Horizon compose stack already runs a memcached
+container):
 
 ```python
 SESSION_ENGINE = 'django.contrib.sessions.backends.cache'
 CACHES = {
     'default': {
-        'BACKEND': 'django_redis.cache.RedisCache',
-        'LOCATION': 'redis://redis:6379/0',
+        'BACKEND': 'django.core.cache.backends.memcached.PyMemcacheCache',
+        'LOCATION': 'memcached:11211',
     }
 }
 ```

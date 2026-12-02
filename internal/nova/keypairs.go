@@ -11,8 +11,9 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/cobaltcore-dev/lightstack/internal/database"
+
 	"github.com/gin-gonic/gin"
-	"github.com/jackc/pgx/v5"
 	"github.com/rs/zerolog/log"
 	"golang.org/x/crypto/ssh"
 
@@ -92,7 +93,7 @@ func (svc *Service) GetKeypair(c *gin.Context) {
 		WHERE user_id = $1 AND name = $2
 	`, userID, keypairName).Scan(&name, &publicKey, &fingerprint, &createdAt)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("keypair"))
 		return
 	}
@@ -125,6 +126,14 @@ func (svc *Service) CreateKeypair(c *gin.Context) {
 	var publicKey string
 	var privateKey *string
 	var fingerprint string
+
+	// Bound the import: an imported public key is
+	// parsed and stored verbatim — an unbounded string is an unbounded row.
+	// Authorized-key blobs are a few hundred bytes; 64 KiB is generous.
+	if len(req.Keypair.PublicKey) > 64<<10 {
+		common.SendError(c, common.NewBadRequestError("public key too large"))
+		return
+	}
 
 	if req.Keypair.PublicKey != "" {
 		// Import existing public key
@@ -163,7 +172,10 @@ func (svc *Service) CreateKeypair(c *gin.Context) {
 		return
 	}
 
-	// Insert into database
+	// Insert into database. The name pre-check above is only a friendly fast
+	// path — under concurrency the UNIQUE(user_id, name) constraint is the
+	// real guard, so its violation is the same 409, not a 500 when concurrent
+	// check-then-insert requests collide.
 	now := time.Now()
 	_, err = svc.pool.Exec(c.Request.Context(), `
 		INSERT INTO keypairs (user_id, name, public_key, fingerprint, created_at)
@@ -171,6 +183,10 @@ func (svc *Service) CreateKeypair(c *gin.Context) {
 	`, userID, req.Keypair.Name, publicKey, fingerprint, now)
 
 	if err != nil {
+		if database.IsUniqueViolation(err) {
+			common.SendError(c, common.NewConflictError("Keypair with this name already exists"))
+			return
+		}
 		log.Error().Err(err).Str("operation", "create_keypair").Msg("database error")
 		common.SendError(c, common.NewInternalServerError("failed to create keypair"))
 		return

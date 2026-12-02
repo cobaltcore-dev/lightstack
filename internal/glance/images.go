@@ -14,20 +14,21 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/cobaltcore-dev/lightstack/internal/database"
 
 	"github.com/cobaltcore-dev/lightstack/internal/common"
 	"github.com/cobaltcore-dev/lightstack/pkg/cache"
 	"github.com/cobaltcore-dev/lightstack/pkg/storage"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog/log"
 )
 
 // Service handles Glance API endpoints
 type Service struct {
-	pool        *pgxpool.Pool
+	pool        database.DB
 	mode        string
 	storageMode string
 	cephPool    string
@@ -37,7 +38,10 @@ type Service struct {
 	s3Endpoint  string
 	imageStore  *storage.ImageStore
 	cache       *cache.Cache
+	uploadCap   int64
 }
+
+const defaultMaxImageUploadBytes int64 = 10 << 30
 
 // NewService creates a new Glance service.
 //
@@ -45,7 +49,7 @@ type Service struct {
 // in a way that cannot be served by a hybrid fallback (e.g. mode == "s3"
 // with no AWS credentials). See storage.NewImageStore for the per-mode
 // failure policy.
-func NewService(pool *pgxpool.Pool, mode, cephPool, cephConf string, s3opts storage.S3Options, cacheInstance *cache.Cache) (*Service, error) {
+func NewService(pool database.DB, mode, cephPool, cephConf string, s3opts storage.S3Options, cacheInstance *cache.Cache) (*Service, error) {
 	imageStore, err := storage.NewImageStore(mode, cephPool, cephConf, s3opts)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize Glance image store: %w", err)
@@ -61,6 +65,7 @@ func NewService(pool *pgxpool.Pool, mode, cephPool, cephConf string, s3opts stor
 		s3Endpoint:  s3opts.Endpoint,
 		imageStore:  imageStore,
 		cache:       cacheInstance,
+		uploadCap:   defaultMaxImageUploadBytes,
 	}, nil
 }
 
@@ -91,6 +96,7 @@ func (svc *Service) RegisterRoutes(r *gin.RouterGroup) {
 
 	// Image import
 	r.POST("/images/:id/stage", svc.StageImageData)
+	r.PUT("/images/:id/stage", svc.StageImageData)
 	r.POST("/images/:id/import", svc.ImportImage)
 	r.GET("/images/:id/import", svc.GetImageImportInfo)
 
@@ -114,6 +120,17 @@ func (svc *Service) RegisterRoutes(r *gin.RouterGroup) {
 	r.GET("/schemas/images", svc.GetImagesSchema)
 	r.GET("/schemas/member", svc.GetMemberSchema)
 	r.GET("/schemas/members", svc.GetMembersSchema)
+	// Metadefs schema documents (Horizon Create Image loads /schemas/metadefs/namespace).
+	r.GET("/schemas/metadefs/namespace", svc.GetMetadefNamespaceSchema)
+	r.GET("/schemas/metadefs/namespaces", svc.GetMetadefNamespacesSchema)
+	r.GET("/schemas/metadefs/resource_type", svc.GetMetadefResourceTypeSchema)
+	r.GET("/schemas/metadefs/resource_types", svc.GetMetadefResourceTypesSchema)
+	r.GET("/schemas/metadefs/object", svc.GetMetadefObjectSchema)
+	r.GET("/schemas/metadefs/objects", svc.GetMetadefObjectsSchema)
+	r.GET("/schemas/metadefs/property", svc.GetMetadefPropertySchema)
+	r.GET("/schemas/metadefs/properties", svc.GetMetadefPropertiesSchema)
+	r.GET("/schemas/metadefs/tag", svc.GetMetadefTagSchema)
+	r.GET("/schemas/metadefs/tags", svc.GetMetadefTagsSchema)
 
 	// Tasks and import
 	r.POST("/tasks", svc.CreateTask)
@@ -223,18 +240,71 @@ func (svc *Service) CreateImage(c *gin.Context) {
 		containerFormat = req.ContainerFormat
 	}
 
+	// Name length is validated with the tags, for the same reason: the
+	// column is VARCHAR(255) and upstream's schema answers 400, not a 500
+	// from the overflow after (part of) the write failed.
+	if utf8.RuneCountInString(req.Name) > 255 {
+		common.SendError(c, common.NewBadRequestError("image name too long (max 255 characters)"))
+		return
+	}
+
+	// Tag length is validated BEFORE the image row is written — upstream's
+	// schema caps a tag at 255 characters and answers 400, while the column's
+	// VARCHAR(255) would turn an over-long tag into a 500 after the image was
+	// already committed.
+	for _, tag := range req.Tags {
+		if utf8.RuneCountInString(tag) > 255 {
+			common.SendError(c, common.NewBadRequestError("image tag too long (max 255 characters)"))
+			return
+		}
+	}
+
 	// Insert into database. Record the owning project for images of EVERY visibility,
 	// not just private ones — visibility governs who can see an image, ownership governs
 	// who can delete it (F6, FR-014). Storing public images ownerless (project_id NULL)
 	// was the root cause of the delete no-op.
 	now := time.Now()
-	_, err := svc.pool.Exec(c.Request.Context(), `
+	// Image and tags land in ONE transaction: a tag-insert failure used to
+	// answer 500 with the image row already committed, so the client's
+	// retry created a duplicate image (upstream creates them atomically).
+	tx, err := svc.pool.Begin(c.Request.Context())
+	if err != nil {
+		log.Error().Err(err).Str("operation", "create_image").Msg("failed to begin transaction")
+		common.SendError(c, common.NewInternalServerError("failed to create image"))
+		return
+	}
+	defer func() { _ = tx.Rollback(c.Request.Context()) }() // no-op once committed
+
+	_, err = tx.Exec(c.Request.Context(), `
 		INSERT INTO images (id, name, project_id, status, visibility, disk_format, container_format, min_disk_gb, min_ram_mb, rbd_pool, rbd_image, created_at, updated_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 	`, imageID, req.Name, sql.NullString{String: projectID, Valid: projectID != ""}, "queued", visibility, diskFormat, containerFormat, req.MinDisk, req.MinRAM, svc.cephPool, "image-"+imageID, now, now)
 
 	if err != nil {
 		log.Error().Err(err).Str("operation", "create_image").Msg("failed to insert image into database")
+		common.SendError(c, common.NewInternalServerError("failed to create image"))
+		return
+	}
+
+	// Persist the requested tags. The 201 response below echoes req.Tags, but
+	// the rows were never written before, so a follow-up show returned `tags: []`
+	// — `openstack image create --tag` silently dropped them (SPEC-031). The
+	// dedicated PUT uses the same ON CONFLICT DO NOTHING, so a request repeating
+	// a tag stays legal. Length was validated above, before the image row.
+	for _, tag := range req.Tags {
+		if _, err := tx.Exec(c.Request.Context(), `
+			INSERT INTO image_tags (image_id, tag)
+			VALUES ($1, $2)
+			ON CONFLICT (image_id, tag) DO NOTHING
+		`, imageID, tag); err != nil {
+			log.Error().Err(err).Str("operation", "create_image").Str("image_id", imageID).Msg("failed to insert image tag")
+			common.SendError(c, common.NewInternalServerError("failed to create image"))
+			return
+		}
+	}
+
+	if err := tx.Commit(c.Request.Context()); err != nil {
+		log.Error().Err(err).Str("operation", "create_image").Msg("failed to commit image transaction")
 		common.SendError(c, common.NewInternalServerError("failed to create image"))
 		return
 	}
@@ -325,6 +395,47 @@ func (svc *Service) ListImages(c *gin.Context) {
 		f.Eq("i.status", status)
 	}
 
+	// The remaining standard Glance v2 list parameters (glance's ALLOWED_PARAMS):
+	// name, disk_format, container_format, size_min, size_max, owner, tag. All are
+	// exact matches upstream. They were silently ignored before, which broke the
+	// terraform-provider-openstack image data source (it sends `name` server-side
+	// and does no client-side matching) and `openstack image list --tag` (SPEC-031).
+	if name := c.Query("name"); name != "" {
+		f.Eq("i.name", name)
+	}
+	if diskFormat := c.Query("disk_format"); diskFormat != "" {
+		f.Eq("i.disk_format", diskFormat)
+	}
+	if containerFormat := c.Query("container_format"); containerFormat != "" {
+		f.Eq("i.container_format", containerFormat)
+	}
+	// size_min/size_max are byte bounds; a NULL size (a queued image) matches
+	// neither, which is upstream's behaviour too.
+	if sizeMin := c.Query("size_min"); sizeMin != "" {
+		if n, err := strconv.ParseInt(sizeMin, 10, 64); err == nil && n >= 0 {
+			f.Cond("i.size_bytes >= " + f.Arg(n))
+		} else {
+			common.SendError(c, common.NewBadRequestError("Invalid size_min value: "+sizeMin))
+			return
+		}
+	}
+	if sizeMax := c.Query("size_max"); sizeMax != "" {
+		if n, err := strconv.ParseInt(sizeMax, 10, 64); err == nil && n >= 0 {
+			f.Cond("i.size_bytes <= " + f.Arg(n))
+		} else {
+			common.SendError(c, common.NewBadRequestError("Invalid size_max value: "+sizeMax))
+			return
+		}
+	}
+	if owner := c.Query("owner"); owner != "" {
+		// Dash-insensitive, like the membership comparison above — callers hold
+		// the id in either spelling.
+		f.Cond("replace(i.project_id::text, '-', '') = replace(" + f.Arg(owner) + ", '-', '')")
+	}
+	if tag := c.Query("tag"); tag != "" {
+		f.Cond("EXISTS (SELECT 1 FROM image_tags t WHERE t.image_id = i.id AND t.tag = " + f.Arg(tag) + ")")
+	}
+
 	// Marker-based pagination over a TOTAL order.
 	//
 	// This used to order by created_at alone and resolve the marker to `created_at < $n`. created_at
@@ -345,7 +456,7 @@ func (svc *Service) ListImages(c *gin.Context) {
 			"SELECT i.created_at, i.id FROM images i WHERE i.id::text = $1 AND "+common.ImageVisibleSQL("i", 2, 3),
 			marker, common.CallerProjectID(projectID), common.HasRole(c, common.RoleAdmin),
 		).Scan(&markerCreatedAt, &markerID)
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, database.ErrNoRows) {
 			common.SendError(c, common.NewBadRequestError(fmt.Sprintf("No image found with ID %s", marker)))
 			return
 		}
@@ -477,7 +588,7 @@ func (svc *Service) GetImage(c *gin.Context) {
 		LIMIT 1
 	`, imageID, common.CallerProjectID(projectID), admin).Scan(&id, &name, &status, &visibility, &sizeBytes, &diskFormat, &containerFormat, &minDisk, &minRAM, &checksum, &createdAt, &updatedAt)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("image"))
 		return
 	}
@@ -593,7 +704,7 @@ func (svc *Service) DeleteImage(c *gin.Context) {
 		"SELECT project_id, visibility FROM images WHERE id = $1",
 		imageID,
 	).Scan(&owner, &visibility)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("image"))
 		return
 	}
@@ -647,9 +758,10 @@ func (svc *Service) DeleteImage(c *gin.Context) {
 
 	// Invalidate cache. Entries are keyed per caller (imageCacheKey), so evicting this image
 	// means evicting every project's view of it, not just the deleter's.
+	// (Only `image:<project>:<scope>:<id>` keys are ever written — imageCacheKey —
+	// so this one pattern is the complete eviction.)
 	if svc.cache != nil {
 		svc.cache.TryDeletePattern(ctx, "image:*:"+imageID)
-		svc.cache.TryDeletePattern(ctx, "images:*")
 	}
 
 	c.Status(http.StatusNoContent)
@@ -774,7 +886,6 @@ func (svc *Service) UpdateImage(c *gin.Context) {
 	// every project's view of it, not just the patcher's — same as DeleteImage.
 	if svc.cache != nil {
 		svc.cache.TryDeletePattern(c.Request.Context(), "image:*:"+imageID)
-		svc.cache.TryDeletePattern(c.Request.Context(), "images:*")
 	}
 
 	// The response reports the applied state (FR-016).
@@ -862,7 +973,7 @@ func planImagePatch(updates []map[string]any) ([]string, map[string]any, *common
 // previous form checked nothing and let the trailing read produce the 404 — the right
 // answer for the wrong reason, since the write had already matched nothing and nobody
 // looked.
-func applyImagePatch(ctx context.Context, pool *pgxpool.Pool, imageID, projectID string, order []string, assignments map[string]any) (bool, error) {
+func applyImagePatch(ctx context.Context, pool database.DB, imageID, projectID string, order []string, assignments map[string]any) (bool, error) {
 	var upd common.SQLUpdate
 	for _, column := range order {
 		upd.Set(column, assignments[column])
@@ -946,29 +1057,65 @@ func (svc *Service) UploadImageData(c *gin.Context) {
 	imageID := c.Param("id")
 	projectID := c.GetString("project_id")
 
-	// Check if image exists and is in queued status
-	var status string
+	// Ownership, not visibility: seeing a public
+	// image must not grant write access to its bytes — otherwise anyone
+	// could poison an operator-staged public base image that every tenant
+	// boots from. Same rule as delete (F6): owner or admin, 403 for a
+	// visible-but-foreign image, 404 for an invisible one.
+	var uploadOwner sql.NullString
+	var uploadVisibility string
 	err := svc.pool.QueryRow(c.Request.Context(),
-		"SELECT status FROM images WHERE id = $1 AND (visibility = 'public' OR project_id = $2)",
-		imageID, projectID,
-	).Scan(&status)
-
-	if errors.Is(err, pgx.ErrNoRows) {
+		"SELECT project_id, visibility FROM images WHERE id = $1",
+		imageID,
+	).Scan(&uploadOwner, &uploadVisibility)
+	if errors.Is(err, database.ErrNoRows) {
+		common.SendError(c, common.NewNotFoundError("image"))
+		return
+	}
+	if err != nil {
+		log.Error().Err(err).Str("operation", "upload_image_lookup").Str("image_id", imageID).Msg("failed to look up image")
+		common.SendError(c, common.NewInternalServerError("failed to upload image"))
+		return
+	}
+	switch imageDeleteAuthz(common.HasRole(c, common.RoleAdmin), uploadOwner, projectID, uploadVisibility) {
+	case http.StatusForbidden:
+		common.SendError(c, common.NewForbiddenError("not authorized to upload data to this image"))
+		return
+	case http.StatusNotFound:
 		common.SendError(c, common.NewNotFoundError("image"))
 		return
 	}
 
-	if status != "queued" {
+	// Bound the upload: without a cap an unbounded
+	// stream lands on disk (and, in local mode, is normalized) until the
+	// host fills. Same default as upstream Glance's image_size_cap.
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, svc.uploadCap)
+
+	// Claim the queued image atomically: only one request may write its bytes.
+	claimed, err := svc.pool.Exec(c.Request.Context(),
+		"UPDATE images SET status = 'saving', updated_at = $1 WHERE id = $2 AND status = 'queued'",
+		time.Now(), imageID)
+	if err != nil {
+		log.Error().Err(err).Str("image_id", imageID).Msg("failed to mark image as saving")
+		common.SendError(c, common.NewInternalServerError("failed to start image upload"))
+		return
+	}
+	if claimed.RowsAffected() == 0 {
 		common.SendError(c, common.NewConflictError("image data already exists"))
 		return
 	}
-
-	// Update status to saving
-	if _, err := svc.pool.Exec(c.Request.Context(),
-		"UPDATE images SET status = $1, updated_at = $2 WHERE id = $3",
-		"saving", time.Now(), imageID); err != nil {
-		log.Warn().Err(err).Str("image_id", imageID).Msg("failed to mark image as saving")
-	}
+	active := false
+	defer func() {
+		if active {
+			return
+		}
+		// A disconnected client must not leave the image permanently in saving.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), time.Second)
+		defer cancel()
+		if _, err := svc.pool.Exec(ctx, "UPDATE images SET status = 'queued' WHERE id = $1 AND status = 'saving'", imageID); err != nil {
+			log.Warn().Err(err).Str("image_id", imageID).Msg("rollback: failed to reset image upload")
+		}
+	}()
 
 	// Upload to storage, hashing the uploaded bytes so the image's checksum
 	// (MD5, Glance convention) is recorded — it lets a lazily fetched base be
@@ -976,32 +1123,60 @@ func (svc *Service) UploadImageData(c *gin.Context) {
 	hasher := md5.New() // #nosec G401 -- Glance checksum is MD5 (compatibility), not a security control
 	size, normalizedToRaw, err := svc.imageStore.UploadImage(c.Request.Context(), imageID, io.TeeReader(c.Request.Body, hasher))
 	if err != nil {
-		// Revert status to queued (best-effort; the upload error is the
-		// user-facing one)
-		if _, revertErr := svc.pool.Exec(c.Request.Context(),
-			"UPDATE images SET status = $1 WHERE id = $2",
-			"queued", imageID); revertErr != nil {
-			log.Warn().Err(revertErr).Str("image_id", imageID).Msg("rollback: failed to revert image status to queued after upload failure")
+		// Over the cap is 413 — upstream's answer to image_size_cap — not a
+		// storage failure: the MaxBytesReader error
+		// surfaced from the storage read as a 503).
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			common.SendError(c, common.NewRequestEntityTooLargeError("Image data exceeds the maximum upload size"))
+			return
 		}
 		log.Error().Err(err).Str("operation", "upload_image").Str("image_id", imageID).Msg("failed to upload image to storage")
 		common.SendError(c, common.NewServiceUnavailableError("failed to upload image"))
 		return
 	}
 
+	if err := svc.activateUploadedImage(c.Request.Context(), imageID, size, normalizedToRaw, hex.EncodeToString(hasher.Sum(nil))); err != nil {
+		log.Error().Err(err).Str("image_id", imageID).Msg("failed to finalize image upload")
+		common.SendError(c, common.NewServiceUnavailableError("failed to finalize image upload"))
+		return
+	}
+	active = true
+	c.Status(http.StatusNoContent)
+}
+
+// activateUploadedImage publishes only a stored object whose checksum and state
+// were recorded successfully. An unreadable normalized object must never fall
+// back to the original stream's checksum: those bytes can be different.
+func (svc *Service) activateUploadedImage(ctx context.Context, imageID string, size int64, normalizedToRaw bool, checksum string) error {
 	// Mark active and set size + checksum. Normalizing backends (local/RBD real
 	// mode) store a raw base, so disk_format becomes "raw" (SPEC-009 WS-0/FR-003);
 	// the S3 backend stores the bytes as-is, so its create-time disk_format is left
 	// untouched rather than mislabeled "raw" (SPEC-014).
-	checksum := hex.EncodeToString(hasher.Sum(nil))
-	if _, err := svc.pool.Exec(c.Request.Context(),
+	if normalizedToRaw {
+		// The recorded checksum must describe the STORED bytes: downloads serve
+		// them, and EnsureLocalBase verifies a lazily fetched base against this
+		// value on every boot — hashing the upload stream
+		// instead broke boot-from-image on any node without the local base,
+		// because MD5(raw replica) != MD5(original qcow2)).
+		stored, csErr := svc.imageStore.StoredChecksum(ctx, imageID)
+		if csErr != nil {
+			return fmt.Errorf("hash stored image: %w", csErr)
+		}
+		checksum = stored
+	}
+	result, err := svc.pool.Exec(ctx,
 		`UPDATE images SET status = $1, size_bytes = $2,
 			disk_format = CASE WHEN $3 THEN 'raw' ELSE disk_format END,
-			checksum = $4, updated_at = $5 WHERE id = $6`,
-		"active", size, normalizedToRaw, checksum, time.Now(), imageID); err != nil {
-		log.Error().Err(err).Str("image_id", imageID).Msg("failed to mark image as active after successful upload")
+			checksum = $4, updated_at = $5 WHERE id = $6 AND status = 'saving'`,
+		"active", size, normalizedToRaw, checksum, time.Now(), imageID)
+	if err != nil {
+		return fmt.Errorf("record active image: %w", err)
 	}
-
-	c.Status(http.StatusNoContent)
+	if result.RowsAffected() != 1 {
+		return errors.New("image is no longer in saving state")
+	}
+	return nil
 }
 
 // DownloadImageData downloads image data
@@ -1018,7 +1193,7 @@ func (svc *Service) DownloadImageData(c *gin.Context) {
 		imageID, common.CallerProjectID(projectID), common.HasRole(c, common.RoleAdmin),
 	).Scan(&status, &sizeBytes)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("image"))
 		return
 	}
@@ -1104,7 +1279,7 @@ func (svc *Service) CreateImageMember(c *gin.Context) {
 		imageID,
 	).Scan(&ownerID)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("image"))
 		return
 	}
@@ -1156,7 +1331,7 @@ func (svc *Service) ListImageMembers(c *gin.Context) {
 		imageID,
 	).Scan(&ownerID)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("image"))
 		return
 	}
@@ -1234,7 +1409,7 @@ func (svc *Service) GetImageMember(c *gin.Context) {
 		imageID,
 	).Scan(&ownerID)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("image"))
 		return
 	}
@@ -1258,7 +1433,7 @@ func (svc *Service) GetImageMember(c *gin.Context) {
 		WHERE image_id = $1 AND member_id = $2
 	`, imageID, memberID).Scan(&status, &createdAt, &updatedAt)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("member"))
 		return
 	}
@@ -1305,7 +1480,7 @@ func (svc *Service) UpdateImageMember(c *gin.Context) {
 		imageID,
 	).Scan(&ownerID)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("image"))
 		return
 	}
@@ -1384,7 +1559,7 @@ func (svc *Service) DeleteImageMember(c *gin.Context) {
 		imageID,
 	).Scan(&ownerID)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("image"))
 		return
 	}
@@ -1437,7 +1612,7 @@ func (svc *Service) AddImageTag(c *gin.Context) {
 		imageID,
 	).Scan(&ownerID)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("image"))
 		return
 	}
@@ -1453,6 +1628,13 @@ func (svc *Service) AddImageTag(c *gin.Context) {
 		return
 	}
 
+	// Upstream's schema caps a tag at 255 characters and answers 400; the
+	// column's VARCHAR(255) would instead surface as a 500.
+	if utf8.RuneCountInString(tag) > 255 {
+		common.SendError(c, common.NewBadRequestError("image tag too long (max 255 characters)"))
+		return
+	}
+
 	// Add tag (ignore if already exists due to UNIQUE constraint)
 	_, err = svc.pool.Exec(c.Request.Context(), `
 		INSERT INTO image_tags (image_id, tag)
@@ -1465,6 +1647,13 @@ func (svc *Service) AddImageTag(c *gin.Context) {
 		common.SendError(c, common.NewInternalServerError("failed to add image tag"))
 		return
 	}
+
+	// Evict like every other image mutation (UpdateImage, members): GetImage
+	// caches the object INCLUDING its tags, so without this a tag added here
+	// stays invisible to `image show` for the cache's whole TTL (SPEC-031).
+	// evictImage drops every caller's view via the one key family that
+	// exists (image:<project>:<scope>:<id>).
+	svc.evictImage(c.Request.Context(), imageID)
 
 	c.Status(http.StatusNoContent)
 }
@@ -1482,7 +1671,7 @@ func (svc *Service) DeleteImageTag(c *gin.Context) {
 		imageID,
 	).Scan(&ownerID)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("image"))
 		return
 	}
@@ -1509,6 +1698,10 @@ func (svc *Service) DeleteImageTag(c *gin.Context) {
 		return
 	}
 
+	// Evict like every other image mutation — the cached image body carries
+	// the tags array, and a removal must not linger in `image show` either.
+	svc.evictImage(c.Request.Context(), imageID)
+
 	c.Status(http.StatusNoContent)
 }
 
@@ -1524,7 +1717,7 @@ func (svc *Service) DeactivateImage(c *gin.Context) {
 		imageID,
 	).Scan(&ownerID)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("image"))
 		return
 	}
@@ -1566,7 +1759,7 @@ func (svc *Service) ReactivateImage(c *gin.Context) {
 		imageID,
 	).Scan(&ownerID)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("image"))
 		return
 	}

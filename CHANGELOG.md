@@ -9,8 +9,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-All changes since v0.6.1 (SPEC-009 through SPEC-027). Migrations now run
-to **073** (from 059).
+All changes since v0.6.1 (SPEC-009 through SPEC-034). Migrations now run to **085** (from 059);
+the schema has **76 tables**, the same on PostgreSQL and SQLite.
+
+### 🔒 Security — identity & service authorization
+- **Keystone management surface authorized**: the identity API was authentication-only, so any member could reset any user's password (including the admin's) via `PATCH /users/:id`, self-grant the admin role via role assignment, dump every tenant's recoverable EC2/S3 secret via the credentials API, mint application credentials for other users, and enumerate users/projects/roles/groups/domains/catalog. User/project/role/group/domain/service/endpoint management is now admin-only; user-scoped subresources are self-or-admin; PATCH of one's own password/enabled stays admin-only so ChangePassword keeps its original-password contract. Role assignment also 404s on nonexistent project/user/role ids instead of silently recording garbage.
+- **Glance image upload ownership**: uploading bytes to a public image was allowed for any project that could *see* it — image poisoning of an operator-staged base every tenant boots. Upload now follows the same owner-or-admin rule as delete (403 visible-but-foreign, 404 invisible).
+- **Glance tasks & cache**: tasks are owner-scoped and no longer echo internal errors; cache management (prefetch/evict/clear) is admin-only.
+- **Nova flavor catalog**: flavor create/delete, extra-specs and tenant-access grants are admin-only; flavor limits match Flamingo's signed 32-bit range, including zero root disk for boot-from-volume.
+- **Nova deployment views**: `os-hypervisors` (index/detail/statistics), `os-services` and `os-console-auth-tokens` require the admin role because they expose deployment-wide state.
+- **Cinder operator surfaces**: volume types (incl. project-access grants), QoS specs and manage/unmanage are admin-only; volume-type reads stay open for tenants.
+- **Neutron shared networks**: `shared=true` on create is admin-only, like `router:external`.
+- **S3 credential scope and revocation**: editable credential blobs cannot override the recorded project, and S3/EC2 authentication refuses missing or revoked project roles and failed role lookups.
+- **Identity self-service UUIDs**: uppercase and compact UUIDs identify the same user for authorization, including credentials and profile updates.
+- **Volume-transfer auth keys** are compared in constant time.
+
+### 🐛 Correctness
+- **Real mode on modular-libvirt hosts** (cloud-storage#630): the binary dials `virtqemud-sock` where it exists and `libvirt-sock` otherwise, and a non-default `realMode.libvirtSocketPath` is the socket it dials; the console socket directory's preparation is retried until libvirt answers, and real-mode readiness waits for it; with libvirt unreachable a create ends `ERROR` with a fault instead of a fake `ACTIVE`; an unsupported `libvirt_uri` stops startup; host-networked pods resolve in-cluster Service names. See [UPGRADING](docs/UPGRADING.md).
+- **A server create must name its boot source**: a create with neither `imageRef` nor `block_device_mapping_v2` is refused with `400` "Missing imageRef attribute", as upstream does, instead of ending `ERROR`.
+- **Failed background actions say so**: a shelve libvirt cannot perform ends `ERROR` instead of reading `SHELVED`, and suspend, resume and shelve log the cause.
+- **Glance checksums describe the stored bytes**: normalizing backends rewrite a qcow2 upload to a raw base, but the recorded checksum hashed the upload stream, so `EnsureLocalBase` failed on every node without the local base and boot-from-image errored. The checksum is now taken from the stored object; unreadable stored data or failed state writes fail the upload instead of returning success. Concurrent uploads atomically claim the queued image, and failed uploads reset it for retry.
+- **Neutron IP allocation is collision-free**: allocation drew purely at random, so ports in one subnet could land on the same address; allocation and insertion share a subnet lock across port creation, server boot and interface attach. Canonical IPv6 comparisons prevent duplicate spellings, a complete fallback finds the last free address, and tiny subnets (≤ /29) no longer panic `crypto/rand.Int`.
+- **Metadata `network_data.json` works**: the query selected a nonexistent `fixed_ip` column and answered 500 to every guest; it now resolves each port's JSONB addresses with their own subnets: one link per port, unique network IDs, correct IPv4/IPv6 masks, routes and DNS services, and empty arrays instead of null.
+- **Nova volume attach/detach are atomic**: single transactions keep attachments and volume state consistent. Attach serializes device assignment per server and uses the existing transaction connection, avoiding pool deadlock and device collisions.
+- **Nova boot port lifecycle**: a failed multi-network boot releases the ports it already allocated; server delete deletes only the ports Nova created and *detaches* tenant-created ports instead of destroying them.
+- **Keypair name races** map the unique-constraint violation to the same 409 as the pre-check.
+- **Request bodies bounded**: glance upload/stage enforce the 10 GiB cap with bounded memory; staging accepts OpenStack's PUT method; imported SSH public keys are capped at 64 KiB.
 
 ### ⚡ Real-Mode Single Node (SPEC-009)
 - **Per-instance qcow2 overlay** over a raw base image, node-local data under `/var/lib/lightstack`
@@ -64,11 +88,50 @@ to **073** (from 059).
 ### 🏗️ Database Pool Injection (SPEC-027, ADR-001)
 - Process-wide database handle removed: every database-using constructor takes the `*pgxpool.Pool` first; `database.WithTx(ctx, pool, fn)`; tests inject their own pool
 
+### 🗄️ SQLite as a Second Database Backend (SPEC-028, ADR-003)
+- `database.url`'s scheme picks the backend at startup: `postgres://…` (unchanged) or one embedded
+  `sqlite:///absolute/path` file for a single node (`modernc.org/sqlite`, pure Go; WAL,
+  `synchronous=FULL`, foreign keys on, `IMMEDIATE` transactions)
+- One `internal/database` contract over pgx and SQLite; the identical **76 tables** on both
+  (`TestSchemaParity`); migration `074` (`volumes`/`snapshots.reserved_by`)
+- Transactions never span storage, libvirt, network or HTTP work: volume and snapshot creates
+  reserve their row, build the backing outside, then finalise; Nova rechecks the binding quota
+  under an advisory lock
+
+### 📦 Single-Node Packaging (SPEC-029)
+- Helm chart runs SQLite from a node-local hostPath (`<hostStoragePath>/db`), no PVC;
+  `deployments/docker-compose-sqlite.yml` starts the same shape with two containers
+
+### 💾 SQLite Backup & Restore (SPEC-030)
+- `lightstack-migrate backup [<file>]` copies a live SQLite database consistently (default
+  `<state_path>/backups/lightstack-<time>.db`); `lightstack-migrate check` verifies a copy;
+  both refuse a PostgreSQL URL — use `pg_dump` there
+
+### 🌐 Real-Mode DNS, libvirt and Readiness (SPEC-031)
+- The binary dials `virtqemud-sock` where the modular daemons run and `libvirt-sock` otherwise;
+  readiness waits for libvirt; host-networked pods resolve in-cluster Service names for cluster DNS
+
+### 🔥 Per-Port Security-Group Firewall & the Network Node (SPEC-033)
+- Every port is firewalled on the node it is bound to (`binding:host_id`) by its own chains,
+  `ls-i`/`ls-o`/`ls-s`, in `iptables` and `ebpf` mode alike
+- One `qrouter-<id>` namespace per router and one `qdhcp-<network>` per network, all on one
+  **network node** (`neutron.network_node`, `LIGHTSTACK_NEUTRON_NETWORK_NODE`); per-network CT zone,
+  security-group revision numbers, subnet allocation pools, port forwarding
+- Migration `084` (`subnet_allocation_pools`, `ports.binding_host_id`, `networks.ct_zone`,
+  `security_groups.revision_number`/`stateful`, one floating IP of a network per fixed IP) and
+  `085` (repeatable group names, one `default` per project)
+
+### 🧠 Service Catalog Cache Removed (SPEC-034)
+- `BuildServiceCatalog` reads `services` ⋈ `endpoints` on every token issue and validation; the
+  catalog cache and Keystone's cache parameters are gone, so an endpoint change shows in the next
+  token. The bundled Compose stacks no longer start Redis
+
 ### 🔧 Maintenance
 - **One SQL placeholder helper** (`common.SQLArgs`) and marker paging fixed on six listings
 - **Volume transfer awaiting-transfer state** (migration `073`)
 - **Keystone**: nullable project columns read as nullable; placement listed in the service catalog
-- **Security**: Go 1.27.2 and `x/net` 0.60.0 for the 2026-10-08 advisories; libvirt reconnect and reboot-type fixes; instances without a domain handled
+- Migrations `062`–`085` covered above: S3 credentials, console tokens, network layout, per-port firewall, SQLite reservations
+- **Security**: Go 1.27.3 and `x/net` 0.60.0 for the 2026-10-08 advisories; libvirt reconnect and reboot-type fixes; instances without a domain handled
 
 ---
 
@@ -124,11 +187,11 @@ to **073** (from 059).
 
 ### 📊 Observability
 - **Zerolog migration**: Replace remaining `log.Printf` calls with structured `zerolog` logging (M-1)
-- **Scan error logging**: Add warnings for previously silent `rows.Scan` failures across all list handlers (M-4)
+- **Scan error logging**: Add warnings for previously silent `rows.Scan` failures across all list handlers
 - **Swallowed error propagation**: Log or propagate 15 instances of silently discarded errors (M-6)
 
 ### 🛠️ Utilities & Fixes
-- **Shared pagination helper**: `common.ParsePagination()` extracts duplicated limit/offset/marker parsing (M-3)
+- **Shared pagination helper**: `common.ParsePagination()` extracts duplicated limit/offset/marker parsing
 - **Version consistency**: Fix Placement (1.39→1.40) and Nova (2.79→2.90) version mismatches with constants (H-10, L-4)
 - **Quota queries**: `GetLimits` reads project quotas from database instead of hardcoded values (H-12)
 - **Flavor pagination**: Replace UUID-based cursor with `created_at` for deterministic ordering (M-10)
@@ -150,7 +213,7 @@ to **073** (from 059).
 - **Updated INDEX.md**: Add Testing & Quality section with links to all moved files
 
 ### Deferred to v0.7.0
-- Database dependency injection (H-3) — 665 call sites, needs dedicated design
+- Database dependency injection — 665 call sites, needs dedicated design
 - Rate limiting (H-6) — needs design spec for per-project limits
 - Re-enable CI linting (H-4) — needs lint error cleanup first
 

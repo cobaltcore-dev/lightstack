@@ -38,12 +38,12 @@ Lightstack can be configured through:
 
 ### Location
 
-The binary reads exactly one config file: the `--config` flag, which defaults to
-`config/lightstack.yaml` (relative to the working directory). There is no search
-path — the file is not looked up in `/etc` or the home directory:
+The binary reads exactly one configuration file: the one named by `--config`, which defaults to
+`config/lightstack.yaml` relative to the working directory. There is no search path — it is not
+looked up in `/etc` or the home directory:
 
 ```bash
-lightstack --config /path/to/custom.yaml
+lightstack --config /path/to/lightstack.yaml
 ```
 
 ### Complete Example
@@ -59,20 +59,20 @@ state_path: /var/lib/lightstack
 # Database connection
 database:
   url: "postgres://lightstack:secret@localhost/lightstack?sslmode=disable"
-  max_connections: 50
-  min_connections: 2
-  max_conn_lifetime: 1h
-  max_conn_idle_time: 10m
-  health_check_period: 30s
+  max_connections: 50        # binary default 20; shipped config sets 50
+  min_connections: 2         # default 2
+  max_conn_lifetime: 1h      # default 1h
+  max_conn_idle_time: 10m    # binary default 15m; shipped config sets 10m
+  health_check_period: 30s   # binary default 1m; shipped config sets 30s
 
 # Keystone (Identity Service)
 keystone:
   port: 35357
-  jwt_secret: "<generate: openssl rand -base64 32>"       # required; public defaults refused
+  jwt_secret: "change-me-in-production"   # shipped default: CHANGE before exposing
   token_ttl: 24h
   admin_user: admin
-  admin_password: "<generate: openssl rand -base64 24>"    # required; public defaults refused
-  rgw_compat_tenant_ids: false  # Ceph RGW (Swift) tenant-id compatibility
+  admin_password: secret                  # shipped default: CHANGE before exposing
+  rgw_compat_tenant_ids: false            # Ceph RGW (Swift) tenant-id compatibility
 
 # Compute node configuration
 compute:
@@ -90,7 +90,7 @@ nova:
   console_proxy_base_url: "" # noVNC proxy origin (scheme://host:port, no path)
   console_token_ttl: 10m     # how long an issued console link stays usable
   console_reconcile_interval: 30s  # expired console-token reaping
-  shutdown_timeout: 30s      # guest OS shutdown grace before a forced power-off
+  shutdown_timeout: 30s      # guest shutdown grace before a forced power-off
 
 # Neutron (Network Service)
 neutron:
@@ -101,6 +101,7 @@ neutron:
 
   # VXLAN overlay networking (multi-node)
   vxlan_enabled: false
+  network_node: ""           # with VXLAN: the node holding every router and DHCP
   vni_range_start: 1000
   vni_range_end: 10000
   coordination_poll_interval: 1s
@@ -118,8 +119,8 @@ glance:
   port: 9292
   ceph_pool: images
   ceph_conf: /etc/ceph/ceph.conf
-  storage_mode: local        # "stub", "local", "s3", "local,s3"; "rbd"/"local,rbd"
-                             # are accepted but RBD ops are unimplemented placeholders
+  storage_mode: local        # "stub", "local", "s3", "local,s3"; "rbd"/"local,rbd" are
+                             # accepted but RBD operations are unimplemented placeholders
   s3_bucket: ""              # S3 bucket name (for S3 storage)
   s3_region: us-east-1       # S3 region
   s3_endpoint: ""            # Custom S3 endpoint (MinIO, Ceph RGW)
@@ -133,13 +134,6 @@ metadata:
 logging:
   level: info                # debug, info, warn, error
   format: json               # json, text
-
-# Redis cache (off by default)
-cache:
-  enabled: false
-  redis_url: "redis://localhost:6379/0"
-  key_prefix: "lightstack:"
-  default_ttl: 1h
 ```
 
 ---
@@ -149,17 +143,18 @@ cache:
 > **Correction (SPEC-008).** Earlier versions of this page documented a generic
 > `lightstack_<SECTION>_<KEY>` convention (e.g. `LIGHTSTACK_DATABASE_URL`, `LIGHTSTACK_KEYSTONE_ADMIN_PASSWORD`,
 > `LIGHTSTACK_NOVA_LIBVIRT_MODE`). **The binary does not implement that layer** — those variables
-> are silently ignored. Everything else (service modes, VXLAN, cache, logging, ports, …)
-> takes effect **only from the YAML config file** passed via `--config`.
+> are silently ignored. Everything else (admin password, service modes, VXLAN, cache,
+> logging, ports, …) takes effect **only from the YAML config file** passed via `--config`.
 
-The binary honors exactly **sixteen** environment variables:
+The binary honors exactly **17** environment variables:
 
 | Variable | Overrides / controls | Where it is read |
 |----------|----------------------|------------------|
-| `LIGHTSTACK_DB_URL` | `database.url` | `internal/common/config.go` (`LoadConfig`) |
+| `LIGHTSTACK_DB_URL` | `database.url`: `postgres://…` or `sqlite:///absolute/path` (see [Database Configuration](#database-configuration)) | `internal/common/config.go` (`LoadConfig`) |
+| `LIGHTSTACK_DB_BACKEND` | the backend the deployment expects, `postgres` or `sqlite`. When set, a `database.url` that selects the other one is refused at startup | startup (`cmd/lightstack/main.go`, `cmd/lightstack-migrate`) |
+| `LIGHTSTACK_NODE_NAME` | the name this node goes by: it registers under it in the node registry, which the other nodes' calls find it by; the ports its guests use are bound to it (`binding:host_id`), so their firewall is built here; `neutron.network_node` names the network node by it; and it reserves volumes and snapshots under it while it creates them, the startup sweep resolving only its own. Defaults to the host name. Set it where the host name changes across restarts — a pod without host networking; the Helm chart sets it to the pod's node name | startup (`internal/common/nodename.go`) |
+| `LIGHTSTACK_NEUTRON_NETWORK_NODE` | `neutron.network_node`: the node, by its `LIGHTSTACK_NODE_NAME`, that holds every router's and every network's DHCP namespace (SPEC-033 FR-033). Required with VXLAN, where the server refuses to start while it is empty; ignored without VXLAN, a single node that is its own network node; read trimmed | `internal/common/config.go` (`LoadConfig`) |
 | `LIGHTSTACK_JWT_SECRET` | `keystone.jwt_secret` | `internal/common/config.go` (`LoadConfig`) |
-| `LIGHTSTACK_ADMIN_PASSWORD` | `keystone.admin_password` (the bootstrap admin's password; refused when left at a well-known default — see the S2 secret guard) | `internal/common/config.go` (`LoadConfig`) |
-| `LIGHTSTACK_ALLOW_INSECURE_DEFAULT_SECRET` | **Test/dev-only escape hatch** (`1`/`true`): opts out of the secret guard that refuses well-known JWT secrets and admin passwords. Never set on anything reachable by an untrusted network — it is not for production. | `internal/common/config.go` (`LoadConfig`) |
 | `LIGHTSTACK_KEYSTONE_RGW_COMPAT_TENANT_IDS` | `keystone.rgw_compat_tenant_ids`. Two-way boolean: `true`/`1` turns it **on** over a config file that shipped it off; `false`/`0` turns it **off** against a config file that shipped it on. Renders `token.project.id` in OpenStack's dash-free form in the `/v3/auth/tokens` responses; `/v3/s3tokens` already uses that historical form. The EC2 mint accepts dash-free or alternate UUID encodings as input and stores the canonical database id. Enabling the flag therefore unifies Swift with the existing S3 tenant namespace without re-keying S3 data. | `internal/common/config.go` (`LoadConfig`) |
 | `LIGHTSTACK_ENDPOINT_HOST` | advertised catalog / self-link host — a **fallback**, see below | request time (`internal/keystone/auth.go`, `internal/common/baseurl.go`) |
 | `LIGHTSTACK_ENDPOINT_SCHEME` | advertised URL scheme: `http` (default) or `https` | request time (`internal/common/scheme.go`) |
@@ -175,8 +170,7 @@ The binary honors exactly **sixteen** environment variables:
 
 ```bash
 export LIGHTSTACK_DB_URL="postgres://user:pass@host/db?sslmode=disable"
-export LIGHTSTACK_JWT_SECRET="$(openssl rand -base64 32)"
-export LIGHTSTACK_ADMIN_PASSWORD="$(openssl rand -base64 24)"
+export LIGHTSTACK_JWT_SECRET="your-secret-here"
 export LIGHTSTACK_ENDPOINT_HOST="lightstack.example.com"
 export LIGHTSTACK_ENDPOINT_SCHEME="https"   # only when TLS is terminated in front of lightstack
 ```
@@ -210,27 +204,6 @@ What to expect after upgrading:
 - **There is deliberately no setting to restore the old order.** Two rules for the same
   question is what produced the defect.
 
-#### `LIGHTSTACK_ENDPOINT_HOST` also decides what the service catalog caches
-
-A second, narrower role. The catalog cache key includes the host a request addressed —
-it has to, or one caller's `Host` header would decide which endpoints another caller in
-the same project is handed, and therefore where that caller sends its token. But the host
-comes from a client-supplied header, so keying on it lets callers choose the key space:
-with `cache.enabled: true`, a tenant varying that one header writes a Redis entry per
-value, each held 24 hours in a store shared across the deployment.
-
-So **only the host named by `LIGHTSTACK_ENDPOINT_HOST` is cached.** A request addressing any
-other name is answered correctly, from the database, uncached.
-
-What that means in practice:
-
-- `cache.enabled` defaults to **false**, so most deployments are unaffected either way.
-- If you enable caching and want catalog lookups served from it, **set
-  `LIGHTSTACK_ENDPOINT_HOST` to the name your clients use.** Left unset, the advertised host is
-  `localhost` and a deployment addressed by any other name caches no catalogs.
-- The endpoints themselves are unaffected: precedence is still request host first, as
-  above. This setting governs caching only.
-
 **The service catalog now follows the same rule** (SPEC-025-followup). It previously did not:
 catalog endpoint URLs were resolved from `LIGHTSTACK_ENDPOINT_HOST` alone, so pointing it at a name
 clients could not resolve made *every* command fail at catalog lookup — one step **before** any
@@ -240,7 +213,7 @@ can reach the deployment at all is now handed a catalog naming the address it us
 `LIGHTSTACK_ENDPOINT_HOST` remains the fallback for both, used when a request carries no usable host, and
 `localhost` is the last resort so an advertised URL is always absolute and parseable.
 
-Two consequences worth knowing:
+One consequence worth knowing:
 
 - **A forwarded-host header is deliberately not trusted.** Lightstack reads `Host`, never
   `X-Forwarded-Host`. On a direct connection a forwarding header is chosen by the client, and the
@@ -249,10 +222,12 @@ Two consequences worth knowing:
   preserve the original `Host`** (nginx: `proxy_set_header Host $host;`); otherwise Lightstack advertises
   whatever name the proxy forwarded, typically the internal service name. That is no worse than the
   old `localhost` default, but it is not automatically better either.
-- **The catalog cache is keyed on the host as well as the project.** Enabling `cache.enabled`
-  (Redis, off by default) with a project-only key would let one caller's `Host` decide the endpoints
-  another caller in the same project receives. Nothing to configure — noted because the cache's
-  24-hour TTL previously rested on the catalog being identical for every caller, and it no longer is.
+
+The catalog is **not cached** (SPEC-034). It is read from the database on every token issue and
+validation, whether or not `cache.enabled` is set. A restart with a changed
+`LIGHTSTACK_ENDPOINT_HOST`, `LIGHTSTACK_ENDPOINT_SCHEME` or `glance.s3_endpoint`, an endpoint created
+or deleted through the Identity API, and a migration that rewrites catalog rows all show in the next
+token.
 
 The advertised **port** is applied consistently now too. It names the port the target
 service is reachable on, and replaces whatever port the request carried — which is what
@@ -269,9 +244,8 @@ services:
     environment:
       LIGHTSTACK_DB_URL: "postgres://lightstack:secret@postgres:5432/lightstack?sslmode=disable"
       LIGHTSTACK_JWT_SECRET: "${JWT_SECRET}"
-      LIGHTSTACK_ADMIN_PASSWORD: "${ADMIN_PASSWORD}"
     volumes:
-      # remaining settings (service modes, logging, ...) come from the file:
+      # everything else (service modes, admin password, logging, ...) comes from the file:
       - ./config/lightstack.yaml:/app/config/lightstack.yaml:ro
 ```
 
@@ -279,19 +253,25 @@ services:
 
 ## Database Configuration
 
+Lightstack runs on PostgreSQL or, for a single node, on an embedded SQLite file. The scheme of
+`database.url` (or `LIGHTSTACK_DB_URL`) chooses the backend once, at startup:
+
+| `database.url` | Backend |
+|---|---|
+| `postgres://…`, `postgresql://…` — every form pgx accepts | PostgreSQL |
+| `sqlite:///absolute/path/lightstack.db` — an absolute path, no host, no query parameters | SQLite, single node |
+
+Anything else — an empty URL, a keyword/value string (`host=db user=…`), another scheme, a relative
+SQLite path — is refused at startup with a message naming what is accepted, before any file is
+created. `LIGHTSTACK_DB_BACKEND=postgres|sqlite`, when set, must name the backend the URL selects; a
+mismatch is refused too, the guard for a deployment configured for the wrong one.
+
 ### PostgreSQL Connection
 
 ```yaml
 database:
   url: "postgres://user:password@host:port/database?sslmode=disable"
-  max_connections: 50        # Maximum connections
-  min_connections: 2         # Minimum idle connections
-  max_conn_lifetime: 1h      # Connection maximum lifetime
-  max_conn_idle_time: 10m    # Maximum idle time
-  health_check_period: 30s   # Pool health check period
 ```
-
-### Connection String Format
 
 ```
 postgres://[user]:[password]@[host]:[port]/[database]?[parameters]
@@ -315,21 +295,78 @@ postgres://lightstack:secret@db.example.com:5432/lightstack?sslmode=require
 postgres://lightstack:secret@localhost:5432/lightstack?sslmode=disable&connect_timeout=10
 ```
 
+### Pool tuning (PostgreSQL)
+
+These keys size the PostgreSQL connection pool. Each is optional and falls back to the default below
+when unset or non-positive. They have no effect on SQLite, whose connection settings are fixed (see
+the SQLite section).
+
+```yaml
+database:
+  url: "postgres://…"
+  max_connections: 20        # maximum open connections (default 20)
+  min_connections: 2         # idle connections kept warm (default 2)
+  max_conn_lifetime: 1h      # recycle a connection after this age (default 1h)
+  max_conn_idle_time: 15m    # close a connection idle this long (default 15m)
+  health_check_period: 1m    # how often the pool checks connection health (default 1m)
+```
+
+The shipped `config/lightstack.yaml` sets `max_connections: 50`, `min_connections: 2`,
+`max_conn_lifetime: 1h`, `max_conn_idle_time: 10m` and `health_check_period: 30s`.
+
+### SQLite
+
+```yaml
+database:
+  url: "sqlite:///var/lib/lightstack/db/lightstack.db"
+```
+
+- **Path**: `<state_path>/db/lightstack.db` is the recommended place — node-local, beside the other
+  node-local state. The server creates the directory (`0750`) and the file (`0600`) on first start
+  and migrates it. Missing directories above it are created `0755`: QEMU must traverse the state
+  root. A database file, `-wal` or `-shm` file with group or other permissions is tightened to
+  `0600` at startup, with a `database file mode tightened` log line.
+- **Single node**: with `neutron.vxlan_enabled: true` the server refuses to start. Multi-node
+  deployments use PostgreSQL.
+- **Settings**: write-ahead logging, `synchronous=FULL`, a 5 s busy wait, foreign keys on, and
+  transactions that begin `IMMEDIATE`. They are fixed, not configurable, and read back at startup;
+  the `database ready` log line reports them.
+- **Entry points**: `lightstack cleanup` and `lightstack console-tokens` never create the database.
+  For a missing file, `console-tokens` exits 1 naming the path; `cleanup` warns naming it and does
+  its host-only cleanup, as for an unreachable PostgreSQL.
+- **Files**: `lightstack.db`, and beside it `lightstack.db-wal`, `lightstack.db-shm` and
+  `lightstack.db.migrate-lock`. Committed data can sit in the `-wal` file until a checkpoint, so
+  never copy `lightstack.db` alone. Back up with `lightstack-migrate backup` (a consistent copy while
+  Lightstack runs, to `<state_path>/backups`) and verify with `lightstack-migrate check`; restoring
+  means deleting `-wal` and `-shm` first ([KUBERNETES_DEPLOYMENT.md](KUBERNETES_DEPLOYMENT.md#backup-integrity-check-and-restore),
+  [DOCKER_DEPLOYMENT.md](DOCKER_DEPLOYMENT.md#backup-and-restore-on-sqlite)).
+
+The startup log line names the backend, where the database is (never with credentials), the schema
+version and the node name:
+
+```json
+{"level":"info","backend":"sqlite","location":"/var/lib/lightstack/db/lightstack.db","schema_version":74,"node":"node-a","journal_mode":"wal","synchronous":"full","foreign_keys":true,"busy_timeout_ms":5000,"txlock":"immediate","time":"2026-10-12T10:00:00Z","message":"database ready"}
+```
+
 ### Connection Pool Tuning
 
 ```yaml
 database:
-  max_connections: 50        # binary default: 20 (shipped config: 50)
-  min_connections: 2         # default: 2
-  max_conn_lifetime: 1h      # binary default: 1h (shipped config: 1h)
-  max_conn_idle_time: 10m    # binary default: 15m (shipped config: 10m)
-  health_check_period: 30s   # binary default: 1m (shipped config: 30s)
+  max_connections: 20        # Default: 20
+  min_connections: 2         # Default: 2
+  max_conn_lifetime: 1h      # Default: 1 hour
+  max_conn_idle_time: 15m    # Default: 15 minutes
+  health_check_period: 1m    # Default: 1 minute; PostgreSQL only
 ```
 
-Values shown are what the shipped `config/lightstack.yaml` sets; when a key is
-missing or zero, the binary falls back to the defaults noted above.
+| Setting | PostgreSQL | SQLite |
+|---|---|---|
+| `max_connections` | pool size | open connections; SQLite still writes one transaction at a time |
+| `min_connections` | connections kept open | idle connections kept |
+| `max_conn_lifetime`, `max_conn_idle_time` | as named | as named |
+| `health_check_period` | pool health checks | not used |
 
-**Guidelines:**
+**Guidelines (PostgreSQL):**
 - **Small deployments:** 10-20 connections
 - **Medium deployments:** 20-50 connections
 - **Large deployments:** 50-100 connections
@@ -345,10 +382,10 @@ missing or zero, the binary falls back to the defaults noted above.
 ```yaml
 keystone:
   port: 35357                        # API port
-  jwt_secret: "<openssl rand -base64 32>"        # JWT signing secret (required)
+  jwt_secret: "change-me-in-production"  # JWT signing secret
   token_ttl: 24h                     # Token lifetime
   admin_user: admin                  # Admin username (first-boot seed)
-  admin_password: "<openssl rand -base64 24>"    # Bootstrap admin password (required)
+  admin_password: secret             # Admin password (first-boot seed) — CHANGE for exposed deployments
 ```
 
 **Admin bootstrap (first-boot seed):** `admin_password` is applied at startup only
@@ -356,13 +393,14 @@ when the admin account is absent or still carries the well-known default `secret
 once changed it is never overwritten on later starts (rotate via the Identity API,
 e.g. `openstack user password set`, not config). Setting `admin_user` to a name
 other than `admin` provisions that user with the admin role and **disables** the
-seeded `admin` account.
+seeded `admin` account. When `admin_password` is unset entirely, Lightstack boots with the
+default credential and logs a `WARN` — the Helm chart is responsible for requiring a
+password at install time.
 
-The startup secret guard refuses an empty or well-known `jwt_secret` **and**
-`admin_password` — including the public `secret` default — so a config that omits
-either does not boot (isolated dev/test stacks opt out with
-`LIGHTSTACK_ALLOW_INSECURE_DEFAULT_SECRET=1`). The Helm chart requires both at
-install time.
+Nothing in the **binary** refuses the shipped defaults: a config that carries
+`change-me-in-production` / `secret` starts (with a `WARN` on stderr for the exact JWT
+placeholder). Set both yourself before exposing the deployment; the Helm chart's required
+values are the only install-time gate.
 
 `admin_user` is a **first-boot identity**, not a managed one:
 - If `admin_user` names an account that **already exists**, that account is granted
@@ -397,11 +435,18 @@ nova:
   libvirt_mode: stub                 # "stub" or "real"
 ```
 
-**libvirt_uri options:**
-- `qemu:///system` - System-wide QEMU/KVM (requires root)
-- `qemu:///session` - User session QEMU/KVM
-- `qemu+tcp://host/system` - Remote libvirt over TCP
-- `qemu+ssh://user@host/system` - Remote libvirt over SSH
+**libvirt_uri** names the local libvirt socket Lightstack dials. Read in real mode only:
+- `qemu:///system` (the default; empty and `qemu+unix:///system` mean the same) - Lightstack chooses
+  the socket on every connection attempt: `/var/run/libvirt/virtqemud-sock` where the modular
+  daemons run, else `/var/run/libvirt/libvirt-sock` (the monolithic `libvirtd`, or `virtproxyd`).
+- `qemu:///system?socket=/path/to/sock` or `qemu+unix:///system?socket=/path/to/sock` - that
+  socket, exactly.
+- `/path/to/sock` - an absolute socket path: that socket, exactly.
+
+Anything else - a session URI, another driver, a remote host or transport (`qemu+tcp://`,
+`qemu+ssh://`, ...), a relative path, any other parameter - stops real-mode startup, and the
+`cleanup` and `console-tokens` commands, with an error naming the value and these forms.
+Lightstack only ever dials the libvirt on its own node.
 
 **libvirt_mode:**
 - `stub` - Mock libvirt (for testing, no actual VMs)
@@ -465,8 +510,8 @@ Lightstack. Without a retention age the table would only grow. Records belonging
 that still exists are never reclaimed, whatever their age. A non-positive value is
 clamped to the default, since `0` would mean reclaiming everything immediately.
 
-All three are **config-file only**. The binary honours exactly sixteen environment variables
-(see [Environment Variables](#environment-variables)), so these must arrive through the
+All three are **config-file only**. The binary honours only the environment variables listed in
+[Environment Variables](#environment-variables), none of which names them, so these must arrive through the
 `lightstack.yaml` you pass to `--config` — in Helm, through the rendered Secret. The chart
 exposes them as `nova.stateReconcileInterval`, `nova.shutdownTimeout` and
 `nova.instanceActionRetention`.
@@ -482,6 +527,7 @@ neutron:
 
   # VXLAN overlay (multi-node)
   vxlan_enabled: false               # Enable VXLAN overlay
+  network_node: ""                   # Required with VXLAN: the network node's name
   vni_range_start: 1000              # VNI range start
   vni_range_end: 10000               # VNI range end
   coordination_poll_interval: 1s     # Coordination check interval
@@ -490,12 +536,21 @@ neutron:
 
 **networking_mode:**
 - `stub` - Mock networking (no actual networks)
-- `iptables` - iptables-based security groups (production)
-- `ebpf` - east-west XDP filtering on top of the iptables north-south filter — partial, and it does not
-  load in a stock build (see [EBPF_STATUS.md](EBPF_STATUS.md))
+- `iptables` - every port firewalled by iptables chains on the node its guest runs on, as upstream's
+  iptables driver (production)
+- `ebpf` - the same as `iptables` today: the eBPF filter is not wired (see [EBPF_STATUS.md](EBPF_STATUS.md))
+
+**The network node** (SPEC-033): one node holds every router and every network's DHCP and metadata,
+in namespaces `qrouter-<id>` and `qdhcp-<id>`, and alone answers for router and floating addresses on its
+uplink. Without VXLAN, which is a single node (the chart refuses several), the node is its own network node
+and `network_node` is ignored. With VXLAN, `network_node` names it — by the node name every node goes by, `LIGHTSTACK_NODE_NAME` when set (the chart
+sets it to the Kubernetes node's name), else the host name — and the server refuses to start while it is
+empty. A node that never registers makes every north-south change answer `500`, and the other nodes keep the
+routers and DHCP they hold until it is active: a name that matches no node takes nothing away.
 
 **VXLAN configuration** (multi-node only):
 - `vxlan_enabled: true` - Enable VXLAN overlay networking
+- `network_node` - The network node's name; required with VXLAN
 - `vni_range` - VXLAN Network Identifier range (1000-10000)
 - `vxlan_mtu: 1450` - Accounts for VXLAN overhead (50 bytes)
 
@@ -551,7 +606,7 @@ glance:
 
 **Environment variables for S3 credentials** (read implicitly by the AWS SDK's
 standard config chain — they are not `LIGHTSTACK_`-prefixed and are not part of
-the sixteen Lightstack configuration variables):
+the 17 Lightstack configuration variables):
 ```bash
 export AWS_ACCESS_KEY_ID="your-access-key"
 export AWS_SECRET_ACCESS_KEY="your-secret-key"
@@ -565,8 +620,8 @@ export AWS_SECRET_ACCESS_KEY="your-secret-key"
 
 ```yaml
 keystone:
-  jwt_secret: "<openssl rand -base64 32>"  # CRITICAL: unique per deployment
-  token_ttl: 24h                           # Token lifetime
+  jwt_secret: "change-me-in-production"  # CRITICAL: Change this!
+  token_ttl: 24h                         # Token lifetime
 ```
 
 **Best practices:**
@@ -587,14 +642,17 @@ head -c 32 /dev/urandom | base64
 uuidgen | sha256sum | cut -d' ' -f1
 ```
 
-### Bootstrap Admin Credentials
+### Default Credentials
 
-The seed data creates `admin` in project `default`. No usable password ships:
-`config/lightstack.yaml` may carry the public `secret` placeholder, but the startup
-guard refuses it (and an empty value), so set a real one before first start.
+```yaml
+keystone:
+  admin_user: admin
+  admin_password: secret
+```
 
-**Set it in the config file, or via `LIGHTSTACK_ADMIN_PASSWORD`** (the admin
-password has an environment override — see
+**⚠️ CRITICAL: Change these in production!**
+
+**Change via the config file** (there is no env override for these — see
 [Environment Variables](#environment-variables)):
 ```yaml
 keystone:
@@ -603,9 +661,12 @@ keystone:
 ```
 The configured password is a **first-boot seed** (SPEC-007): applied only while the
 account still carries the default; rotate afterwards via the Identity API
-(`openstack user password set`), not by changing config. The startup guard refuses
-the public `secret` default and an empty/omitted value; the Helm chart requires
-`secrets.adminPassword`.
+(`openstack user password set`), not by changing config.
+
+**Nothing refuses the shipped defaults.** `config/lightstack.yaml` carries
+`admin_password: secret` and `jwt_secret: change-me-in-production`, and the binary starts with
+them — the JWT placeholder only produces a `WARN` on stderr. Change both before the deployment
+is reachable by anyone you do not trust.
 
 ### Database Security
 
@@ -855,8 +916,7 @@ neutron:
 
 ### Resource Limits
 
-**Default quotas** (set in database — quotas are stored row-per-resource in the
-`quotas` table, migration `007`):
+**Default quotas** (stored row-per-resource in the `quotas` table, migration `007`):
 ```sql
 UPDATE quotas SET hard_limit = 100 WHERE project_id = '<uuid>' AND resource = 'instances';
 UPDATE quotas SET hard_limit = 200 WHERE project_id = '<uuid>' AND resource = 'cores';
@@ -934,9 +994,9 @@ rate_limiting:
   api_rate: 200
 ```
 
-### Monitoring
+### Monitoring (planned)
 
-When rate limiting triggers, Lightstack logs at WARN level:
+Once implemented, rate limiting will log at WARN level when it triggers:
 ```json
 {"level":"warn","project_id":"abc123","rate":"100/m","msg":"rate limit exceeded"}
 ```
@@ -947,10 +1007,9 @@ When rate limiting triggers, Lightstack logs at WARN level:
 
 ### Validate Configuration
 
-The server takes only two flags — `--config` (path to the config file) and
-`--migrations` (path to the migrations directory). There is no `--validate` flag;
-configuration errors are reported at startup. (The `cleanup` subcommand separately
-accepts `--dry-run`.)
+The server takes only two flags: `--config` (path to the config file) and `--migrations` (path
+to the migrations directory). There is no `--validate` or `--dry-run` flag — configuration
+errors are reported at startup. (The `cleanup` subcommand separately accepts `--dry-run`.)
 
 ```bash
 lightstack --config /path/to/lightstack.yaml
@@ -1006,31 +1065,26 @@ logging:
 
 ### Production Setup (Single-Node)
 
-Note on secrets: **the config file does no environment-variable interpolation**
-— a literal `${JWT_SECRET}` in the YAML is used verbatim as the secret. Inject
-secrets through the environment variables the loader applies *over* the file —
-`LIGHTSTACK_DB_URL`, `LIGHTSTACK_JWT_SECRET` and `LIGHTSTACK_ADMIN_PASSWORD` — or
-put the admin password in the file itself:
+The config file performs **no environment-variable interpolation** — a literal `${VAR}` in
+the YAML is used verbatim. Secrets reach the process two ways only: the environment overrides
+`LIGHTSTACK_DB_URL` and `LIGHTSTACK_JWT_SECRET`, or the file itself (substitute the value
+before the file reaches the host). `keystone.admin_password` has **no** environment override,
+so it must be written into the file.
 
 ```bash
-export DB_PASSWORD="..."
+export LIGHTSTACK_DB_URL="postgres://lightstack:${DB_PASSWORD}@db.internal:5432/lightstack?sslmode=require"
 export LIGHTSTACK_JWT_SECRET="$(openssl rand -base64 32)"
-export LIGHTSTACK_ADMIN_PASSWORD="$(openssl rand -base64 24)"
 ```
 
 ```yaml
 database:
-  # The URL itself comes from LIGHTSTACK_DB_URL (shown under the file) —
-  # the file performs no ${...} expansion.
+  # The URL comes from LIGHTSTACK_DB_URL above; the file performs no ${...} expansion.
   max_connections: 50
 
 keystone:
-  # Set via LIGHTSTACK_JWT_SECRET, not through the file:
-  #   export LIGHTSTACK_JWT_SECRET="$(openssl rand -base64 32)"
+  # jwt_secret comes from LIGHTSTACK_JWT_SECRET above.
   token_ttl: 24h
-  # Set via LIGHTSTACK_ADMIN_PASSWORD, or write a real value here before
-  # deploying (substitute before the file reaches the host):
-  admin_password: "CHANGE_ME_before_deploying"
+  admin_password: "CHANGE_ME_before_deploying"   # replace before the file is deployed
 
 nova:
   libvirt_mode: real
@@ -1054,18 +1108,16 @@ logging:
   format: json
 ```
 
-```bash
-# The database URL is provided through the environment, overriding the file:
-export LIGHTSTACK_DB_URL="postgres://lightstack:${DB_PASSWORD}@db.internal:5432/lightstack?sslmode=require"
-```
-
 ### Production Setup (Multi-Node)
 
-```yaml
-# Secrets via environment (the file performs no ${...} expansion):
-#   export LIGHTSTACK_DB_URL="postgres://lightstack:${DB_PASSWORD}@db.internal:5432/lightstack?sslmode=require"
-#   export LIGHTSTACK_JWT_SECRET="$(openssl rand -base64 32)"
+```bash
+# Secrets via the environment; the file performs no ${...} expansion:
+export LIGHTSTACK_DB_URL="postgres://lightstack:${DB_PASSWORD}@db.internal:5432/lightstack?sslmode=require"
+export LIGHTSTACK_JWT_SECRET="$(openssl rand -base64 32)"
+export LIGHTSTACK_NEUTRON_NETWORK_NODE="node-a"   # required with VXLAN
+```
 
+```yaml
 database:
   max_connections: 50
 
@@ -1074,8 +1126,8 @@ compute:
   vxlan_port: 4789
 
 keystone:
-  # Set via LIGHTSTACK_JWT_SECRET, not through the file:
-  #   export LIGHTSTACK_JWT_SECRET="$(openssl rand -base64 32)"
+  # jwt_secret comes from LIGHTSTACK_JWT_SECRET above.
+  admin_password: "CHANGE_ME_before_deploying"   # replace before the file is deployed
 
 nova:
   libvirt_mode: real
