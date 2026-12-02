@@ -43,7 +43,16 @@ import (
 var (
 	configPath     = flag.String("config", "config/lightstack.yaml", "Path to configuration file")
 	migrationsPath = flag.String("migrations", "migrations", "Path to migrations directory")
+	printVersion   = flag.Bool("version", false, "Print the build version and exit")
 )
+
+// Version identifies the running build in the field: it is stamped at build
+// time by the Makefile, the Dockerfile and the release workflow via
+// `-ldflags "-X main.Version=<version>"`, and defaults to "dev" otherwise.
+// R1 of docs/review/comprehensive-review-report-2026-10-12.md: without this
+// variable the ldflags injection silently did nothing, making every shipped
+// binary unidentifiable.
+var Version = "dev"
 
 func main() {
 	// Subcommand dispatch: `lightstack cleanup` runs the SPEC-010 teardown and exits,
@@ -68,6 +77,15 @@ func main() {
 	}
 
 	flag.Parse()
+
+	// `lightstack --version` reports the stamped build version and exits, so a
+	// node in the field can be identified without its deployment metadata.
+	if *printVersion {
+		fmt.Println(Version)
+		return
+	}
+
+	log.Printf("lightstack %s starting", Version)
 
 	// Load configuration
 	cfg, err := loadConfig(*configPath)
@@ -517,13 +535,21 @@ func main() {
 	log.Println("Lightstack stopped")
 }
 
-// runCleanup executes the `lightstack cleanup` subcommand: the SPEC-010 release teardown
-// (issue #53). Exit codes: 0 success, 1 a required class could not be purged
-// (fail-closed — the blocking pre-delete hook then aborts uninstall), 2 usage or
-// config error.
-// loadConfig loads the config and applies state_path as the node-local root. Every
-// entry point goes through here — the server, cleanup and console-tokens — so a
-// subcommand can never act on a different root than the server it serves.
+// subcommandVersionFlag registers -version/--version on a subcommand's FlagSet
+// (the flag package accepts one or two leading dashes, so both spellings work)
+// and returns it for the post-parse check. Every subcommand answers it with the
+// same string `lightstack --version` prints, before loading any configuration:
+// identifying the binary in the field must not need a config file or a database
+// (P3, PR #103 review).
+func subcommandVersionFlag(fs *flag.FlagSet) *bool {
+	return fs.Bool("version", false, "Print the build version and exit")
+}
+
+// loadConfig loads the config and applies state_path as the node-local root.
+// The server goes through here — the guarded path, since it signs and
+// validates tokens. Every subcommand goes through loadConfigForCLI, which
+// applies the same root so it can never act on a different root than the
+// server it serves.
 func loadConfig(path string) (*common.Config, error) {
 	cfg, err := common.LoadConfig(path)
 	if err != nil {
@@ -532,6 +558,23 @@ func loadConfig(path string) (*common.Config, error) {
 	// Real mode dials libvirt, so a libvirt_uri it cannot honour stops every entry point here,
 	// before anything is opened, naming the value and the accepted forms (SPEC-031 FR-009).
 	// Stub mode never dials libvirt and does not check it.
+	if cfg.Nova.LibvirtMode == "real" {
+		if _, err := hypervisor.ParseLibvirtURI(cfg.Nova.LibvirtURI); err != nil {
+			return nil, err
+		}
+	}
+	paths.SetBase(cfg.StatePath)
+	return cfg, nil
+}
+
+// loadConfigForCLI is loadConfig without the secret guard: the CLI
+// subcommands (cleanup, console-tokens) neither sign nor validate tokens (see
+// common.LoadConfigForCLI).
+func loadConfigForCLI(path string) (*common.Config, error) {
+	cfg, err := common.LoadConfigForCLI(path)
+	if err != nil {
+		return nil, err
+	}
 	if cfg.Nova.LibvirtMode == "real" {
 		if _, err := hypervisor.ParseLibvirtURI(cfg.Nova.LibvirtURI); err != nil {
 			return nil, err
@@ -588,6 +631,7 @@ func runConsoleTokens(args []string) int {
 	fs := flag.NewFlagSet("console-tokens", flag.ContinueOnError)
 	fs.SetOutput(io.Discard) // usage is console.RunCLI's job, not the flag package's
 	cfgPath := fs.String("config", "config/lightstack.yaml", "Path to configuration file")
+	version := subcommandVersionFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		// --help must not need a database: RunCLI prints usage without touching the
 		// store, so answer before the config load and connect below.
@@ -601,6 +645,11 @@ func runConsoleTokens(args []string) int {
 		fmt.Fprintf(os.Stderr, "console-tokens: %v\n", err)
 		return 2
 	}
+	// Before the store check: identifying the binary needs no database either.
+	if *version {
+		fmt.Println(Version)
+		return 0
+	}
 	// Everything after the consumed --config belongs to console.RunCLI.
 	rest := fs.Args()
 	// Usage, help and an unknown subcommand need no database either, and an operator
@@ -609,7 +658,7 @@ func runConsoleTokens(args []string) int {
 		return console.RunCLI(context.Background(), nil, rest, os.Stdout, os.Stderr)
 	}
 
-	cfg, err := loadConfig(*cfgPath)
+	cfg, err := loadConfigForCLI(*cfgPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "console-tokens: failed to load config: %v\n", err)
 		return 2
@@ -691,18 +740,27 @@ func logDatabaseReady(ctx context.Context, db database.DB, url, node string) {
 	ev.Msg("database ready")
 }
 
+// runCleanup executes the `lightstack cleanup` subcommand: the SPEC-010 release teardown
+// (issue #53). Exit codes: 0 success, 1 a required class could not be purged
+// (fail-closed — the blocking pre-delete hook then aborts uninstall), 2 usage or
+// config error.
 func runCleanup(args []string) {
 	fs := flag.NewFlagSet("cleanup", flag.ContinueOnError)
 	cfgPath := fs.String("config", "config/lightstack.yaml", "Path to configuration file")
 	dryRun := fs.Bool("dry-run", false, "Enumerate and log what would be purged; delete nothing")
+	version := subcommandVersionFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			os.Exit(0)
 		}
 		os.Exit(2)
 	}
+	if *version {
+		fmt.Println(Version)
+		os.Exit(0)
+	}
 
-	cfg, err := loadConfig(*cfgPath)
+	cfg, err := loadConfigForCLI(*cfgPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "cleanup: failed to load config: %v\n", err)
 		os.Exit(2)
@@ -728,11 +786,16 @@ func runHealthcheck(args []string) int {
 	live := fs.Bool("live", false, "query /livez instead of /readyz")
 	fs.Bool("ready", false, "query /readyz (the default)")
 	addr := fs.String("addr", "http://localhost:35357", "base URL of the identity listener")
+	version := subcommandVersionFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		return 2
+	}
+	if *version {
+		fmt.Println(Version)
+		return 0
 	}
 
 	path := health.ReadyzPath

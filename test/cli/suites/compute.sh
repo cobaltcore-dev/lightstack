@@ -148,17 +148,17 @@ osc server create "$S" --image "$CP_IMAGE" --flavor "$CP_FLAVOR" --network "$CP_
 assert_rc 0
 # Assert against the create response itself, before any polling clobbers OSC_OUT.
 assert_jq '.name' "$S"
-assert_jq '.status' "ACTIVE"
+assert_jq '.status == "BUILD" or .status == "ACTIVE"' "true"
 assert_jq '.id'
-assert_jq_type '.addresses' object
-assert_jq '.addresses["cli-conf-net"] | length' 1
-assert_jq '.addresses["cli-conf-net"][0] | startswith("10.99.0.")' "true"
 assert_jq '.flavor | startswith("m1.tiny (")' "true"
 assert_jq '.image | startswith("cli-conf-image (")' "true"
-assert_jq_type '.security_groups' array
 _cp_wait_status "$S" "ACTIVE"
 osc server show "$S"
 assert_jq '.status' "ACTIVE"
+assert_jq_type '.addresses' object
+assert_jq '.addresses["cli-conf-net"] | length' 1
+assert_jq '.addresses["cli-conf-net"][0] | startswith("10.99.0.")' "true"
+assert_jq_type '.security_groups' array
 assert_jq '.flavor | startswith("m1.tiny (")' "true"
 assert_jq '.image | startswith("cli-conf-image (")' "true"
 _cp_server_purge "$S"
