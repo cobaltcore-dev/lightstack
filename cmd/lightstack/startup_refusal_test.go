@@ -53,7 +53,6 @@ var entryPoints = []entryPoint{
 	{"lightstack-migrate", "lightstack-migrate", func(c string) []string {
 		return []string{"up", "-config", c, "-migrations", "../../migrations"}
 	}, 1},
-	{"migrate", "lightstack", func(c string) []string { return []string{"migrate", "--config", c, "--migrations", "../../migrations", "--dry-run"} }, 2},
 }
 
 // outcome is what run observed: the exit code, stderr, both streams combined (the structured log

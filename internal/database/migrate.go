@@ -181,31 +181,6 @@ func refuseNewerVersion(version uint64, migrationsPath string, backend Backend) 
 	return nil
 }
 
-// PendingSourceMigrations counts the unapplied migrations in the selected backend's
-// view. SQLite starts at its baseline, so subtracting version numbers would count
-// migrations it never runs. A database written by a newer binary is refused.
-func PendingSourceMigrations(dbURL, migrationsPath string, current uint) (int, uint, error) {
-	backend, err := ParseURL(dbURL)
-	if err != nil {
-		return 0, 0, err
-	}
-	view, err := newMigrationView(os.DirFS(migrationsPath), backend)
-	if err != nil {
-		return 0, 0, err
-	}
-	if err := refuseNewerVersion(uint64(current), migrationsPath, backend); err != nil {
-		return 0, 0, err
-	}
-	pending := 0
-	for _, entry := range view.entries {
-		migration, ok := parseMigrationFile(entry.Name())
-		if ok && migration.direction == "up" && migration.version > uint64(current) {
-			pending++
-		}
-	}
-	return pending, uint(view.latestVersion()), nil
-}
-
 // GetMigrationStatus returns current migration version and dirty state
 func GetMigrationStatus(dbURL, migrationsPath string) (*MigrationInfo, error) {
 	var info *MigrationInfo

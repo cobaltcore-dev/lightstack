@@ -302,36 +302,3 @@ func TestMigrateUpRefusesANewerDatabase(t *testing.T) {
 		}
 	}
 }
-
-// Dry-run counts the backend's actual files, including SQLite's baseline skip.
-func TestPendingSourceMigrations(t *testing.T) {
-	dir := writeMigrations(t, map[string]string{
-		"001_init.up.sql": "", "001_init.down.sql": "",
-		"002_more.up.sql": "", "002_more.down.sql": "",
-		"073_baseline.sqlite.up.sql": "", "073_baseline.sqlite.down.sql": "",
-		"075_tail.up.sql": "", "075_tail.down.sql": "",
-		"080_pg.postgres.up.sql": "", "080_pg.postgres.down.sql": "",
-	})
-	for _, tc := range []struct {
-		url     string
-		current uint
-		pending int
-		latest  uint
-	}{
-		{"postgres://u:p@localhost/test", 0, 4, 80},
-		{"postgres://u:p@localhost/test", 73, 2, 80},
-		{"sqlite:///tmp/test.db", 0, 2, 75},
-		{"sqlite:///tmp/test.db", 73, 1, 75},
-		{"sqlite:///tmp/test.db", 75, 0, 75},
-	} {
-		t.Run(fmt.Sprintf("%s/%d", tc.url, tc.current), func(t *testing.T) {
-			pending, latest, err := PendingSourceMigrations(tc.url, dir, tc.current)
-			if err != nil || pending != tc.pending || latest != tc.latest {
-				t.Fatalf("got %d pending, latest %d, %v; want %d, %d", pending, latest, err, tc.pending, tc.latest)
-			}
-		})
-	}
-	if _, _, err := PendingSourceMigrations("sqlite:///tmp/test.db", dir, 100); err == nil || !strings.Contains(err.Error(), "newer Lightstack") {
-		t.Fatalf("newer database was not refused: %v", err)
-	}
-}

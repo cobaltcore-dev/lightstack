@@ -50,21 +50,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   release version. The charts are linted, rendered and unit-tested (`make
   chart-test`, the same gate CI runs on PRs) before `helm push` — a published
   chart cannot be unpublished.
-- **`lightstack migrate` subcommand** (review round follow-up): applies pending
-  database migrations and exits, with `--dry-run` reporting pending ones
-  ("No migrations to run" when current). `scripts/deploy-single-node.sh` and
-  `scripts/upgrade-lightstack.sh` have always called it — previously the
-  positional fell through to flag parsing and started the server instead of
-  migrating.
+- **`lightstack --version` reports the stamp**: every subcommand answers
+  `-version`/`--version` with the same string before loading any configuration,
+  so the binary in the field is identifiable without its deployment metadata.
 - **Chart version** 0.3.0 → 0.4.0 (appVersion 0.7.0, matching the target release).
 
 ### ⚠️ Breaking Changes
-- **0.6.x → 0.7.0 needs an admin password.** `keystone.admin_password` may no
-  longer be empty or a well-known default (`secret` included), and configs
-  written by the 0.6.x deploy scripts contain no such key. Add it (or export
-  `LIGHTSTACK_ADMIN_PASSWORD` in the service environment) before upgrading;
-  `scripts/upgrade-lightstack.sh` now injects a generated one, after backing up
-  the config, when the key is missing. See [docs/UPGRADING.md](docs/UPGRADING.md).
+- **The bootstrap admin password must be set.** `keystone.admin_password` may no
+  longer be empty or a well-known default (`secret` included). The deploy scripts
+  generate one; an existing configuration file has no such key and must gain one
+  (or `LIGHTSTACK_ADMIN_PASSWORD` in the service environment) before the service
+  will start. See [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 
 ### 🔒 Security
 - **Refuse well-known/empty JWT secrets at startup** (review S2): the defaults

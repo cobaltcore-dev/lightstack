@@ -68,15 +68,6 @@ func main() {
 		os.Exit(runHealthcheck(os.Args[2:]))
 	}
 
-	// `lightstack migrate` applies pending database migrations and exits. The
-	// deploy and upgrade scripts call exactly this (scripts/deploy-single-node.sh,
-	// scripts/upgrade-lightstack.sh) — before it existed, the "migrate"
-	// positional fell through to flag parsing and silently started the server
-	// instead of migrating.
-	if len(os.Args) > 1 && os.Args[1] == "migrate" {
-		os.Exit(runMigrate(os.Args[2:]))
-	}
-
 	// `lightstack console-tokens list|purge` inspects and revokes noVNC console tokens
 	// (SPEC-021). The projection files under /var/lib/lightstack/console-tokens are
 	// readable by hand, but they carry no expiry or ownership — both live in the
@@ -549,85 +540,9 @@ func main() {
 // and returns it for the post-parse check. Every subcommand answers it with the
 // same string `lightstack --version` prints, before loading any configuration:
 // identifying the binary in the field must not need a config file or a database
-// (P3, PR #103 review — `lightstack migrate --version` used to exit 2).
+// (P3, PR #103 review).
 func subcommandVersionFlag(fs *flag.FlagSet) *bool {
 	return fs.Bool("version", false, "Print the build version and exit")
-}
-
-// runMigrate executes the `lightstack migrate` subcommand: apply pending
-// database migrations and exit, without starting the server — the entry point
-// the deploy and upgrade scripts use. `--dry-run` reports pending migrations
-// on stdout (printing "No migrations to run" when the schema is current, the
-// exact string scripts/upgrade-lightstack.sh greps for). Exit codes: 0
-// success or nothing to do, 1 migration or status failure, 2 usage or config
-// error.
-func runMigrate(args []string) int {
-	fs := flag.NewFlagSet("migrate", flag.ContinueOnError)
-	cfgPath := fs.String("config", "config/lightstack.yaml", "Path to configuration file")
-	migrationsDir := fs.String("migrations", "migrations", "Path to migrations directory")
-	dryRun := fs.Bool("dry-run", false, "Report pending migrations without applying them")
-	version := subcommandVersionFlag(fs)
-	if err := fs.Parse(args); err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return 0
-		}
-		return 2
-	}
-	// Answered before the config load: identifying the binary must not depend on
-	// a config file or a database (P3, PR #103 review).
-	if *version {
-		fmt.Println(Version)
-		return 0
-	}
-	// Go's flag parsing stops at the first positional, so
-	// `migrate up --config X --dry-run` would silently run a REAL migration
-	// against the DEFAULT config with the flags dropped (round-2 review F5).
-	// Reject positionals instead; the sibling tool's `lightstack-migrate up`
-	// style has no equivalent here.
-	if fs.NArg() > 0 {
-		fmt.Fprintf(os.Stderr, "migrate: unexpected argument %q (flags only — no subcommand; see `lightstack migrate --help`)\n", fs.Arg(0))
-		return 2
-	}
-
-	cfg, err := loadConfigForCLI(*cfgPath)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "migrate: failed to load config: %v\n", err)
-		return 2
-	}
-	if err := checkDatabaseConfig(cfg, false); err != nil {
-		fmt.Fprintf(os.Stderr, "migrate: %v\n", err)
-		return 2
-	}
-	middleware.InitLogger(&cfg.Logging)
-
-	if *dryRun {
-		status, err := database.GetMigrationStatus(cfg.Database.URL, *migrationsDir)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "migrate: %v\n", err)
-			return 1
-		}
-		if status.Dirty {
-			fmt.Fprintln(os.Stderr, "migrate: database is dirty; manual intervention required")
-			return 1
-		}
-		pending, latest, err := database.PendingSourceMigrations(cfg.Database.URL, *migrationsDir, status.Version)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "migrate: %v\n", err)
-			return 1
-		}
-		if pending == 0 {
-			fmt.Println("No migrations to run")
-			return 0
-		}
-		fmt.Printf("%d pending migration(s) (current %d, latest %d)\n", pending, status.Version, latest)
-		return 0
-	}
-
-	if err := database.MigrateUp(cfg.Database.URL, *migrationsDir); err != nil {
-		fmt.Fprintf(os.Stderr, "migrate: %v\n", err)
-		return 1
-	}
-	return 0
 }
 
 // loadConfig loads the config and applies state_path as the node-local root.
@@ -653,8 +568,8 @@ func loadConfig(path string) (*common.Config, error) {
 }
 
 // loadConfigForCLI is loadConfig without the secret guard: the CLI
-// subcommands (cleanup, console-tokens, migrate) neither sign nor validate
-// tokens (see common.LoadConfigForCLI).
+// subcommands (cleanup, console-tokens) neither sign nor validate tokens (see
+// common.LoadConfigForCLI).
 func loadConfigForCLI(path string) (*common.Config, error) {
 	cfg, err := common.LoadConfigForCLI(path)
 	if err != nil {

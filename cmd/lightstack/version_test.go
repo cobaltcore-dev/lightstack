@@ -32,9 +32,9 @@ func captureStdout(t *testing.T, fn func()) string {
 }
 
 // TestSubcommandsAnswerVersion pins the P3 finding of the PR #103 review:
-// `lightstack migrate --version` exited 2 with "flag provided but not defined"
-// while the top-level binary answered. Every subcommand now prints the same
-// stamped string and exits 0, before loading any config or database.
+// a subcommand exited 2 with "flag provided but not defined" while the
+// top-level binary answered. Every subcommand now prints the same stamped
+// string and exits 0, before loading any config or database.
 func TestSubcommandsAnswerVersion(t *testing.T) {
 	old := Version
 	Version = "v0.7.0-test"
@@ -44,8 +44,6 @@ func TestSubcommandsAnswerVersion(t *testing.T) {
 		name string
 		run  func() int
 	}{
-		{"migrate", func() int { return runMigrate([]string{"--version"}) }},
-		{"migrate single dash", func() int { return runMigrate([]string{"-version"}) }},
 		{"console-tokens", func() int { return runConsoleTokens([]string{"--version"}) }},
 		{"healthcheck", func() int { return runHealthcheck([]string{"--version"}) }},
 	} {
