@@ -1,28 +1,31 @@
 package neutron
 
 import (
+	"database/sql"
 	"errors"
+	"net"
 	"net/http"
 	"time"
+
+	"github.com/cobaltcore-dev/lightstack/internal/database"
 
 	"github.com/cobaltcore-dev/lightstack/internal/common"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/rs/zerolog/log"
 )
 
-// ListSubnetPools lists subnet pools
+// ListSubnetPools lists the subnet pools the caller sees — their project's and the shared ones, every
+// project's for an administrator — narrowed by project_id/tenant_id (SPEC-033 FR-057).
 func (svc *Service) ListSubnetPools(c *gin.Context) {
-	projectID := c.GetString("project_id")
-
+	f := &common.SQLFilter{}
+	projectScope(c, f, "project_id", ownedOrShared)
 	rows, err := svc.pool.Query(c.Request.Context(), `
 		SELECT id, name, prefixes, min_prefixlen, max_prefixlen, default_prefixlen,
-		       shared, is_default, ip_version, created_at, updated_at
-		FROM subnet_pools
-		WHERE project_id = $1 OR shared = true
+		       shared, is_default, ip_version, COALESCE(description, ''), created_at, updated_at, COALESCE(project_id::text, '')
+		FROM subnet_pools`+f.Where()+`
 		ORDER BY created_at DESC
-	`, projectID)
+	`, f.Args()...)
 
 	if err != nil {
 		log.Error().Err(err).Str("operation", "list_subnet_pools").Msg("failed to query subnet pools")
@@ -33,7 +36,7 @@ func (svc *Service) ListSubnetPools(c *gin.Context) {
 
 	pools := []gin.H{}
 	for rows.Next() {
-		var id, name string
+		var id, name, owner, description string
 		var prefixes []string
 		var minPrefixlen, maxPrefixlen, ipVersion int
 		var defaultPrefixlen *int
@@ -41,7 +44,7 @@ func (svc *Service) ListSubnetPools(c *gin.Context) {
 		var createdAt, updatedAt time.Time
 
 		err := rows.Scan(&id, &name, &prefixes, &minPrefixlen, &maxPrefixlen, &defaultPrefixlen,
-			&shared, &isDefault, &ipVersion, &createdAt, &updatedAt)
+			&shared, &isDefault, &ipVersion, &description, &createdAt, &updatedAt, &owner)
 		if err != nil {
 			continue
 		}
@@ -55,9 +58,14 @@ func (svc *Service) ListSubnetPools(c *gin.Context) {
 			"shared":        shared,
 			"is_default":    isDefault,
 			"ip_version":    ipVersion,
-			"tenant_id":     projectID,
-			"created_at":    createdAt.Format(time.RFC3339),
-			"updated_at":    updatedAt.Format(time.RFC3339),
+			// The row's OWN project, not the caller's: the shared visibility
+			// clause above returns other projects' pools, and `tenant_id` must
+			// name the owner, as the other resource lists do.
+			"tenant_id":   owner,
+			"project_id":  owner,
+			"description": description,
+			"created_at":  createdAt.Format(time.RFC3339),
+			"updated_at":  updatedAt.Format(time.RFC3339),
 		}
 
 		if defaultPrefixlen != nil {
@@ -87,6 +95,10 @@ func (svc *Service) CreateSubnetPool(c *gin.Context) {
 			Shared           *bool    `json:"shared"`
 			IsDefault        *bool    `json:"is_default"`
 			IPVersion        *int     `json:"ip_version"`
+			Description      *string  `json:"description"`
+			// The project the pool belongs to: an administrator's to name (SPEC-033 FR-058).
+			ProjectID *string `json:"project_id"`
+			TenantID  *string `json:"tenant_id"`
 		} `json:"subnetpool"`
 	}
 
@@ -95,7 +107,20 @@ func (svc *Service) CreateSubnetPool(c *gin.Context) {
 		return
 	}
 
-	projectID := c.GetString("project_id")
+	// A pool's prefixes are CIDRs; a malformed one must be the caller's 400,
+	// not a 201 that stores garbage every subnet allocation then chokes on
+	// (subnets are validated this way already; SPEC-031).
+	for _, p := range req.SubnetPool.Prefixes {
+		if _, _, err := net.ParseCIDR(p); err != nil {
+			common.SendError(c, common.NewBadRequestError("invalid prefixes: '"+p+"' is not a valid CIDR"))
+			return
+		}
+	}
+
+	projectID, ok := svc.ownerOf(c, req.SubnetPool.ProjectID, req.SubnetPool.TenantID)
+	if !ok {
+		return
+	}
 	poolID := uuid.New().String()
 
 	minPrefixlen := 8
@@ -127,10 +152,10 @@ func (svc *Service) CreateSubnetPool(c *gin.Context) {
 
 	_, err := svc.pool.Exec(c.Request.Context(), `
 		INSERT INTO subnet_pools (id, project_id, name, prefixes, min_prefixlen, max_prefixlen,
-		                          default_prefixlen, shared, is_default, ip_version, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		                          default_prefixlen, shared, is_default, ip_version, description, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 	`, poolID, projectID, req.SubnetPool.Name, req.SubnetPool.Prefixes, minPrefixlen, maxPrefixlen,
-		req.SubnetPool.DefaultPrefixlen, shared, isDefault, ipVersion, now, now)
+		req.SubnetPool.DefaultPrefixlen, shared, isDefault, ipVersion, req.SubnetPool.Description, now, now)
 
 	if err != nil {
 		log.Error().Err(err).Str("operation", "create_subnet_pool").Msg("failed to create subnet pool")
@@ -148,6 +173,8 @@ func (svc *Service) CreateSubnetPool(c *gin.Context) {
 		"is_default":    isDefault,
 		"ip_version":    ipVersion,
 		"tenant_id":     projectID,
+		"project_id":    projectID,
+		"description":   derefOr(req.SubnetPool.Description, ""),
 		"created_at":    now.Format(time.RFC3339),
 		"updated_at":    now.Format(time.RFC3339),
 	}
@@ -164,22 +191,31 @@ func (svc *Service) GetSubnetPool(c *gin.Context) {
 	poolID := c.Param("id")
 	projectID := c.GetString("project_id")
 
-	var id, name string
+	// A non-UUID reference (a pool name — the CLI resolves names with a list
+	// fallback only after a 404) can only name nothing here; the uuid-typed
+	// lookup used to surface the cast error as 500 instead (SPEC-031).
+	if _, err := uuid.Parse(poolID); err != nil {
+		common.SendError(c, common.NewNotFoundError("subnet pool"))
+		return
+	}
+
+	var id, name, owner string
 	var prefixes []string
 	var minPrefixlen, maxPrefixlen, ipVersion int
 	var defaultPrefixlen *int
 	var shared, isDefault bool
+	var description sql.NullString
 	var createdAt, updatedAt time.Time
 
 	err := svc.pool.QueryRow(c.Request.Context(), `
 		SELECT id, name, prefixes, min_prefixlen, max_prefixlen, default_prefixlen,
-		       shared, is_default, ip_version, created_at, updated_at
+		       shared, is_default, ip_version, description, created_at, updated_at, COALESCE(project_id::text, '')
 		FROM subnet_pools
-		WHERE id = $1 AND (project_id = $2 OR shared = true)
-	`, poolID, projectID).Scan(&id, &name, &prefixes, &minPrefixlen, &maxPrefixlen, &defaultPrefixlen,
-		&shared, &isDefault, &ipVersion, &createdAt, &updatedAt)
+		WHERE id = $1 AND `+scopeOrAdmin(ownedOrShared("$2"), "$3")+`
+	`, poolID, projectID, isAdmin(c)).Scan(&id, &name, &prefixes, &minPrefixlen, &maxPrefixlen, &defaultPrefixlen,
+		&shared, &isDefault, &ipVersion, &description, &createdAt, &updatedAt, &owner)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("subnet pool"))
 		return
 	}
@@ -198,9 +234,13 @@ func (svc *Service) GetSubnetPool(c *gin.Context) {
 		"shared":        shared,
 		"is_default":    isDefault,
 		"ip_version":    ipVersion,
-		"tenant_id":     projectID,
-		"created_at":    createdAt.Format(time.RFC3339),
-		"updated_at":    updatedAt.Format(time.RFC3339),
+		// See ListSubnetPools: shared rows belong to another project, so
+		// rendering the caller's id here is false attribution.
+		"tenant_id":   owner,
+		"project_id":  owner,
+		"description": description.String,
+		"created_at":  createdAt.Format(time.RFC3339),
+		"updated_at":  updatedAt.Format(time.RFC3339),
 	}
 
 	if defaultPrefixlen != nil {
@@ -222,11 +262,27 @@ func (svc *Service) UpdateSubnetPool(c *gin.Context) {
 			MinPrefixlen     *int     `json:"min_prefixlen"`
 			MaxPrefixlen     *int     `json:"max_prefixlen"`
 			DefaultPrefixlen *int     `json:"default_prefixlen"`
+			Description      *string  `json:"description"`
 		} `json:"subnetpool"`
 	}
 
 	if err := c.ShouldBindJSON(&req); err != nil {
 		common.SendError(c, common.NewBadRequestError("invalid request body"))
+		return
+	}
+
+	// See CreateSubnetPool: prefixes are CIDRs, and a malformed one is the
+	// caller's 400 (SPEC-031).
+	for _, p := range req.SubnetPool.Prefixes {
+		if _, _, err := net.ParseCIDR(p); err != nil {
+			common.SendError(c, common.NewBadRequestError("invalid prefixes: '"+p+"' is not a valid CIDR"))
+			return
+		}
+	}
+
+	// See GetSubnetPool: a non-UUID reference must 404, not 500 (SPEC-031).
+	if _, err := uuid.Parse(poolID); err != nil {
+		common.SendError(c, common.NewNotFoundError("subnet pool"))
 		return
 	}
 
@@ -252,6 +308,10 @@ func (svc *Service) UpdateSubnetPool(c *gin.Context) {
 		u.Set("default_prefixlen", *req.SubnetPool.DefaultPrefixlen)
 	}
 
+	if req.SubnetPool.Description != nil {
+		u.Set("description", *req.SubnetPool.Description)
+	}
+
 	if u.Empty() {
 		common.SendError(c, common.NewBadRequestError("no updates provided"))
 		return
@@ -260,7 +320,7 @@ func (svc *Service) UpdateSubnetPool(c *gin.Context) {
 	u.Set("updated_at", time.Now())
 
 	query := "UPDATE subnet_pools SET " + u.Assignments() +
-		" WHERE id = " + u.Arg(poolID) + " AND project_id = " + u.Arg(projectID)
+		" WHERE id = " + u.Arg(poolID) + " AND " + ownerOrAdmin("project_id", u.Arg(projectID), u.Arg(isAdmin(c)))
 
 	result, err := svc.pool.Exec(c.Request.Context(), query, u.Args()...)
 	if err != nil {
@@ -285,8 +345,8 @@ func (svc *Service) DeleteSubnetPool(c *gin.Context) {
 
 	result, err := svc.pool.Exec(c.Request.Context(), `
 		DELETE FROM subnet_pools
-		WHERE id = $1 AND project_id = $2
-	`, poolID, projectID)
+		WHERE id = $1 AND `+ownerOrAdmin("project_id", "$2", "$3")+`
+	`, poolID, projectID, isAdmin(c))
 
 	if err != nil {
 		log.Error().Err(err).Str("operation", "delete_subnet_pool").Msg("failed to delete subnet pool")

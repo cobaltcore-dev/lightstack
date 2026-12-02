@@ -4,49 +4,32 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/cobaltcore-dev/lightstack/internal/database"
+	"github.com/cobaltcore-dev/lightstack/internal/database/dbtest"
 	"github.com/cobaltcore-dev/lightstack/pkg/storage"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 var testDBAvailable bool
 
 // testPool is this package's test pool: opened by TestMain when LIGHTSTACK_TEST_DB_URL
 // is set, and handed to the services the tests construct (SPEC-027).
-var testPool *pgxpool.Pool
+var testPool database.DB
 
 func TestMain(m *testing.M) {
-	if dbURL := os.Getenv("LIGHTSTACK_TEST_DB_URL"); dbURL != "" {
-		ctx := context.Background()
-		var err error
-		if testPool, err = database.Connect(ctx, dbURL, &database.PoolConfig{
-			MaxConns: 5, MinConns: 1, MaxConnLifetime: time.Hour,
-			MaxConnIdleTime: 15 * time.Minute, HealthCheckPeriod: time.Minute,
-		}); err != nil {
-			fmt.Fprintf(os.Stderr, "LIGHTSTACK_TEST_DB_URL is set but connecting failed: %v\n", err)
-			os.Exit(1)
-		}
-		if err := database.MigrateUp(dbURL, "../../migrations"); err != nil {
-			fmt.Fprintf(os.Stderr, "LIGHTSTACK_TEST_DB_URL is set but migrations failed: %v\n", err)
-			testPool.Close()
-			os.Exit(1)
-		}
-		testDBAvailable = true
-	}
+	// Skip DB-backed tests only when no test DB is configured. A configured database
+	// that cannot be opened or migrated fails the run instead (dbtest.Open), so a broken
+	// test database in CI fails the job rather than quietly hiding the DB-backed tests.
+	testPool, testDBAvailable = dbtest.Open("../../migrations")
 	code := m.Run()
-	if testDBAvailable {
-		testPool.Close()
-	}
+	dbtest.Close(testPool)
 	os.Exit(code)
 }
 
@@ -64,20 +47,33 @@ const (
 
 func newGlanceTestRouter(t *testing.T) *gin.Engine {
 	t.Helper()
+	return newGlanceTestRouterForService(t, newGlanceTestService(t))
+}
+
+func newGlanceTestService(t *testing.T) *Service {
+	t.Helper()
+	svc, err := NewService(testPool, "stub", "", "", storage.S3Options{}, nil)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	return svc
+}
+
+func newGlanceTestRouterForService(t *testing.T, svc *Service) *gin.Engine {
+	t.Helper()
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	r.Use(func(c *gin.Context) {
 		if p := c.GetHeader("X-Test-Project"); p != "" {
 			c.Set("project_id", p)
 		}
+		if userID := c.GetHeader("X-Test-User"); userID != "" {
+			c.Set("user_id", userID)
+		}
 		if roles := c.GetHeader("X-Test-Roles"); roles != "" {
 			c.Set("roles", strings.Split(roles, ","))
 		}
 	})
-	svc, err := NewService(testPool, "stub", "", "", storage.S3Options{}, nil)
-	if err != nil {
-		t.Fatalf("NewService: %v", err)
-	}
 	svc.RegisterRoutes(&r.RouterGroup)
 	return r
 }
@@ -110,6 +106,10 @@ func imageExists(t *testing.T, id string) bool {
 
 func hdr(project, roles string) map[string]string {
 	return map[string]string{"X-Test-Project": project, "X-Test-Roles": roles}
+}
+
+func userHdr(userID, roles string) map[string]string {
+	return map[string]string{"X-Test-User": userID, "X-Test-Roles": roles}
 }
 
 // TestDeleteImageAuthz_DB exercises the F6 wiring against Postgres for a public image

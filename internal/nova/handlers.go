@@ -26,14 +26,12 @@ import (
 	"github.com/cobaltcore-dev/lightstack/pkg/storage"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog/log"
 )
 
 // Service handles Nova API endpoints
 type Service struct {
-	pool        *pgxpool.Pool
+	pool        database.DB
 	libvirtURI  string
 	libvirtMode string
 	vmManager   *hypervisor.VMManager
@@ -49,9 +47,12 @@ type Service struct {
 	// shutdownTimeout is how long a guest gets to shut down cleanly before a stop
 	// forces it off. Zero means the package default; see SetShutdownTimeout.
 	shutdownTimeout time.Duration
-	wg              sync.WaitGroup
-	ctx             context.Context
-	cancel          context.CancelFunc
+	// node is the node this service runs guests on, to which a guest's ports are bound (SPEC-033
+	// FR-041). An instance records no node: a guest runs where its boot ran.
+	node   string
+	wg     sync.WaitGroup
+	ctx    context.Context
+	cancel context.CancelFunc
 }
 
 const (
@@ -61,7 +62,13 @@ const (
 
 // NeutronService defines the interface for Neutron operations Nova needs.
 type NeutronService interface {
-	AllocatePortForInstance(ctx context.Context, networkID, projectID, instanceID string, securityGroupIDs []string, admin bool) (any, error)
+	AllocatePortForInstance(ctx context.Context, req neutron.InstancePort) (any, error)
+	// ReleaseInstancePorts is AllocatePortForInstance's rollback: it deletes the
+	// ports Neutron allocated for a boot that failed after allocating them
+	// — the port rows, their host plumbing and their
+	// DHCP reservations. Scoped to nova-owned ports; a tenant-created port the
+	// server was told to use is the tenant's, not the boot's.
+	ReleaseInstancePorts(ctx context.Context, instanceID string) error
 	// NetworkUsableBy reports whether a project may attach a guest to a network,
 	// returning a non-nil error naming the reason if not. admin is whether the caller
 	// holds the administrator role, which decides an unshared external network; both
@@ -72,12 +79,41 @@ type NeutronService interface {
 	// bad network BEFORE anything is created (FR-017), which is the half of a network
 	// failure that IS knowable up front.
 	NetworkUsableBy(ctx context.Context, networkID, projectID string, admin bool) error
+	// RefreshPortFilters converges the firewall of ports whose groups changed, on the nodes they are
+	// bound to, and of every port whose rules expand one of groups, whose members changed with them.
+	// In stub mode nothing is programmed. An error means the change has not reached the dataplane, so
+	// the caller undoes its change (SPEC-033 FR-008).
+	RefreshPortFilters(ctx context.Context, portIDs, groups []string) error
+	// BindPort binds a port to the node its guest runs on, or unbinds it with node "", and converges
+	// its firewall there before it returns: present on the new node, gone from the old. An error means
+	// the binding was put back (SPEC-033 FR-041).
+	BindPort(ctx context.Context, portID, node string) error
+	// RebindPort binds a port back to node after a deletion or detach that unbound it did not stand, only
+	// while the port still names instanceID and is unbound. An error means node was not converged; the
+	// binding stays for the reconciliation pass (SPEC-033 FR-040).
+	RebindPort(ctx context.Context, portID, instanceID, node string) error
+	// WithdrawPorts converges every unit ports touch as if they were gone, before their records go
+	// (SPEC-033 FR-040). An error means the units were converged from the records again; otherwise it
+	// returns how to do that, should the deletion not stand.
+	WithdrawPorts(ctx context.Context, portIDs []string) (restore func(), err error)
+	// ConvergeDisassociated makes the disassociation of floating IPs in force: their routers on the
+	// network node. A server's deletion calls it for the floating IPs it disassociated
+	// (neutron.ReleaseDeletedPorts), after its commit; a failure is logged there and the deletion
+	// stands (SPEC-033 research R25).
+	ConvergeDisassociated(ctx context.Context, was []neutron.FloatingIPAssociation)
 }
 
 // NewService creates a new Nova service
-func NewService(pool *pgxpool.Pool, libvirtURI, libvirtMode string, cacheInstance *cache.Cache) *Service {
+func NewService(pool database.DB, libvirtURI, libvirtMode string, cacheInstance *cache.Cache) *Service {
 	ctx, cancel := context.WithCancel(context.Background())
+	// The node's name, as Neutron's (neutron.NewService): its guests' ports are bound to it. A host
+	// without one binds none, and a boot that needs a binding fails.
+	node, err := common.NodeName()
+	if err != nil {
+		log.Warn().Err(err).Msg("this node has no name; a boot with networks will fail")
+	}
 	return &Service{
+		node:        node,
 		pool:        pool,
 		libvirtURI:  libvirtURI,
 		libvirtMode: libvirtMode,
@@ -88,6 +124,115 @@ func NewService(pool *pgxpool.Pool, libvirtURI, libvirtMode string, cacheInstanc
 		ctx:            ctx,
 		cancel:         cancel,
 	}
+}
+
+// bindBootPorts binds a booting guest's ports to this node, converging their firewall here.
+func (svc *Service) bindBootPorts(ctx context.Context, networks []hypervisor.NetworkConfig) error {
+	if svc.neutronSvc == nil || len(networks) == 0 {
+		return nil
+	}
+	if svc.node == "" {
+		return errors.New("this node has no name to bind ports to")
+	}
+	for _, n := range networks {
+		if err := svc.neutronSvc.BindPort(ctx, n.PortID, svc.node); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// rebindPorts binds each port back to the node it was bound to before a deletion or a detach of the server
+// unbound it, when that does not stand, compare-and-set: a port another request has detached or bound since
+// stays (SPEC-033 FR-040, T218, T252). A node that cannot be converged keeps the binding in the records, which
+// the reconciliation pass converges it from (T261).
+func (svc *Service) rebindPorts(ctx context.Context, instanceID string, bindings map[string]string) {
+	ctx = context.WithoutCancel(ctx)
+	for port, node := range bindings {
+		if err := svc.neutronSvc.RebindPort(ctx, port, instanceID, node); err != nil {
+			log.Error().Err(err).Str("port_id", port).Str("node", node).
+				Msg("bind a port back after a failed deletion or detach: bound in the records; the reconciliation pass converges the node")
+		}
+	}
+}
+
+// withdrawServerPorts takes a deleted server's ports from their units before their records change
+// (SPEC-033 FR-040): it unbinds the ports attached by id, which stay the tenant's, and withdraws the
+// ports its boot made, which go. It answers errors itself; restore converges the withdrawn ports' units
+// from the records again and binds the attached ports back, should the deletion not stand.
+func (svc *Service) withdrawServerPorts(c *gin.Context, instanceID string) (restore func(), ok bool) {
+	restore = func() {}
+	if svc.neutronSvc == nil {
+		return restore, true
+	}
+	ctx := c.Request.Context()
+	ports, err := readServerPorts(ctx, svc.pool, instanceID, false)
+	if err != nil {
+		log.Error().Err(err).Str("instance_id", instanceID).Msg("delete: read the server's ports")
+		common.SendError(c, common.NewInternalServerError("failed to delete server"))
+		return restore, false
+	}
+	unbound := map[string]string{}
+	rebind := func() { svc.rebindPorts(ctx, instanceID, unbound) }
+	for _, p := range ports.attached {
+		if err := svc.neutronSvc.BindPort(ctx, p, ""); err != nil {
+			log.Error().Err(err).Str("port_id", p).Msg("delete: an attached port could not be unbound; the server stays")
+			rebind()
+			common.SendError(c, common.NewInternalServerError("failed to delete server"))
+			return restore, false
+		}
+		unbound[p] = ports.nodes[p]
+	}
+	if len(ports.boot) == 0 {
+		return rebind, true
+	}
+	withdrawn, err := svc.neutronSvc.WithdrawPorts(ctx, ports.boot)
+	if err != nil {
+		log.Error().Err(err).Str("instance_id", instanceID).Msg("delete: the server's ports could not be withdrawn; the server stays")
+		rebind()
+		common.SendError(c, common.NewInternalServerError("failed to delete server"))
+		return func() {}, false
+	}
+	return func() { withdrawn(); rebind() }, true
+}
+
+// serverPorts are a server's ports, split by who owns them.
+type serverPorts struct {
+	boot     []string          // made by its boot (device_owner compute:nova): the server's, deleted with it
+	attached []string          // attached by id: the tenant's, detached
+	nodes    map[string]string // the node each attached port is bound to, "" for none
+}
+
+// readServerPorts reads a server's ports — those naming it that are its project's, as the address map
+// reads them: device_id is any port creator's to set (SPEC-033 T180) — in id order, the order
+// every change to a server's ports takes them in (SPEC-033 research R3, R25). lock locks them, in a
+// transaction.
+func readServerPorts(ctx context.Context, q database.Querier, instanceID string, lock bool) (serverPorts, error) {
+	query := "SELECT id::text, COALESCE(device_owner, ''), COALESCE(binding_host_id, '') FROM ports WHERE device_id = $1 AND project_id = (SELECT project_id FROM instances WHERE id = $1) ORDER BY id"
+	if lock {
+		query += " FOR UPDATE"
+	}
+	ports := serverPorts{nodes: map[string]string{}}
+	rows, err := q.Query(ctx, query, instanceID)
+	if err != nil {
+		return ports, fmt.Errorf("read the ports of server %s: %w", instanceID, err)
+	}
+	// Closed before returning, not deferred past the caller's next command: pgx refuses a second
+	// command on a connection while a result set is open ("conn busy").
+	defer rows.Close()
+	for rows.Next() {
+		var id, owner, node string
+		if err := rows.Scan(&id, &owner, &node); err != nil {
+			return ports, fmt.Errorf("read the ports of server %s: %w", instanceID, err)
+		}
+		if owner == "compute:nova" {
+			ports.boot = append(ports.boot, id)
+		} else {
+			ports.attached = append(ports.attached, id)
+			ports.nodes[id] = node
+		}
+	}
+	return ports, rows.Err()
 }
 
 // Shutdown signals all background goroutines to stop and waits for them.
@@ -198,9 +343,12 @@ func (svc *Service) SetCinderService(cinder CinderService) {
 	svc.cinderSvc = cinder
 }
 
-// InitHypervisor initializes the hypervisor connection
+// InitHypervisor starts the hypervisor. In real mode the connection to libvirt is made in the
+// background (hypervisor.StartVMManager), so a manager always exists, connected or not, and
+// the console socket directory is prepared after every connection. Only a libvirt_uri
+// Lightstack cannot honour fails it.
 func (svc *Service) InitHypervisor() error {
-	vmManager, err := hypervisor.NewVMManager(svc.libvirtURI, svc.libvirtMode)
+	vmManager, err := hypervisor.StartVMManager(svc.libvirtURI, svc.libvirtMode)
 	if err != nil {
 		return fmt.Errorf("failed to initialize hypervisor: %w", err)
 	}
@@ -208,14 +356,15 @@ func (svc *Service) InitHypervisor() error {
 	return nil
 }
 
-// PrepareConsoleSocketDir makes the console socket directory QEMU's (SPEC-021
-// FR-017a). Until it has, the hypervisor refuses every guest start, because each domain
-// names its console socket in that directory and libvirt does not prepare it.
-func (svc *Service) PrepareConsoleSocketDir(ctx context.Context, dir string) error {
+// HypervisorReady is real-mode readiness's hypervisor check (SPEC-031 FR-017): nil once the
+// console socket directory has been prepared, which the hypervisor does after it first reaches
+// libvirt, and nil from then on, through later libvirt outages (FR-018a). It reads recorded
+// state and makes no libvirt call.
+func (svc *Service) HypervisorReady(ctx context.Context) error {
 	if svc.vmManager == nil {
 		return errNoHypervisor
 	}
-	return svc.vmManager.PrepareConsoleSocketDir(ctx, dir)
+	return svc.vmManager.Ready(ctx)
 }
 
 // startRefusal is the 500 for a guest start the hypervisor refused. A console socket
@@ -578,7 +727,7 @@ func (e *bootVolumeSizeError) Error() string { return e.msg }
 //
 // An image that does not exist is errBootImageNotFound and a size that cannot work is a
 // *bootVolumeSizeError; both are the caller's to fix. Any other error is the database's.
-func resolveBootVolumeSize(ctx context.Context, pool *pgxpool.Pool, imageID string, requested, flavorDiskGB int) (int, error) {
+func resolveBootVolumeSize(ctx context.Context, pool database.DB, imageID string, requested, flavorDiskGB int) (int, error) {
 	parsed, err := uuid.Parse(imageID)
 	if err != nil {
 		return 0, errBootImageNotFound
@@ -588,7 +737,7 @@ func resolveBootVolumeSize(ctx context.Context, pool *pgxpool.Pool, imageID stri
 	if err := pool.QueryRow(ctx,
 		`SELECT COALESCE(min_disk_gb, 0), size_bytes FROM images WHERE id = $1`, parsed.String(),
 	).Scan(&minDiskGB, &sizeBytes); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, database.ErrNoRows) {
 			return 0, errBootImageNotFound
 		}
 		return 0, fmt.Errorf("reading image %s: %w", imageID, err)
@@ -640,12 +789,34 @@ func (svc *Service) removeBootVolume(volumeID string) {
 	}
 }
 
+// The faults a create records for the hypervisor's part, curated as allocationFault's are:
+// the tenant reads them, and the hypervisor's own error stays in the log line.
+const (
+	faultHypervisorNotReady = "the hypervisor is not ready to start guests"
+	faultHypervisorCreate   = "the hypervisor could not create the guest"
+)
+
+// createFault is the fault a create records when the hypervisor refused or failed it. A
+// console socket directory that is not ready — which is also how a missing libvirt connection
+// surfaces before the first preparation — is "not ready"; anything else is a failed create.
+func createFault(err error) string {
+	if errors.Is(err, hypervisor.ErrConsoleSocketDirNotReady) {
+		return faultHypervisorNotReady
+	}
+	return faultHypervisorCreate
+}
+
 // markInstanceError flags an instance ERROR (best-effort), used from the
 // VM-creation goroutine's failure paths. Uses svc.ctx so it still runs even if
-// the request context was cancelled.
+// the request context was cancelled, under a 5-second bound as markActionFailed does:
+// nothing waits on the record, but the goroutine must still finish — the port-release
+// defer and Shutdown's svc.wg.Wait() sit behind it, so a hung database would stall
+// graceful shutdown rather than merely leave the row stale.
 func (svc *Service) markInstanceError(instanceID string, reason string) {
 	now := time.Now()
-	if _, err := svc.pool.Exec(svc.ctx,
+	ctx, cancel := context.WithTimeout(svc.ctx, 5*time.Second)
+	defer cancel()
+	if _, err := svc.pool.Exec(ctx,
 		`UPDATE instances
 		    SET status = 'ERROR', updated_at = $1,
 		        fault_code = $2, fault_message = $3, fault_created = $1
@@ -680,6 +851,16 @@ func (svc *Service) CreateServer(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		logger.Warn().Err(err).Msg("Invalid request body for server creation")
 		common.SendError(c, common.NewBadRequestError("invalid request body"))
+		return
+	}
+
+	// A create must name what it boots from. Upstream refuses one that carries neither an
+	// imageRef nor a block device mapping before it looks anything up
+	// (nova/api/openstack/compute/servers.py, _image_from_req_data). Accepting it only left a
+	// server that could never boot. Lightstack reads block_device_mapping_v2 only.
+	if req.Server.ImageRef == "" && len(req.Server.BlockDeviceMappingV2) == 0 {
+		logger.Warn().Msg("refusing server create: neither imageRef nor a block device mapping")
+		common.SendError(c, common.NewBadRequestError("Missing imageRef attribute"))
 		return
 	}
 
@@ -731,7 +912,7 @@ func (svc *Service) CreateServer(c *gin.Context) {
 	).Scan(&flavor.ID, &flavor.Name, &flavor.VCPUs, &flavor.RAMMB, &flavor.DiskGB)
 	middleware.LogDatabaseQuery(c, "SELECT flavor", time.Since(queryStart), err)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		logger.Warn().Str("flavor_ref", req.Server.FlavorRef).Msg("Flavor not found")
 		middleware.LogOperationEnd(c, "create", "server", req.Server.Name, time.Since(start), err)
 		common.SendError(c, common.NewNotFoundError("flavor"))
@@ -774,35 +955,16 @@ func (svc *Service) CreateServer(c *gin.Context) {
 		}
 	}
 
-	// Check quotas before creating instance
-	if err := CheckQuota(c, svc.pool, "instances", 1); err != nil {
-		if _, ok := err.(*QuotaExceededError); ok {
-			common.SendError(c, common.NewQuotaExceededError("instances"))
+	// The resources a server consumes, checked here (non-binding, before any boot volume)
+	// and again in the insert transaction below (binding). One slice drives both.
+	quotaWants := []quotaRequest{{"instances", 1}, {"cores", flavor.VCPUs}, {"ram", flavor.RAMMB}}
+	if err := checkQuota(c.Request.Context(), svc.pool, projectID, quotaWants); err != nil {
+		var over *QuotaExceededError
+		if errors.As(err, &over) {
+			common.SendError(c, over.forbidden())
 			return
 		}
-		log.Error().Err(err).Str("operation", "check_quota_instances").Msg("quota check error")
-		common.SendError(c, common.NewInternalServerError("failed to check quota"))
-		return
-	}
-
-	// Check cores quota
-	if err := CheckQuota(c, svc.pool, "cores", flavor.VCPUs); err != nil {
-		if _, ok := err.(*QuotaExceededError); ok {
-			common.SendError(c, common.NewQuotaExceededError("cores"))
-			return
-		}
-		log.Error().Err(err).Str("operation", "check_quota_cores").Msg("quota check error")
-		common.SendError(c, common.NewInternalServerError("failed to check quota"))
-		return
-	}
-
-	// Check RAM quota
-	if err := CheckQuota(c, svc.pool, "ram", flavor.RAMMB); err != nil {
-		if _, ok := err.(*QuotaExceededError); ok {
-			common.SendError(c, common.NewQuotaExceededError("ram"))
-			return
-		}
-		log.Error().Err(err).Str("operation", "check_quota_ram").Msg("quota check error")
+		log.Error().Err(err).Str("operation", "check_quota").Msg("quota check error")
 		common.SendError(c, common.NewInternalServerError("failed to check quota"))
 		return
 	}
@@ -889,18 +1051,21 @@ func (svc *Service) CreateServer(c *gin.Context) {
 		// (launch-instance-model.service.js::setFinalSpecSecurityGroups). Matching on
 		// name alone rejected every dashboard launch with
 		// "Security group <uuid> not found." once the SG list started populating.
-		// id::text keeps a non-UUID identifier from erroring the comparison, as in
-		// neutron's GetSecurityGroup. An id match wins, so a group perversely named
-		// after another's UUID cannot shadow it.
-		var sgID string
-		sgErr := svc.pool.QueryRow(c.Request.Context(),
-			`SELECT id FROM security_groups
-			 WHERE (id::text = $1 OR name = $1) AND project_id = $2
-			 ORDER BY (id::text = $1) DESC
-			 LIMIT 1`,
-			name, projectID,
-		).Scan(&sgID)
-		if errors.Is(sgErr, pgx.ErrNoRows) {
+		// An id match wins, so a group perversely named after another's UUID cannot
+		// shadow it. The resolver is the one addSecurityGroup and removeSecurityGroup
+		// use, so the three cannot drift apart (SPEC-033 research R2). Unlike theirs, an
+		// administrator's id resolves here in the server's project only: upstream's boot
+		// matches the requested groups against the instance's project's (nova/network/
+		// neutron.py, _process_security_groups), so another project's group never
+		// reaches a booted server there either.
+		sgID, sgErr := neutron.ResolveSecurityGroup(c.Request.Context(), svc.pool, name, projectID, false)
+		var ambiguous *neutron.AmbiguousSecurityGroupError
+		if errors.As(sgErr, &ambiguous) {
+			// Names may repeat, as upstream's may; upstream Nova answers NoUniqueMatch (SPEC-033 FR-026).
+			common.SendError(c, common.NewConflictError(ambiguous.Error()))
+			return
+		}
+		if errors.Is(sgErr, neutron.ErrSecurityGroupNotFound) {
 			if name == "default" {
 				if sgID, sgErr = neutron.EnsureDefaultSecurityGroup(c.Request.Context(), svc.pool, projectID); sgErr != nil {
 					log.Error().Err(sgErr).Str("operation", "ensure_default_sg").Msg("database error")
@@ -976,15 +1141,19 @@ func (svc *Service) CreateServer(c *gin.Context) {
 			//
 			// A quota refusal is answered as one (SPEC-025-followup FR-020, FR-022): the
 			// boot is refused BEFORE any instance row exists, so nothing is left implying a
-			// volume, and the caller gets 413 naming the resource rather than a 503 that
-			// reads as "the storage service is down". Recognised through a behavioural
-			// interface because compute does not import block storage — see
-			// QuotaExceededError.QuotaResource.
-			var limited interface{ QuotaResource() string }
+			// volume, and the caller gets 403 naming the resource (FR-035a) rather than a
+			// 503 that reads as "the storage service is down". Recognised through a
+			// behavioural interface because compute does not import block storage — see
+			// cinder's QuotaExceededError.QuotaResource.
+			var limited interface {
+				QuotaResource() string
+				QuotaUsage() (requested, used, limit int)
+			}
 			if errors.As(volErr, &limited) {
 				logger.Warn().Err(volErr).Str("resource", limited.QuotaResource()).
 					Msg("refusing server create: block-storage quota exhausted")
-				common.SendError(c, common.NewQuotaExceededError(limited.QuotaResource()))
+				requested, used, limit := limited.QuotaUsage()
+				common.SendError(c, overQuotaError(limited.QuotaResource(), requested, used, limit))
 				return
 			}
 			logger.Error().Err(volErr).Str("image_id", bootVolImage).Int("size_gb", size).
@@ -1027,32 +1196,40 @@ func (svc *Service) CreateServer(c *gin.Context) {
 		keyName = req.Server.KeyName
 	}
 
-	// Create the instance and its security-group associations atomically: if any
-	// association fails, the instance INSERT rolls back too, so we never leave an
-	// instance without the security groups it was created with (FR-005; Constitution
-	// II, Synchronous Operations — "database updates happen within the same
-	// transaction as the operation"). Associations cascade on delete
-	// (server_security_groups FKs instances ON DELETE CASCADE).
+	// Create the instance. Its security groups are not stored with it: they go on its
+	// ports, the only list of a server's groups (SPEC-033 research R1). The boot gives
+	// the first port sgIDs and each later port the first port's groups.
 	queryStart = time.Now()
-	err = database.WithTx(c.Request.Context(), svc.pool, func(tx pgx.Tx) error {
+	err = database.WithTx(c.Request.Context(), svc.pool, func(tx database.Tx) error {
+		// The binding quota check (FR-035): under the project's lock, the usage it reads
+		// and the insert below are one step, so two creates cannot both take the last
+		// instance. The early checks above only spare a refused create the boot volume.
+		if txErr := checkQuotaLocked(c.Request.Context(), tx, projectID, quotaWants); txErr != nil {
+			return txErr
+		}
 		if _, txErr := tx.Exec(c.Request.Context(), `
 			INSERT INTO instances (id, name, project_id, user_id, flavor_id, image_id, status, power_state, created_at, updated_at, key_name)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		`, instanceID, req.Server.Name, projectID, userID, flavor.ID, imageID, "BUILD", 0, now, now, keyName); txErr != nil {
 			return fmt.Errorf("insert instance: %w", txErr)
 		}
-		for _, sgID := range sgIDs {
-			if _, txErr := tx.Exec(c.Request.Context(), `
-				INSERT INTO server_security_groups (server_id, security_group_id, created_at)
-				VALUES ($1, $2, $3) ON CONFLICT DO NOTHING
-			`, instanceID, sgID, now); txErr != nil {
-				return fmt.Errorf("associate security group %s: %w", sgID, txErr)
-			}
-		}
 		return nil
 	})
-	middleware.LogDatabaseQuery(c, "INSERT instance and security groups", time.Since(queryStart), err)
+	middleware.LogDatabaseQuery(c, "INSERT instance", time.Since(queryStart), err)
 
+	var over *QuotaExceededError
+	if errors.As(err, &over) {
+		// Err(err) because WithTx may have wrapped a rollback failure into it. Remove the
+		// boot volume this create provisioned before ending the operation, and end it under
+		// the request's server name — no instance was created, so instanceID names nothing.
+		logger.Warn().Err(err).Str("resources", over.resourceList()).Msg("refusing server create: quota exhausted")
+		if newBootVolumeID != "" {
+			svc.removeBootVolume(newBootVolumeID)
+		}
+		middleware.LogOperationEnd(c, "create", "server", req.Server.Name, time.Since(start), err)
+		common.SendError(c, over.forbidden())
+		return
+	}
 	if err != nil {
 		logger.Error().Err(err).Str("instance_id", instanceID).Msg("Failed to create instance in database")
 		middleware.LogOperationEnd(c, "create", "server", instanceID, time.Since(start), err)
@@ -1096,11 +1273,7 @@ func (svc *Service) CreateServer(c *gin.Context) {
 			defer func() {
 				if r := recover(); r != nil {
 					log.Error().Interface("panic", r).Str("instance_id", instanceID).Msg("PANIC in VM creation goroutine")
-					if _, err := svc.pool.Exec(context.Background(),
-						"UPDATE instances SET status = $1, updated_at = $2 WHERE id = $3",
-						"ERROR", time.Now(), instanceID); err != nil {
-						log.Error().Err(err).Str("instance_id", instanceID).Msg("failed to mark instance ERROR after VM-creation panic")
-					}
+					svc.markInstanceError(instanceID, "the server could not be created")
 				}
 			}()
 
@@ -1113,12 +1286,37 @@ func (svc *Service) CreateServer(c *gin.Context) {
 			// Allocate ports from Neutron for requested networks
 			log.Debug().Str("instance_id", instanceID).Int("network_count", len(req.Server.Networks)).Msg("Allocating ports")
 			var networks []hypervisor.NetworkConfig
+			portsAllocated := false
+			bootSucceeded := false
+			// Any failure from the first successful allocation onward (a later
+			// network, the boot volume, libvirt itself) leaves the earlier ports
+			// allocated for a server that will never run. Release them on the way
+			// out unless the boot completed: they used to leak — still listed by
+			// the API, leases still reserved.
+			defer func() {
+				if portsAllocated && !bootSucceeded && svc.neutronSvc != nil {
+					rctx, rcancel := context.WithTimeout(context.Background(), 15*time.Second)
+					defer rcancel()
+					if err := svc.neutronSvc.ReleaseInstancePorts(rctx, instanceID); err != nil {
+						log.Warn().Err(err).Str("instance_id", instanceID).
+							Msg("failed to release allocated ports after failed boot")
+					}
+				}
+			}()
 			if svc.neutronSvc != nil && len(req.Server.Networks) > 0 {
+				// The first port gets sgIDs, the groups resolved and validated above. Each
+				// later port copies the first port's groups as they are when it is
+				// allocated, so an add or remove accepted in between reaches it too
+				// (SPEC-033 FR-011, research R11).
+				var firstPortID string
 				for _, network := range req.Server.Networks {
 					log.Debug().Str("network_id", network.UUID).Msg("Allocating port for network")
-					// sgIDs: the groups resolved and validated above, so the port is
-					// filtered by the groups the server reports (cloud-storage#579).
-					portInfoRaw, err := svc.neutronSvc.AllocatePortForInstance(ctx, network.UUID, projectID, instanceID, sgIDs, isAdmin)
+					groups := sgIDs
+					if firstPortID != "" {
+						groups = nil
+					}
+					portInfoRaw, err := svc.neutronSvc.AllocatePortForInstance(ctx, neutron.InstancePort{NetworkID: network.UUID,
+						ProjectID: projectID, InstanceID: instanceID, SecurityGroupIDs: groups, CopyGroupsFrom: firstPortID, Admin: isAdmin})
 					if err != nil {
 						// FAIL the boot. This used to log and `continue`, so the
 						// server reached ACTIVE with an empty address map and no
@@ -1157,6 +1355,10 @@ func (svc *Service) CreateServer(c *gin.Context) {
 						MACAddress: portInfo.MAC,
 						BridgeName: networking.BridgeNameForNetwork(portInfo.NetworkID),
 					})
+					portsAllocated = true
+					if firstPortID == "" {
+						firstPortID = portInfo.ID
+					}
 				}
 			}
 
@@ -1229,13 +1431,9 @@ func (svc *Service) CreateServer(c *gin.Context) {
 				// boot-from-volume skips StageOverlay, so create the per-instance
 				// directory the serial console.log lives in — otherwise libvirt
 				// fails to start the domain (SPEC-009 WS-5).
-				if err := hypervisor.EnsureInstanceDir(instanceID); err != nil {
+				if err := svc.vmManager.PrepareInstanceDir(instanceID); err != nil {
 					log.Error().Err(err).Str("instance_id", instanceID).Msg("boot-from-volume: failed to create instance dir")
-					if _, dbErr := svc.pool.Exec(svc.ctx,
-						"UPDATE instances SET status = $1, updated_at = $2 WHERE id = $3",
-						"ERROR", time.Now(), instanceID); dbErr != nil {
-						log.Error().Err(dbErr).Str("instance_id", instanceID).Msg("failed to mark instance ERROR after instance-dir failure")
-					}
+					svc.markInstanceError(instanceID, "the per-instance directory could not be prepared")
 					return
 				}
 				// Record the attachment first, then mark the volume in-use. Both must
@@ -1261,11 +1459,7 @@ func (svc *Service) CreateServer(c *gin.Context) {
 				parsedImageUUID, err := uuid.Parse(req.Server.ImageRef)
 				if err != nil {
 					log.Error().Err(err).Str("image_ref", req.Server.ImageRef).Str("instance_id", instanceID).Msg("Invalid imageRef — not a valid UUID")
-					if _, dbErr := svc.pool.Exec(svc.ctx,
-						"UPDATE instances SET status = $1, updated_at = $2 WHERE id = $3",
-						"ERROR", time.Now(), instanceID); dbErr != nil {
-						log.Error().Err(dbErr).Str("instance_id", instanceID).Msg("failed to mark instance ERROR after invalid imageRef")
-					}
+					svc.markInstanceError(instanceID, "the image reference is not a valid image ID")
 					return
 				}
 				imageUUID := parsedImageUUID.String()
@@ -1281,22 +1475,19 @@ func (svc *Service) CreateServer(c *gin.Context) {
 							"SELECT COALESCE(checksum, '') FROM images WHERE id = $1", imageUUID).Scan(&checksum)
 						if _, ferr := svc.imageStore.EnsureLocalBase(svc.ctx, imageUUID, checksum); ferr != nil {
 							log.Error().Err(ferr).Str("instance_id", instanceID).Str("image_id", imageUUID).Msg("Failed to materialize image base for boot")
-							if _, dbErr := svc.pool.Exec(svc.ctx,
-								"UPDATE instances SET status = $1, updated_at = $2 WHERE id = $3",
-								"ERROR", time.Now(), instanceID); dbErr != nil {
-								log.Error().Err(dbErr).Str("instance_id", instanceID).Msg("failed to mark instance ERROR after image fetch failure")
-							}
+							svc.markInstanceError(instanceID, "the image could not be made available on this host")
 							return
 						}
+					}
+					if dirErr := svc.vmManager.PrepareInstanceDir(instanceID); dirErr != nil {
+						log.Error().Err(dirErr).Str("instance_id", instanceID).Msg("Failed to prepare per-instance directory")
+						svc.markInstanceError(instanceID, "the per-instance directory could not be prepared")
+						return
 					}
 					overlay, stageErr := hypervisor.StageOverlay(instanceID, storage.LocalImagePath(imageUUID))
 					if stageErr != nil {
 						log.Error().Err(stageErr).Str("instance_id", instanceID).Str("image_id", imageUUID).Msg("Failed to stage per-instance disk overlay")
-						if _, dbErr := svc.pool.Exec(svc.ctx,
-							"UPDATE instances SET status = $1, updated_at = $2 WHERE id = $3",
-							"ERROR", time.Now(), instanceID); dbErr != nil {
-							log.Error().Err(dbErr).Str("instance_id", instanceID).Msg("failed to mark instance ERROR after overlay staging failure")
-						}
+						svc.markInstanceError(instanceID, "the root disk could not be staged")
 						return
 					}
 					imagePath = overlay
@@ -1317,24 +1508,33 @@ func (svc *Service) CreateServer(c *gin.Context) {
 			log.Debug().Str("image_path", spec.ImagePath).Int("network_count", len(spec.Networks)).Msg("VM spec prepared")
 			xml := hypervisor.GenerateVMXML(spec)
 
+			// Each port is bound to this node and its firewall converged here before the domain exists,
+			// so the guest's first packet meets its chains (SPEC-033 FR-041, contracts/port-firewall.md).
+			// A port that cannot be bound fails the boot as a libvirt failure does; the release above
+			// takes the ports back.
+			if err := svc.bindBootPorts(ctx, networks); err != nil {
+				log.Error().Err(err).Str("instance_id", instanceID).Msg("binding the server's ports failed; failing the boot")
+				// The tenant reads the fault: why the binding failed — a node's name and URL, its answer,
+				// iptables' output — is the log line's above, as allocationFault keeps a host's error out
+				// (SPEC-033 T181).
+				svc.markInstanceError(instanceID, "failed to bind the server's ports")
+				return
+			}
+
 			// Create VM
 			log.Debug().Str("instance_id", instanceID).Msg("Calling CreateVM")
 			libvirtUUID, err := svc.vmManager.CreateVM(ctx, xml)
 
 			if err != nil {
 				log.Error().Err(err).Str("instance_id", instanceID).Msg("Failed to create VM via libvirt")
-				// Update instance status to ERROR
-				dbCtx, dbCancel := context.WithTimeout(svc.ctx, 5*time.Second)
-				defer dbCancel()
-				if _, dbErr := svc.pool.Exec(dbCtx,
-					"UPDATE instances SET status = $1, updated_at = $2 WHERE id = $3",
-					"ERROR", time.Now(), instanceID); dbErr != nil {
-					log.Error().Err(dbErr).Str("instance_id", instanceID).Msg("failed to mark instance ERROR after libvirt create failure")
-				}
+				svc.markInstanceError(instanceID, createFault(err))
 				return
 			}
 
 			log.Debug().Str("libvirt_uuid", libvirtUUID).Msg("VM created successfully")
+			// The boot completed: the allocated ports belong to the running
+			// server now, and the release defer must leave them alone.
+			bootSucceeded = true
 
 			logger.Info().
 				Str("instance_id", instanceID).
@@ -1353,6 +1553,11 @@ func (svc *Service) CreateServer(c *gin.Context) {
 				log.Error().Err(err).Str("instance_id", instanceID).Str("libvirt_uuid", libvirtUUID).Msg("failed to mark instance ACTIVE after libvirt create")
 			}
 		}()
+	} else if svc.libvirtMode == "real" {
+		// Real mode never fakes a guest (Constitution IV): with no hypervisor wired in, the
+		// create fails as it does when libvirt cannot be reached (SPEC-031 FR-019).
+		logger.Error().Str("instance_id", instanceID).Msg("no hypervisor wired in; the server cannot be created")
+		svc.markInstanceError(instanceID, faultHypervisorNotReady)
 	} else {
 		logger.Debug().Msg("Stub mode: skipping libvirt VM creation")
 		// In stub mode, immediately set instance to ACTIVE so Terraform polling succeeds
@@ -1389,7 +1594,7 @@ func (svc *Service) ListServers(c *gin.Context) {
 	// Filters are applied to BOTH listings from the same accumulator, so a client cannot
 	// get different rows for one query depending on which representation it asked for
 	// (FR-002). A refused filter is answered here rather than silently dropped (FR-004).
-	if ferr := filter.applyQueryFilters(c, ""); ferr != nil {
+	if ferr := filter.applyQueryFilters(c, svc.pool, ""); ferr != nil {
 		common.SendError(c, ferr)
 		return
 	}
@@ -1433,7 +1638,7 @@ func (svc *Service) ListServers(c *gin.Context) {
 			 ) ranked WHERE id::text = `+markerPlaceholder,
 			rank.Args()...,
 		).Scan(&markerOffset)
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, database.ErrNoRows) {
 			common.SendError(c, common.NewBadRequestError(fmt.Sprintf("marker [%s] not found", markerParam)))
 			return
 		}
@@ -1499,7 +1704,7 @@ func (svc *Service) ListServersDetail(c *gin.Context) {
 	// Same accumulator, same refusals as the brief listing (FR-002, FR-004). The alias
 	// differs because this query joins flavors, which is exactly why serverFilter takes the
 	// alias rather than having the caller patch the rendered SQL afterwards.
-	if ferr := filter.applyQueryFilters(c, "i."); ferr != nil {
+	if ferr := filter.applyQueryFilters(c, svc.pool, "i."); ferr != nil {
 		common.SendError(c, ferr)
 		return
 	}
@@ -1533,7 +1738,7 @@ func (svc *Service) ListServersDetail(c *gin.Context) {
 		// listing, so the two agree in every case a client produces — but leaving them
 		// asymmetric means the pathological case behaves differently depending on which
 		// representation was asked for, which is what FR-002 forbids.
-		if ferr := lookup.applyQueryFilters(c, ""); ferr != nil {
+		if ferr := lookup.applyQueryFilters(c, svc.pool, ""); ferr != nil {
 			common.SendError(c, ferr)
 			return
 		}
@@ -1544,7 +1749,7 @@ func (svc *Service) ListServersDetail(c *gin.Context) {
 			"SELECT created_at, id::text FROM instances"+lookup.Where(),
 			lookup.Args()...,
 		).Scan(&markerCreatedAt, &markerID)
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, database.ErrNoRows) {
 			common.SendError(c, common.NewBadRequestError(fmt.Sprintf("marker [%s] not found", marker)))
 			return
 		}
@@ -1559,7 +1764,7 @@ func (svc *Service) ListServersDetail(c *gin.Context) {
 	rows, err := svc.pool.Query(c.Request.Context(), fmt.Sprintf(`
 		SELECT i.id, i.name, i.status, i.power_state, i.project_id, i.user_id,
 		       i.flavor_id, i.image_id, i.created_at, i.updated_at, i.launched_at,
-		       i.key_name,
+		       i.key_name, i.locked,
 		       f.vcpus, f.ram_mb, f.disk_gb, f.name as flavor_name
 		FROM instances i
 		LEFT JOIN flavors f ON i.flavor_id = f.id
@@ -1582,10 +1787,11 @@ func (svc *Service) ListServersDetail(c *gin.Context) {
 		var createdAt, updatedAt time.Time
 		var launchedAt sql.NullTime
 		var imageID, keyName sql.NullString
+		var locked bool
 
 		if err := rows.Scan(&id, &name, &status, &powerState, &rowProjectID, &userID,
 			&flavorID, &imageID, &createdAt, &updatedAt, &launchedAt, &keyName,
-			&vcpus, &ramMB, &diskGB, &flavorName); err != nil {
+			&locked, &vcpus, &ramMB, &diskGB, &flavorName); err != nil {
 			log.Warn().Err(err).Msg("failed to scan server detail row")
 			continue
 		}
@@ -1599,6 +1805,10 @@ func (svc *Service) ListServersDetail(c *gin.Context) {
 			"created":                createdAt.Format(time.RFC3339),
 			"updated":                updatedAt.Format(time.RFC3339),
 			"OS-EXT-STS:power_state": powerState,
+			// Exposed since microversion 2.9 upstream; the lock/unlock actions
+			// maintain the column, but the detail responses never carried it,
+			// so `openstack server show` printed null (SPEC-031).
+			"locked": locked,
 			"flavor": gin.H{
 				"id":    flavorID,
 				"vcpus": vcpus,
@@ -1612,11 +1822,7 @@ func (svc *Service) ListServersDetail(c *gin.Context) {
 		} else {
 			entry["key_name"] = nil
 		}
-		if imageID.Valid {
-			entry["image"] = gin.H{"id": imageID.String}
-		} else {
-			entry["image"] = ""
-		}
+		entry["image"] = serverImageField(imageID)
 		if launchedAt.Valid {
 			entry["OS-SRV-USG:launched_at"] = launchedAt.Time.Format(time.RFC3339)
 		} else {
@@ -1653,8 +1859,9 @@ func (svc *Service) ListServersDetail(c *gin.Context) {
 		}
 	}
 
-	// Attach security_groups to every entry in one batched query (no N+1, FR-007).
-	sgMap, err := securityGroupNamesForServers(c.Request.Context(), svc.pool, ids)
+	// security_groups: the groups each server's ports carry, in one batched query (no N+1, FR-007).
+	// A server whose ports carry none has no security_groups key (SPEC-033 FR-014, FR-015).
+	sgMap, err := securityGroupNamesForServers(c.Request.Context(), svc.pool, ids, common.HasRole(c, common.RoleAdmin))
 	if err != nil {
 		log.Error().Err(err).Str("operation", "list_servers_detail_sgs").Msg("database error")
 		common.SendError(c, common.NewInternalServerError("failed to list security groups"))
@@ -1662,7 +1869,9 @@ func (svc *Service) ListServersDetail(c *gin.Context) {
 	}
 	for _, s := range servers {
 		sid, _ := s["id"].(string)
-		s["security_groups"] = formatSecurityGroups(sgMap[sid])
+		if groups := formatSecurityGroups(sgMap[sid]); groups != nil {
+			s["security_groups"] = groups
+		}
 	}
 
 	// And their attached volumes, in one query (FR-027).
@@ -1688,9 +1897,9 @@ func (svc *Service) ListServersDetail(c *gin.Context) {
 // (SPEC-025-followup US7, FR-045 – FR-048).
 //
 // The detailed listing called getInstanceAddresses once per row, so a page of N servers
-// cost N address queries. This is the same SQL — the same floating_ips LEFT JOIN with
-// ARRAY_AGG ... FILTER, the same GROUP BY p.id giving one row per port — taking the page's
-// instance ids at once and returning device_id so rows can be bucketed by server.
+// cost N address queries. This is the same SQL — the same floating_ips LEFT JOIN, folded
+// per port by the same readPortAddresses — taking the page's instance ids at once and
+// bucketing the ports by server.
 //
 // THE PROJECT PREDICATE IS THE SUBTLE PART. The per-instance form filtered
 // `p.project_id = $2`, where the argument was the INSTANCE's own project rather than the
@@ -1706,43 +1915,64 @@ func (svc *Service) instanceAddressMap(ctx context.Context, instanceIDs []string
 	}
 
 	rows, err := svc.pool.Query(ctx, `
-		SELECT p.device_id::text,
-		       p.network_id,
-		       p.fixed_ips,
-		       n.name,
-		       COALESCE(
-		           ARRAY_AGG(f.floating_ip_address) FILTER (WHERE f.floating_ip_address IS NOT NULL),
-		           '{}'
-		       ) AS floating_ips
+		SELECT p.device_id::text, p.id::text, n.name, p.fixed_ips, f.floating_ip_address
 		FROM ports p
 		JOIN networks n ON p.network_id = n.id
 		JOIN instances i ON i.id = p.device_id AND i.project_id = p.project_id
 		LEFT JOIN floating_ips f ON f.port_id = p.id
 		WHERE p.device_id::text = ANY($1)
-		GROUP BY p.device_id, p.id, p.network_id, p.fixed_ips, n.name
+		ORDER BY p.id, f.floating_ip_address
 	`, instanceIDs)
 	if err != nil {
 		return nil, fmt.Errorf("query ports for %d instances: %w", len(instanceIDs), err)
 	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var deviceID, networkID, networkName string
-		var fixedIPsJSON []byte
-		var floatingIPs []string
-		if err := rows.Scan(&deviceID, &networkID, &fixedIPsJSON, &networkName, &floatingIPs); err != nil {
-			log.Warn().Err(err).Msg("failed to scan batched address row")
-			continue
-		}
-		if byInstance[deviceID] == nil {
-			byInstance[deviceID] = gin.H{}
-		}
-		appendAddressEntries(byInstance[deviceID], networkName, fixedIPsJSON, floatingIPs)
-	}
-	if err := rows.Err(); err != nil {
+	ports, err := readPortAddresses(rows)
+	if err != nil {
 		return nil, fmt.Errorf("iterate ports for %d instances: %w", len(instanceIDs), err)
 	}
+	for _, p := range ports {
+		if byInstance[p.deviceID] == nil {
+			byInstance[p.deviceID] = gin.H{}
+		}
+		appendAddressEntries(byInstance[p.deviceID], p.networkName, p.fixedIPs, p.floating)
+	}
 	return byInstance, nil
+}
+
+// portAddresses is one port as the address readers report it: the server it is bound
+// to, its network's name, its fixed addresses as stored and the floating addresses
+// associated with it.
+type portAddresses struct {
+	deviceID, networkName string
+	fixedIPs              []byte
+	floating              []string
+}
+
+// readPortAddresses folds the address readers' rows — one per port and associated
+// floating address, a port without one giving a single row with a NULL address, ordered
+// by port — into one entry per port. The fold is here rather than an aggregate in SQL,
+// which the backends spell differently.
+func readPortAddresses(rows database.Rows) ([]portAddresses, error) {
+	defer rows.Close()
+	var ports []portAddresses
+	lastPort := ""
+	for rows.Next() {
+		var deviceID, portID, networkName string
+		var fixedIPs []byte
+		var floating *string
+		if err := rows.Scan(&deviceID, &portID, &networkName, &fixedIPs, &floating); err != nil {
+			return nil, err
+		}
+		if portID != lastPort {
+			ports = append(ports, portAddresses{deviceID: deviceID, networkName: networkName, fixedIPs: fixedIPs})
+			lastPort = portID
+		}
+		if floating != nil {
+			p := &ports[len(ports)-1]
+			p.floating = append(p.floating, *floating)
+		}
+	}
+	return ports, rows.Err()
 }
 
 // appendAddressEntries merges one port's fixed and floating addresses into a network's
@@ -1788,8 +2018,8 @@ func appendAddressEntries(addresses gin.H, networkName string, fixedIPsJSON []by
 func (svc *Service) getInstanceAddresses(ctx context.Context, instanceID, projectID string) (gin.H, error) {
 	addresses := gin.H{}
 
-	// One row per port, with every floating address associated to it aggregated
-	// alongside its fixed ones.
+	// One row per port and associated floating address, folded per port by
+	// readPortAddresses.
 	//
 	// The floating join is the fix for cloud-storage#547 B17: this query read
 	// ports.fixed_ips alone, so a floating address that was successfully associated —
@@ -1798,47 +2028,29 @@ func (svc *Service) getInstanceAddresses(ctx context.Context, instanceID, projec
 	// infrastructure-as-code provider all read. The user was told the association had
 	// not taken effect.
 	//
-	// Aggregated in SQL rather than by a second query per port: a listing already runs
+	// Joined in one query rather than a second query per port: a listing already runs
 	// this once per instance, and one round trip per port on top of that would make the
 	// cost quadratic in a project's size.
 	rows, err := svc.pool.Query(ctx, `
-		SELECT p.network_id,
-		       p.fixed_ips,
-		       n.name,
-		       COALESCE(
-		           ARRAY_AGG(f.floating_ip_address) FILTER (WHERE f.floating_ip_address IS NOT NULL),
-		           '{}'
-		       ) AS floating_ips
+		SELECT p.device_id::text, p.id::text, n.name, p.fixed_ips, f.floating_ip_address
 		FROM ports p
 		JOIN networks n ON p.network_id = n.id
 		LEFT JOIN floating_ips f ON f.port_id = p.id
 		WHERE p.device_id = $1 AND p.project_id = $2
-		GROUP BY p.id, p.network_id, p.fixed_ips, n.name
+		ORDER BY p.id, f.floating_ip_address
 	`, instanceID, projectID)
-
 	if err != nil {
 		return nil, fmt.Errorf("query ports for instance %s: %w", instanceID, err)
 	}
-	defer rows.Close()
-
-	for rows.Next() {
-		var networkID, networkName string
-		var fixedIPsJSON []byte
-		var floatingIPs []string
-
-		if err := rows.Scan(&networkID, &fixedIPsJSON, &networkName, &floatingIPs); err != nil {
-			log.Warn().Err(err).Msg("failed to scan network row")
-			continue
-		}
-
-		// Shared with the batched reader (FR-046): both must describe a port the same
-		// way, and a second copy of this merge is how they would come to disagree.
-		appendAddressEntries(addresses, networkName, fixedIPsJSON, floatingIPs)
-	}
-	if err := rows.Err(); err != nil {
+	ports, err := readPortAddresses(rows)
+	if err != nil {
 		return nil, fmt.Errorf("iterate ports for instance %s: %w", instanceID, err)
 	}
-
+	// Shared with the batched reader (FR-046): both must describe a port the same way,
+	// and a second copy of this merge is how they would come to disagree.
+	for _, p := range ports {
+		appendAddressEntries(addresses, p.networkName, p.fixedIPs, p.floating)
+	}
 	return addresses, nil
 }
 
@@ -1856,6 +2068,18 @@ func addressEntry(addr, kind string) gin.H {
 	}
 }
 
+// serverImageField renders a server response's "image" member: an {id} object for an
+// image-booted server, and "" for a boot-from-volume server (image_id NULL), matching
+// upstream Nova. The key must ALWAYS be present — Horizon reads server.image
+// unconditionally (instance detail view), and a missing key makes novaclient raise
+// AttributeError. Shared by the list and single-server handlers so they cannot drift.
+func serverImageField(imageID sql.NullString) any {
+	if imageID.Valid {
+		return gin.H{"id": imageID.String}
+	}
+	return ""
+}
+
 // GetServer returns details for a single server
 func (svc *Service) GetServer(c *gin.Context) {
 	// Owner-or-administrator: an administrator may show any project's server
@@ -1871,19 +2095,20 @@ func (svc *Service) GetServer(c *gin.Context) {
 	var faultCode sql.NullInt32
 	var faultCreated sql.NullTime
 	var powerState int
+	var locked bool
 	var createdAt, updatedAt time.Time
 
 	err := svc.pool.QueryRow(c.Request.Context(), `
 		SELECT id, name, status, power_state, project_id,
 		       user_id::text, flavor_id::text, image_id::text,
-		       created_at, updated_at, key_name,
+		       created_at, updated_at, key_name, locked,
 		       fault_code, fault_message, fault_created
 		FROM instances
 		WHERE id = $1 AND project_id = $2
 	`, instanceID, projectID).Scan(&id, &name, &status, &powerState, &projectID, &userID, &flavorID, &imageID,
-		&createdAt, &updatedAt, &keyName, &faultCode, &faultMessage, &faultCreated)
+		&createdAt, &updatedAt, &keyName, &locked, &faultCode, &faultMessage, &faultCreated)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("instance"))
 		return
 	}
@@ -1911,6 +2136,10 @@ func (svc *Service) GetServer(c *gin.Context) {
 		"updated":                updatedAt.Format(time.RFC3339),
 		"addresses":              addresses,
 		"OS-EXT-STS:power_state": powerState,
+		// Exposed since microversion 2.9 upstream; the lock/unlock actions
+		// maintain the column, but this response never carried it, so
+		// `openstack server show` printed null (SPEC-031).
+		"locked": locked,
 	}
 
 	if userID.Valid {
@@ -1919,9 +2148,7 @@ func (svc *Service) GetServer(c *gin.Context) {
 	if flavorID.Valid {
 		response["flavor"] = gin.H{"id": flavorID.String}
 	}
-	if imageID.Valid {
-		response["image"] = gin.H{"id": imageID.String}
-	}
+	response["image"] = serverImageField(imageID)
 
 	// key_name: always present; null when the instance has no keypair (FR-001).
 	if keyName.Valid {
@@ -1930,14 +2157,17 @@ func (svc *Service) GetServer(c *gin.Context) {
 		response["key_name"] = nil
 	}
 
-	// security_groups: current membership by name; [{"name":"default"}] when none (FR-004/FR-006).
-	sgNames, err := securityGroupNamesForServer(c.Request.Context(), svc.pool, id)
+	// security_groups: the groups the server's ports carry, the list its filter is built from. The key
+	// is absent when the ports carry none (SPEC-033 FR-014, FR-015).
+	sgMap, err := securityGroupNamesForServers(c.Request.Context(), svc.pool, []string{id}, common.HasRole(c, common.RoleAdmin))
 	if err != nil {
 		log.Error().Err(err).Str("operation", "get_server_sgs").Msg("database error")
 		common.SendError(c, common.NewInternalServerError("failed to get security groups"))
 		return
 	}
-	response["security_groups"] = formatSecurityGroups(sgNames)
+	if groups := formatSecurityGroups(sgMap[id]); groups != nil {
+		response["security_groups"] = groups
+	}
 
 	volMap, err := volumesAttachedForServers(c.Request.Context(), svc.pool, []string{id})
 	if err != nil {
@@ -1991,71 +2221,248 @@ func (svc *Service) DeleteServer(c *gin.Context) {
 	middleware.LogOperationStart(c, "delete", "server", instanceID)
 	recordInstanceAction(c, svc.pool, instanceID, projectID, "delete")
 
-	var instanceUUID string
-	var libvirtDomainID sql.NullString
-	var instanceImageID sql.NullString
-	queryStart := time.Now()
-	err := svc.pool.QueryRow(c.Request.Context(),
-		"SELECT id, libvirt_domain_id, image_id FROM instances WHERE id = $1 AND project_id = $2",
-		instanceID, projectID,
-	).Scan(&instanceUUID, &libvirtDomainID, &instanceImageID)
-	middleware.LogDatabaseQuery(c, "SELECT libvirt_domain_id", time.Since(queryStart), err)
-
-	if errors.Is(err, pgx.ErrNoRows) {
-		logger.Warn().Str("instance_id", instanceID).Msg("Instance not found")
-		middleware.LogOperationEnd(c, "delete", "server", instanceID, time.Since(start), err)
-		common.SendError(c, common.NewNotFoundError("instance"))
+	if !svc.deleteServer(c, instanceID, projectID, false) {
+		middleware.LogOperationEnd(c, "delete", "server", instanceID, time.Since(start), errors.New("deletion refused or failed"))
 		return
+	}
+	logger.Info().Str("instance_id", instanceID).Msg("Instance deleted successfully")
+	middleware.LogOperationEnd(c, "delete", "server", instanceID, time.Since(start), nil)
+	c.Status(http.StatusNoContent)
+}
+
+// deleteServer deletes a server for DELETE /servers/{id} and for the forceDelete action alike, as
+// upstream's two share one deletion (SPEC-033 FR-008e, research R25). In order: the console tokens; the
+// libvirt domain; the ports withdrawn from their units — those attached by id unbound, those the boot made
+// withdrawn (FR-040); one transaction that locks the instance, then its ports in id order, releases or
+// deletes its volumes, disassociates the floating IPs of the ports its boot created, detaches the ports
+// attached by id and deletes the boot ports and the instance; then, before the answer, the floating IPs
+// are converged; then the files are cleaned up. force tolerates a libvirt domain that cannot be deleted,
+// as forceDelete always has. It answers errors itself and reports whether the deletion happened; the
+// caller answers success in its own way.
+func (svc *Service) deleteServer(c *gin.Context, instanceID, projectID string, force bool) bool {
+	instanceUUID, libvirtDomainID, instanceImageID, ok := svc.readServerForDelete(c, instanceID, projectID)
+	if !ok {
+		return false
 	}
 
 	// Revoke console tokens before the domain goes, not merely before the row, so
 	// no link outlives the console it was issued for. The FK cascade removes the
 	// rows, but not their files (SPEC-021 FR-014).
-	if !svc.revokeConsoleTokens(c, instanceUUID, "instance deleted") {
-		return
+	reason := "instance deleted"
+	if force {
+		reason = "instance force-deleted"
+	}
+	if !svc.revokeConsoleTokens(c, instanceUUID, reason) {
+		return false
 	}
 
-	// Delete VM from libvirt (if available)
-	if svc.vmManager != nil && libvirtDomainID.Valid && libvirtDomainID.String != "" {
-		ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
-		defer cancel()
+	if !svc.deleteDomain(c, libvirtDomainID, force) {
+		return false
+	}
 
-		libvirtStart := time.Now()
-		if err := svc.vmManager.DeleteVM(ctx, libvirtDomainID.String); err != nil {
-			logger.Error().Err(err).Str("libvirt_domain_id", libvirtDomainID.String).Msg("Failed to delete VM from libvirt")
-			middleware.LogExternalService(c, "libvirt", "delete_vm", time.Since(libvirtStart), err)
-			middleware.LogOperationEnd(c, "delete", "server", instanceID, time.Since(start), err)
-			log.Error().Err(err).Str("operation", "delete_vm_libvirt").Msg("libvirt error")
-			common.SendError(c, common.NewInternalServerError("failed to delete server"))
-			return
-		}
-		middleware.LogExternalService(c, "libvirt", "delete_vm", time.Since(libvirtStart), nil)
-		logger.Info().Str("libvirt_domain_id", libvirtDomainID.String).Msg("VM deleted from libvirt")
+	// The server's ports leave their units before their records change (SPEC-033 FR-040, R34): a port
+	// attached by id, which stays the tenant's, is unbound; the ports the boot made, which go, are
+	// withdrawn. When that or the transaction below fails, the server stays, its ports converged from
+	// the records again, and a second deletion, the domain gone already, finishes.
+	ctx := c.Request.Context()
+	restore, ok := svc.withdrawServerPorts(c, instanceUUID)
+	if !ok {
+		return false
 	}
 
 	// SPEC-009 FR-023: release (or, for delete-on-termination, delete) the volumes
 	// attached to this instance, drop its auto-allocated neutron ports, and delete
 	// the instance row — all in ONE transaction so a mid-sequence failure can't
-	// leave split state (e.g. a volume deleted while the server still exists). The
-	// attachment rows are read+resolved before the instance delete so the cascade
-	// can't drop them first. Filesystem cleanup (volume backing, overlay dir) is
-	// best-effort and runs only after the transaction commits.
-	ctx := c.Request.Context()
-	tx, txErr := svc.pool.Begin(ctx)
-	if txErr != nil {
-		logger.Error().Err(txErr).Str("instance_id", instanceUUID).Msg("delete: begin tx failed")
-		middleware.LogOperationEnd(c, "delete", "server", instanceID, time.Since(start), txErr)
+	// leave split state (e.g. a volume deleted while the server still exists).
+	// Filesystem cleanup (volume backing, overlay dir) is best-effort and runs only
+	// after the transaction commits.
+	var deleted deletedServer
+	err := database.WithTx(ctx, svc.pool, func(tx database.Tx) error {
+		var err error
+		deleted, err = deleteServerRecords(ctx, tx, instanceUUID, projectID)
+		return err
+	})
+	if err != nil {
+		// The ports go back to their units, compare-and-set: after a concurrent deletion won, they stay
+		// as it left them (rebindPorts).
+		restore()
+		answerDeleteFailure(c, instanceUUID, err)
+		return false
+	}
+
+	// The disassociated floating IPs are withdrawn from their routers before the answer; a failure is
+	// logged and the deletion stands (SPEC-033 research R25).
+	if svc.neutronSvc != nil {
+		svc.neutronSvc.ConvergeDisassociated(context.WithoutCancel(ctx), deleted.floatingIPs)
+	}
+	svc.cleanUpDeletedServer(c, instanceUUID, deleted.volumes, instanceImageID)
+	return true
+}
+
+// readServerForDelete reads the server a deletion deletes: its id, libvirt domain and image. It answers a
+// failure itself — 404 for none — and reports whether it found the server.
+func (svc *Service) readServerForDelete(c *gin.Context, instanceID, projectID string) (id string, domain, image sql.NullString, ok bool) {
+	queryStart := time.Now()
+	err := svc.pool.QueryRow(c.Request.Context(),
+		"SELECT id, libvirt_domain_id, image_id FROM instances WHERE id = $1 AND project_id = $2",
+		instanceID, projectID,
+	).Scan(&id, &domain, &image)
+	middleware.LogDatabaseQuery(c, "SELECT libvirt_domain_id", time.Since(queryStart), err)
+	switch {
+	case errors.Is(err, database.ErrNoRows):
+		middleware.GetLogger(c).Warn().Str("instance_id", instanceID).Msg("Instance not found")
+		common.SendError(c, common.NewNotFoundError("instance"))
+	case err != nil:
+		middleware.GetLogger(c).Error().Err(err).Str("instance_id", instanceID).Msg("delete: read instance failed")
 		common.SendError(c, common.NewInternalServerError("failed to delete server"))
+	}
+	return id, domain, image, err == nil
+}
+
+// answerDeleteFailure answers a deletion whose transaction failed: the refusal it returned — 404 when a
+// concurrent deletion won — or 500.
+func answerDeleteFailure(c *gin.Context, instanceID string, err error) {
+	var refusal *common.OpenStackError
+	if errors.As(err, &refusal) {
+		middleware.GetLogger(c).Warn().Str("instance_id", instanceID).Msg("delete: instance already gone (concurrent delete)")
+		common.SendError(c, refusal)
 		return
 	}
-	defer func() { _ = tx.Rollback(ctx) }() // no-op once committed
+	middleware.GetLogger(c).Error().Err(err).Str("instance_id", instanceID).Msg("delete: transaction failed")
+	common.SendError(c, common.NewInternalServerError("failed to delete server"))
+}
 
-	rows, vaErr := tx.Query(ctx,
-		"SELECT volume_id, delete_on_termination FROM volume_attachments WHERE instance_id = $1", instanceUUID)
-	if vaErr != nil {
-		logger.Error().Err(vaErr).Str("instance_id", instanceUUID).Msg("delete: query volume attachments failed")
-		common.SendError(c, common.NewInternalServerError("failed to delete server"))
-		return
+// deleteDomain removes a server's libvirt domain, when it has one and libvirt is there. A domain
+// already gone is deleted: an earlier deletion that stopped after it is finished here. A failure
+// answers 500 and keeps the server, except for forceDelete, which goes on: a leftover libvirt domain is
+// hygiene, not correctness — the instance row is about to be deleted.
+func (svc *Service) deleteDomain(c *gin.Context, domainID sql.NullString, force bool) bool {
+	if svc.vmManager == nil || !domainID.Valid || domainID.String == "" {
+		return true
+	}
+	logger := middleware.GetLogger(c)
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	defer cancel()
+	start := time.Now()
+	err := svc.vmManager.DeleteVM(ctx, domainID.String)
+	if err != nil && !errors.Is(err, hypervisor.ErrDomainNotFound) {
+		middleware.LogExternalService(c, "libvirt", "delete_vm", time.Since(start), err)
+		if !force {
+			logger.Error().Err(err).Str("libvirt_domain_id", domainID.String).Msg("Failed to delete VM from libvirt")
+			common.SendError(c, common.NewInternalServerError("failed to delete server"))
+			return false
+		}
+		logger.Warn().Err(err).Str("libvirt_domain_id", domainID.String).Msg("forceDelete: failed to delete libvirt domain")
+		return true
+	}
+	middleware.LogExternalService(c, "libvirt", "delete_vm", time.Since(start), nil)
+	logger.Info().Str("libvirt_domain_id", domainID.String).Msg("VM deleted from libvirt")
+	return true
+}
+
+// deletedServer is what a server's deletion leaves for after its commit: the delete-on-termination
+// volumes whose backing goes, and the floating IPs its boot ports took with them.
+type deletedServer struct {
+	volumes     []string
+	floatingIPs []neutron.FloatingIPAssociation
+}
+
+// deleteServerRecords deletes a server's records in its deletion's transaction: the instance first,
+// then its ports in id order, the order every change to a server's ports takes them in (SPEC-033
+// research R3, R25); its volumes released, or deleted on termination; the floating IPs of the ports
+// its boot made disassociated (FR-008d); those ports deleted and the ones attached by id detached; and
+// the instance row. No row means a concurrent deletion won: 404, upstream's answer.
+func deleteServerRecords(ctx context.Context, tx database.Tx, instanceID, projectID string) (deletedServer, error) {
+	var deleted deletedServer
+	var one int
+	if err := tx.QueryRow(ctx, "SELECT 1 FROM instances WHERE id = $1 FOR UPDATE", instanceID).Scan(&one); err != nil {
+		if errors.Is(err, database.ErrNoRows) {
+			return deleted, common.NewNotFoundError("instance")
+		}
+		return deleted, fmt.Errorf("lock instance: %w", err)
+	}
+	ports, err := readServerPorts(ctx, tx, instanceID, true)
+	if err != nil {
+		return deleted, err
+	}
+	if deleted.volumes, err = releaseServerVolumes(ctx, tx, instanceID); err != nil {
+		return deleted, err
+	}
+	// The floating IPs and port forwardings of the ports the boot created let go of them, in this
+	// transaction, as a port's deletion does (FR-008d, FR-049). A port attached by id is only detached
+	// below, so it keeps both.
+	if deleted.floatingIPs, err = neutron.ReleaseDeletedPorts(ctx, tx, ports.boot); err != nil {
+		return deleted, err
+	}
+	if err := releaseServerPortRecords(ctx, tx, instanceID); err != nil {
+		return deleted, err
+	}
+	// By its resolved id alone: matching the name too would also delete a server named after this
+	// one's id, and leave its ports and attachments behind.
+	tag, err := tx.Exec(ctx, "DELETE FROM instances WHERE id = $1 AND project_id = $2", instanceID, projectID)
+	if err != nil {
+		return deleted, fmt.Errorf("delete instance: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return deleted, common.NewNotFoundError("instance")
+	}
+	return deleted, nil
+}
+
+// releaseServerPortRecords lets a deleted server's ports go, split by who owns them:
+//
+//   - Ports Neutron allocated for the boot (device_owner 'compute:nova') are Nova's to delete. Without
+//     this they linger after the server is gone and deleting the network then fails with "network has
+//     active ports" — which breaks `terraform destroy` (SPEC-009 / SC-007) and leaks ports.
+//   - A port the tenant created and attached (os-interface with port_id) is the tenant's resource, not
+//     the server's: upstream detaches it — clears the device, parks it DOWN — rather than deleting it.
+//     The blanket `DELETE ... WHERE device_id = $1` used to destroy it: the tenant lost a port they
+//     made, with its fixed IP, by deleting a server.
+func releaseServerPortRecords(ctx context.Context, tx database.Tx, instanceID string) error {
+	if _, err := tx.Exec(ctx, `
+		UPDATE ports
+		SET device_id = NULL, device_owner = NULL, binding_host_id = NULL, status = 'DOWN', updated_at = NOW()
+		WHERE device_id = $1 AND project_id = (SELECT project_id FROM instances WHERE id = $1) AND COALESCE(device_owner, '') <> 'compute:nova'
+	`, instanceID); err != nil {
+		return fmt.Errorf("detach tenant ports: %w", err)
+	}
+	if _, err := tx.Exec(ctx,
+		"DELETE FROM ports WHERE device_id = $1 AND project_id = (SELECT project_id FROM instances WHERE id = $1) AND device_owner = 'compute:nova'", instanceID); err != nil {
+		return fmt.Errorf("remove instance ports: %w", err)
+	}
+	return nil
+}
+
+// cleanUpDeletedServer is a deletion's best-effort filesystem cleanup after its commit: the backing of
+// its delete-on-termination volumes and the per-instance overlay directory (a missing one is fine —
+// stub mode never staged one; SPEC-009 WS-0/WS-5/FR-005/FR-023), and the node-local image base once
+// nothing references it, so lazily fetched bases don't accumulate unbounded (SPEC-014 FR-016).
+func (svc *Service) cleanUpDeletedServer(c *gin.Context, instanceID string, volumes []string, imageID sql.NullString) {
+	logger := middleware.GetLogger(c)
+	for _, id := range volumes {
+		if err := storage.RemoveLocalVolume(id); err != nil {
+			logger.Warn().Err(err).Str("volume_id", id).Msg("delete: remove local volume backing (post-commit)")
+		}
+	}
+	if err := hypervisor.RemoveInstanceDir(instanceID); err != nil {
+		logger.Warn().Err(err).Str("instance_id", instanceID).Msg("failed to remove per-instance disk directory")
+	}
+	if imageID.Valid {
+		svc.reclaimImageBaseIfUnused(imageID.String)
+	}
+}
+
+// releaseServerVolumes releases the volumes attached to a server being deleted, or deletes those
+// marked delete-on-termination, and removes the attachments, on the deletion's transaction. It returns
+// the deleted volumes' ids, whose backing files go after the commit (filesystem work cannot be
+// transactional).
+func releaseServerVolumes(ctx context.Context, tx database.Tx, instanceID string) ([]string, error) {
+	// The attachments are locked before their volumes are touched: a volume's detach deletes its
+	// attachment, then updates the volume, and the opposite order deadlocks with it (SPEC-033 T209).
+	rows, err := tx.Query(ctx,
+		"SELECT volume_id, delete_on_termination FROM volume_attachments WHERE instance_id = $1 ORDER BY id FOR UPDATE", instanceID)
+	if err != nil {
+		return nil, fmt.Errorf("query volume attachments: %w", err)
 	}
 	type attachedVol struct {
 		id  string
@@ -2064,103 +2471,35 @@ func (svc *Service) DeleteServer(c *gin.Context) {
 	var attached []attachedVol
 	for rows.Next() {
 		var a attachedVol
-		if scanErr := rows.Scan(&a.id, &a.dot); scanErr == nil {
-			attached = append(attached, a)
+		if err := rows.Scan(&a.id, &a.dot); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("read volume attachment: %w", err)
 		}
+		attached = append(attached, a)
 	}
-	// Closed eagerly, not deferred: the transaction below acquires its own pooled
-	// connection, and a deferred close would hold this cursor open across all of it. The
-	// rows are already drained into `attached`, so there is nothing left to read.
 	rows.Close()
-	if rErr := rows.Err(); rErr != nil {
-		logger.Error().Err(rErr).Str("instance_id", instanceUUID).Msg("delete: iterate volume attachments failed")
-		common.SendError(c, common.NewInternalServerError("failed to delete server"))
-		return
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate volume attachments: %w", err)
 	}
-
-	// Resolve each attachment in the tx; collect delete-on-termination volume ids
-	// so their backing files are removed after commit (filesystem ops can't be
-	// transactional).
 	var dotVolumes []string
 	for _, a := range attached {
 		if a.dot {
-			if _, e := tx.Exec(ctx, "DELETE FROM volumes WHERE id = $1", a.id); e != nil {
-				logger.Error().Err(e).Str("volume_id", a.id).Msg("delete: drop delete-on-termination volume failed")
-				common.SendError(c, common.NewInternalServerError("failed to delete server"))
-				return
+			if _, err := tx.Exec(ctx, "DELETE FROM volumes WHERE id = $1", a.id); err != nil {
+				return nil, fmt.Errorf("drop delete-on-termination volume %s: %w", a.id, err)
 			}
 			dotVolumes = append(dotVolumes, a.id)
-		} else {
-			if _, e := tx.Exec(ctx,
-				"UPDATE volumes SET status = 'available', attached_to_instance_id = NULL, updated_at = $1 WHERE id = $2",
-				time.Now(), a.id); e != nil {
-				logger.Error().Err(e).Str("volume_id", a.id).Msg("delete: release volume failed")
-				common.SendError(c, common.NewInternalServerError("failed to delete server"))
-				return
-			}
+			continue
+		}
+		if _, err := tx.Exec(ctx,
+			"UPDATE volumes SET status = 'available', attached_to_instance_id = NULL, updated_at = $1 WHERE id = $2",
+			time.Now(), a.id); err != nil {
+			return nil, fmt.Errorf("release volume %s: %w", a.id, err)
 		}
 	}
-	if _, e := tx.Exec(ctx, "DELETE FROM volume_attachments WHERE instance_id = $1", instanceUUID); e != nil {
-		logger.Error().Err(e).Str("instance_id", instanceUUID).Msg("delete: remove volume attachments failed")
-		common.SendError(c, common.NewInternalServerError("failed to delete server"))
-		return
+	if _, err := tx.Exec(ctx, "DELETE FROM volume_attachments WHERE instance_id = $1", instanceID); err != nil {
+		return nil, fmt.Errorf("remove volume attachments: %w", err)
 	}
-
-	// Delete the instance's auto-allocated neutron ports (Nova owns them). Without
-	// this the port lingers after the server is gone, and deleting its network then
-	// fails with "network has active ports" — which breaks `terraform destroy`
-	// (SPEC-009 / SC-007) and leaks ports.
-	if _, e := tx.Exec(ctx, "DELETE FROM ports WHERE device_id = $1", instanceUUID); e != nil {
-		logger.Error().Err(e).Str("instance_id", instanceUUID).Msg("delete: remove instance ports failed")
-		common.SendError(c, common.NewInternalServerError("failed to delete server"))
-		return
-	}
-
-	// Delete the instance row — by its resolved id alone: matching the name too
-	// would also delete a server named after this one's id, and leave its ports
-	// and attachments behind.
-	queryStart = time.Now()
-	_, err = tx.Exec(ctx,
-		"DELETE FROM instances WHERE id = $1 AND project_id = $2",
-		instanceID, projectID,
-	)
-	middleware.LogDatabaseQuery(c, "DELETE instance", time.Since(queryStart), err)
-	if err != nil {
-		logger.Error().Err(err).Msg("Failed to delete instance from database")
-		log.Error().Err(err).Str("operation", "delete_instance").Msg("database error")
-		common.SendError(c, common.NewInternalServerError("failed to delete server"))
-		return
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		logger.Error().Err(err).Str("instance_id", instanceUUID).Msg("delete: commit failed")
-		middleware.LogOperationEnd(c, "delete", "server", instanceID, time.Since(start), err)
-		common.SendError(c, common.NewInternalServerError("failed to delete server"))
-		return
-	}
-
-	// Post-commit, best-effort filesystem cleanup: delete-on-termination volume
-	// backings and the per-instance overlay directory (a missing dir is fine — e.g.
-	// stub mode never staged one). SPEC-009 WS-0/WS-5/FR-005/FR-023.
-	for _, id := range dotVolumes {
-		if e := storage.RemoveLocalVolume(id); e != nil {
-			logger.Warn().Err(e).Str("volume_id", id).Msg("delete: remove local volume backing (post-commit)")
-		}
-	}
-	if rmErr := hypervisor.RemoveInstanceDir(instanceUUID); rmErr != nil {
-		logger.Warn().Err(rmErr).Str("instance_id", instanceUUID).Msg("failed to remove per-instance disk directory")
-	}
-
-	// Reclaim the node-local image base once nothing references it, so lazily
-	// fetched bases don't accumulate unbounded (SPEC-014 FR-016).
-	if instanceImageID.Valid {
-		svc.reclaimImageBaseIfUnused(instanceImageID.String)
-	}
-
-	logger.Info().Str("instance_id", instanceID).Msg("Instance deleted successfully")
-	middleware.LogOperationEnd(c, "delete", "server", instanceID, time.Since(start), nil)
-
-	c.Status(http.StatusNoContent)
+	return dotVolumes, nil
 }
 
 // consoleActions are the actions dispatched BEFORE the shared resolve-and-record
@@ -2409,7 +2748,7 @@ func (svc *Service) lifecycleAction(c *gin.Context, action, instanceID, projectI
 		instanceID,
 	).Scan(&libvirtDomainID, &readAt)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		log.Warn().Str("instance_id", instanceID).Msg("Instance not found in ServerAction")
 		common.SendError(c, common.NewNotFoundError("instance"))
 		return
@@ -2846,7 +3185,7 @@ func (svc *Service) GetFlavor(c *gin.Context) {
 		flavorID,
 	).Scan(&id, &name, &vcpus, &ramMB, &diskGB, &isPublic)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("flavor"))
 		return
 	}
@@ -2890,6 +3229,9 @@ func (svc *Service) ListImagesDetail(c *gin.Context) {
 
 // ListHypervisors lists hypervisors (mock for Horizon)
 func (svc *Service) ListHypervisors(c *gin.Context) {
+	if !common.RequireAdmin(c, "os-hypervisors:index") {
+		return
+	}
 	c.JSON(200, gin.H{"hypervisors": []gin.H{
 		{
 			"id":                  1,
@@ -2913,6 +3255,9 @@ func (svc *Service) ListHypervisors(c *gin.Context) {
 
 // ListHypervisorsDetail lists hypervisors with details (mock for Horizon)
 func (svc *Service) ListHypervisorsDetail(c *gin.Context) {
+	if !common.RequireAdmin(c, "os-hypervisors:detail") {
+		return
+	}
 	cpuInfoJSON := `{"arch":"x86_64","model":"Skylake-Server-IBRS","vendor":"Intel","features":[],"topology":{"cores":8,"threads":2,"sockets":1}}`
 
 	c.JSON(200, gin.H{"hypervisors": []gin.H{
@@ -2939,6 +3284,9 @@ func (svc *Service) ListHypervisorsDetail(c *gin.Context) {
 
 // GetHypervisorStatistics returns aggregated hypervisor statistics (for Horizon)
 func (svc *Service) GetHypervisorStatistics(c *gin.Context) {
+	if !common.RequireAdmin(c, "os-hypervisors:statistics") {
+		return
+	}
 	// Count running instances. Scan failures degrade to zero (the stats
 	// response still ships) and are logged for diagnosis.
 	var runningVMs int
@@ -3184,6 +3532,9 @@ func (svc *Service) GetLimits(c *gin.Context) {
 
 // ListServices returns list of compute services
 func (svc *Service) ListServices(c *gin.Context) {
+	if !common.RequireAdmin(c, "os-services:index") {
+		return
+	}
 	// Format: "2006-01-02T15:04:05.000000" (without Z, microseconds)
 	now := time.Now().Format("2006-01-02T15:04:05.000000")
 
@@ -3291,7 +3642,7 @@ func (svc *Service) UpdateServerMetadata(c *gin.Context) {
 			`INSERT INTO instance_metadata (instance_id, meta_key, meta_value)
 			 VALUES ($1, $2, $3)
 			 ON CONFLICT (instance_id, meta_key)
-			 DO UPDATE SET meta_value = $3, created_at = CURRENT_TIMESTAMP`,
+			 DO UPDATE SET meta_value = $3, created_at = NOW()`,
 			serverID, key, value,
 		)
 		if err != nil {
@@ -3351,7 +3702,7 @@ func (svc *Service) ResetServerMetadata(c *gin.Context) {
 	}
 
 	// Delete all existing metadata then insert new metadata atomically
-	err := database.WithTx(c.Request.Context(), svc.pool, func(tx pgx.Tx) error {
+	err := database.WithTx(c.Request.Context(), svc.pool, func(tx database.Tx) error {
 		if _, err := tx.Exec(c.Request.Context(),
 			"DELETE FROM instance_metadata WHERE instance_id = $1",
 			serverID,
@@ -3631,62 +3982,12 @@ func (svc *Service) UnlockInstanceAction(c *gin.Context, instanceID, projectID s
 	c.Status(http.StatusAccepted)
 }
 
-// ForceDeleteInstanceAction handles the forceDelete action
+// ForceDeleteInstanceAction handles the forceDelete action. It runs the same deletion as DELETE
+// /servers/{id}, as upstream's force_delete does (SPEC-033 FR-008e): it used to delete only the
+// instance row and its domain, leaving the server's ports, their floating IPs and its volume
+// attachments behind. Its answer is as before.
 func (svc *Service) ForceDeleteInstanceAction(c *gin.Context, instanceID, projectID string) {
-	// Read in both modes: a found row is what proves this project owns the
-	// instance, and the console revoke below is not project-scoped.
-	var libvirtDomainID any
-	err := svc.pool.QueryRow(c.Request.Context(),
-		"SELECT libvirt_domain_id FROM instances WHERE id = $1 AND project_id = $2",
-		instanceID, projectID,
-	).Scan(&libvirtDomainID)
-
-	// Revoke console tokens before the row goes. The FK cascade removes their rows
-	// but not their projection files, and a file the proxy can still read keeps
-	// resolving, with no row left to revoke it by, until the next orphan sweep
-	// (SPEC-021 FR-014).
-	if err == nil && !svc.revokeConsoleTokens(c, instanceID, "instance force-deleted") {
-		return
-	}
-
-	// In stub mode, just delete from database
-	if svc.libvirtMode == "stub" || svc.vmManager == nil {
-		_, err := svc.pool.Exec(c.Request.Context(),
-			"DELETE FROM instances WHERE id = $1 AND project_id = $2",
-			instanceID, projectID,
-		)
-		if err != nil {
-			log.Error().Err(err).Str("operation", "force_delete_instance").Msg("database error")
-			common.SendError(c, common.NewInternalServerError("failed to delete instance"))
-			return
-		}
+	if svc.deleteServer(c, instanceID, projectID, true) {
 		c.Status(http.StatusNoContent)
-		return
 	}
-
-	// In real mode, destroy VM then delete from database
-	if err == nil && libvirtDomainID != nil {
-		domainStr := fmt.Sprintf("%v", libvirtDomainID)
-		if domainStr != "" {
-			ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
-			defer cancel()
-			// Best-effort: a leftover libvirt domain is hygiene, not
-			// correctness — the instance row is about to be deleted.
-			if err := svc.vmManager.DeleteVM(ctx, domainStr); err != nil {
-				log.Warn().Err(err).Str("domain", domainStr).Str("instance_id", instanceID).Msg("failed to delete libvirt domain")
-			}
-		}
-	}
-
-	_, err = svc.pool.Exec(c.Request.Context(),
-		"DELETE FROM instances WHERE id = $1 AND project_id = $2",
-		instanceID, projectID,
-	)
-	if err != nil {
-		log.Error().Err(err).Str("operation", "force_delete_instance_db").Msg("database error")
-		common.SendError(c, common.NewInternalServerError("failed to delete instance"))
-		return
-	}
-
-	c.Status(http.StatusNoContent)
 }

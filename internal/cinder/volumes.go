@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
-	"sync"
 	"time"
 
 	"github.com/cobaltcore-dev/lightstack/internal/common"
@@ -16,45 +15,53 @@ import (
 	"github.com/cobaltcore-dev/lightstack/pkg/storage"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/rs/zerolog/log"
 )
 
+// volumeBacking is the block storage volumes and snapshots are created on —
+// storage.CephClient, which serves every storage mode. An interface so tests can stand
+// in a store that fails or takes its time.
+type volumeBacking interface {
+	CreateVolume(ctx context.Context, volumeID string, sizeGB int) error
+	CreateVolumeFromImage(ctx context.Context, volumeID, imageRawPath string, sizeGB int) error
+	DeleteVolume(ctx context.Context, volumeID string) error
+	CreateSnapshot(ctx context.Context, volumeID, snapshotID string) error
+	DeleteSnapshot(ctx context.Context, volumeID, snapshotID string) error
+}
+
 // Service handles Cinder API endpoints
 type Service struct {
-	pool       *pgxpool.Pool
+	pool       database.DB
 	mode       string
 	cephPool   string
 	cephConf   string
-	cephClient *storage.CephClient
+	cephClient volumeBacking
+	// nodeName is what this node reserves volumes and snapshots under while it creates
+	// them, and what its startup sweep looks for (FR-033).
+	nodeName string
+	// ownerID identifies this process as the owner of the reservations it makes
+	// (reserved_owner), so the sweep reclaims a stopped owner's creates but never a live
+	// sibling's that shares the node name (reservation_owner.go).
+	ownerID        string
+	hbStop, hbDone chan struct{}
 	// fetchImageBase puts an image's raw base on this node before a local create-from-image
 	// reads it; the image store's EnsureLocalBase once SetImageStore has run, nil before.
 	fetchImageBase func(ctx context.Context, imageID, expectedChecksum string) (string, error)
-	wg             sync.WaitGroup
-	ctx            context.Context
-	cancel         context.CancelFunc
 }
 
-// NewService creates a new Cinder service
-func NewService(pool *pgxpool.Pool, mode, cephPool, cephConf string) *Service {
-	ctx, cancel := context.WithCancel(context.Background())
+// NewService creates a new Cinder service. nodeName is this node's (common.NodeName).
+func NewService(pool database.DB, mode, cephPool, cephConf, nodeName string) *Service {
 	return &Service{
 		pool:       pool,
 		mode:       mode,
 		cephPool:   cephPool,
 		cephConf:   cephConf,
 		cephClient: storage.NewCephClient(mode, cephPool, cephConf),
-		ctx:        ctx,
-		cancel:     cancel,
+		nodeName:   nodeName,
+		ownerID:    uuid.NewString(),
+		hbStop:     make(chan struct{}),
+		hbDone:     make(chan struct{}),
 	}
-}
-
-// Shutdown signals all background goroutines to stop and waits for them.
-func (svc *Service) Shutdown() {
-	svc.cancel()
-	svc.wg.Wait()
 }
 
 // RegisterRoutes registers Cinder routes
@@ -92,6 +99,7 @@ func (svc *Service) RegisterRoutes(r *gin.RouterGroup) {
 	r.PUT("/v3/snapshots/:id", svc.UpdateSnapshot)
 	r.PATCH("/v3/snapshots/:id", svc.UpdateSnapshot)
 	r.DELETE("/v3/snapshots/:id", svc.DeleteSnapshot)
+	r.POST("/v3/snapshots/:id/action", svc.SnapshotAction)
 
 	// Volume types without project_id (extracts from token)
 	r.GET("/v3/types", svc.ListVolumeTypes)
@@ -266,6 +274,7 @@ func (svc *Service) RegisterRoutes(r *gin.RouterGroup) {
 		v3.PUT("/snapshots/:id", svc.UpdateSnapshot)
 		v3.PATCH("/snapshots/:id", svc.UpdateSnapshot)
 		v3.DELETE("/snapshots/:id", svc.DeleteSnapshot)
+		v3.POST("/snapshots/:id/action", svc.SnapshotAction)
 
 		// Snapshot metadata
 		v3.GET("/snapshots/:id/metadata", svc.GetSnapshotMetadata)
@@ -375,9 +384,13 @@ const (
 // rather than a positional argument list because the fields are mostly strings and
 // a transposed pair (tenant/user, name/description) would be silently wrong.
 type volumeRow struct {
-	ID          string
-	Name        string
-	Description string
+	ID   string
+	Name string
+	// Description is any so a NULL column renders as JSON null — the value
+	// upstream emits for an unset description — instead of the "" that
+	// NullString.String would produce (SPEC-031). Request-driven sites pass
+	// the string the caller supplied.
+	Description any
 	TenantID    string
 	UserID      string
 	VolumeType  string
@@ -385,8 +398,12 @@ type volumeRow struct {
 	Size        int
 	Bootable    bool
 	Attachments []any
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
+	// Metadata is the volume's user metadata; nil means none, which
+	// serializes as the empty object — the key itself is mandatory
+	// (SPEC-031: OSC reads volume.properties from it).
+	Metadata  map[string]string
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
 // serializeVolume renders a volume as the full upstream Cinder v3 object, with a
@@ -407,6 +424,10 @@ func serializeVolume(v volumeRow) gin.H {
 	if attachments == nil {
 		attachments = []any{}
 	}
+	metadata := v.Metadata
+	if metadata == nil {
+		metadata = map[string]string{}
+	}
 	return gin.H{
 		"id":                           v.ID,
 		"name":                         v.Name,
@@ -419,7 +440,7 @@ func serializeVolume(v volumeRow) gin.H {
 		"created_at":                   v.CreatedAt.Format(volumeTSLayout),
 		"updated_at":                   v.UpdatedAt.Format(volumeTSLayout),
 		"attachments":                  attachments,
-		"metadata":                     gin.H{},
+		"metadata":                     metadata,
 		"volume_type":                  volumeType,
 		"volume_type_id":               volumeType,
 		"availability_zone":            "nova",
@@ -473,95 +494,162 @@ func (svc *Service) SetImageStore(s *storage.ImageStore) {
 	svc.fetchImageBase = s.EnsureLocalBase
 }
 
-// provisionVolume creates a volume's backing store and records it, reporting whether the
-// result is bootable.
+// provisionVolume creates a volume — its row and its backing store — reporting whether
+// the result is bootable.
 //
 // CreateVolume and the compute service's boot-from-new-volume path (SPEC-020 FR-025) both
 // use it, so there is one place that decides what makes a volume bootable. Synchronous
 // (Constitution II): the volume is usable as soon as this returns, which boot-from-volume
 // requires. With an ImageRef the volume is a bootable copy of the image's raw base;
 // otherwise it is empty (SPEC-009 WS-5 / T040).
+//
+// Three steps, so that no transaction is open while the backing store works (FR-032,
+// research R13): an image copy can take minutes, and on SQLite an open write transaction
+// holds the whole database, not one project.
+//
+//  1. Reserve: the quota checks and the INSERT of the row — creating, under this node's
+//     name — in one transaction under the project's lock (FR-023). Checking in a
+//     transaction of its own would not do: the check would commit, release the lock, and
+//     two creates against one remaining allowance would both pass before either
+//     inserted. From here on the reservation counts towards the quota.
+//  2. Create the backing store, outside any transaction.
+//  3. Finalise the row to available; when the backing failed, or the row is gone, remove
+//     the row and whatever backing there is.
+//
+// The image base is fetched before the reservation, so a fetch that fails leaves nothing.
 func (svc *Service) provisionVolume(ctx context.Context, spec volumeSpec) (bootable bool, err error) {
-	// The checks and the INSERT share one transaction, and the project lock is held
-	// across both (FR-023) — which is withVolumeQuota's whole purpose.
-	//
-	// Checking in a transaction of its own is not enough, and this is worth spelling out
-	// because it is the mistake this code made first: the check committed, releasing the
-	// lock, and the row was inserted afterwards. Two concurrent creates against a single
-	// remaining allowance both passed the check before either inserted, and both
-	// succeeded. The window is small and entirely real — a test with two goroutines finds
-	// it every time.
-	//
-	// The backing store is created inside the transaction so a failure to record the
-	// volume can still reclaim it. It is the one non-database operation under the lock;
-	// the lock is per-project, so a slow backing store delays only that project's own
-	// concurrent creates.
-	//
-	// The image base is fetched BEFORE the transaction. The fetch reads the image's
-	// checksum through svc.pool, and inside the transaction that read would need a second
-	// connection while this one is held — once every connection belongs to a create
-	// waiting on this project's lock, none is ever free.
 	if spec.ImageRef != "" {
 		if berr := svc.ensureLocalImageBase(ctx, spec.ImageRef); berr != nil {
 			log.Error().Err(berr).Str("operation", "fetch_image_base").Str("image", spec.ImageRef).Msg("failed to fetch the image base for a volume")
 			return false, &volumeBackingError{"failed to create volume from image", berr}
 		}
 	}
-	var backingCreated bool
-	err = withVolumeQuota(ctx, svc.pool, spec.ProjectID, spec.SizeGB, func(tx pgx.Tx) error {
-		var perr error
-		bootable, backingCreated, perr = svc.writeVolume(ctx, tx, spec)
-		return perr
-	})
+	if err := withVolumeQuota(ctx, svc.pool, spec.ProjectID, spec.SizeGB, func(tx database.Tx) error {
+		return svc.reserveVolume(ctx, tx, spec)
+	}); err != nil {
+		return false, err
+	}
+
+	// From here the row and the backing are this function's to finalise or remove, even
+	// when the request has gone away.
+	done := context.WithoutCancel(ctx)
+	bootable, err = svc.createVolumeBacking(ctx, spec)
 	if err != nil {
-		if backingCreated {
-			// The row was rolled back with the transaction, so the backing store would
-			// otherwise be a leak: the recorded volume is the one users can see.
-			if cephErr := svc.cephClient.DeleteVolume(ctx, spec.ID); cephErr != nil {
-				log.Warn().Err(cephErr).Str("volume_id", spec.ID).
-					Msg("rollback: failed to delete volume backing after transaction failure")
-			}
-		}
+		svc.abandonVolume(done, spec.ID)
+		return false, err
+	}
+	if err := svc.finaliseVolume(done, spec, bootable); err != nil {
 		return false, err
 	}
 	return bootable, nil
 }
 
-// writeVolume creates the backing store and records the volume inside the caller's
-// transaction, reporting whether the volume is bootable and whether a backing store now
-// exists to be reclaimed if the transaction fails.
-func (svc *Service) writeVolume(ctx context.Context, tx pgx.Tx, spec volumeSpec) (bootable, backingCreated bool, err error) {
+// finaliseVolume marks a reserved volume available now its backing is built, or abandons it if the
+// row vanished meanwhile. ctx must be uncancellable: the row is this call's to finish.
+func (svc *Service) finaliseVolume(ctx context.Context, spec volumeSpec, bootable bool) error {
 	var sourceImageID any
+	if spec.ImageRef != "" {
+		sourceImageID = spec.ImageRef
+	}
+	tag, err := svc.pool.Exec(ctx, `
+		UPDATE volumes SET status = 'available', bootable = $2, source_image_id = $3, updated_at = $4
+		WHERE id = $1 AND status = 'creating'`, spec.ID, bootable, sourceImageID, time.Now())
+	if err == nil && tag.RowsAffected() == 0 {
+		err = fmt.Errorf("volume %s was removed while it was being created", spec.ID)
+	}
+	if err != nil {
+		log.Error().Err(err).Str("operation", "finalise_volume").Str("volume_id", spec.ID).Msg("failed to finalise a created volume")
+		svc.abandonVolume(ctx, spec.ID)
+		return fmt.Errorf("finalising volume %s: %w", spec.ID, err)
+	}
+	return nil
+}
+
+// reserveVolume records the volume as creating, under this node's name, in the caller's
+// transaction: the one whose quota check authorised it. volume_type and description are
+// persisted so they read back verbatim (F9, FR-003).
+func (svc *Service) reserveVolume(ctx context.Context, tx database.Tx, spec volumeSpec) error {
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO volumes (id, name, description, project_id, user_id, size_gb, status, bootable, rbd_pool, rbd_image, volume_type, reserved_by, reserved_owner, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, 'creating', false, $7, $8, $9, $10, $11, $12, $12)
+	`, spec.ID, spec.Name, spec.Description, spec.ProjectID, spec.UserID, spec.SizeGB,
+		svc.cephPool, "volume-"+spec.ID, spec.VolumeType, svc.nodeName, svc.ownerID, spec.CreatedAt); err != nil {
+		log.Error().Err(err).Str("operation", "create_volume_db").Msg("failed to insert volume into database")
+		return fmt.Errorf("recording volume %s: %w", spec.ID, err)
+	}
+	return nil
+}
+
+// createVolumeBacking creates a reserved volume's backing store, reporting whether the
+// volume is bootable.
+func (svc *Service) createVolumeBacking(ctx context.Context, spec volumeSpec) (bootable bool, err error) {
 	if spec.ImageRef != "" {
 		if berr := svc.cephClient.CreateVolumeFromImage(ctx, spec.ID, storage.LocalImagePath(spec.ImageRef), spec.SizeGB); berr != nil {
 			log.Error().Err(berr).Str("operation", "create_volume_from_image").Str("image", spec.ImageRef).Msg("failed to create volume from image")
-			return false, false, &volumeBackingError{"failed to create volume from image", berr}
+			return false, &volumeBackingError{"failed to create volume from image", berr}
 		}
-		sourceImageID = spec.ImageRef
-		bootable = true
-	} else if berr := svc.cephClient.CreateVolume(ctx, spec.ID, spec.SizeGB); berr != nil {
+		return true, nil
+	}
+	if berr := svc.cephClient.CreateVolume(ctx, spec.ID, spec.SizeGB); berr != nil {
 		log.Error().Err(berr).Str("operation", "create_volume_backing").Msg("failed to create volume backing")
-		return false, false, &volumeBackingError{"failed to create volume backing", berr}
+		return false, &volumeBackingError{"failed to create volume backing", berr}
 	}
-	backingCreated = true
+	return false, nil
+}
 
-	// Status available — the backing is already provisioned. volume_type and description
-	// are persisted so they read back verbatim (F9, FR-003); both columns exist (migrations
-	// 016 and 012) but were once parsed and discarded.
-	//
-	// Written through the caller's TRANSACTION, not svc.pool: the quota check that
-	// authorised this row holds its lock in that transaction, and an insert outside it
-	// would commit independently of the check — which is exactly the race FR-023 forbids.
-	// The caller reclaims the backing store if the transaction fails.
-	if _, derr := tx.Exec(ctx, `
-		INSERT INTO volumes (id, name, description, project_id, user_id, size_gb, status, bootable, source_image_id, rbd_pool, rbd_image, volume_type, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
-	`, spec.ID, spec.Name, spec.Description, spec.ProjectID, spec.UserID, spec.SizeGB, "available", bootable,
-		sourceImageID, svc.cephPool, "volume-"+spec.ID, spec.VolumeType, spec.CreatedAt, spec.CreatedAt); derr != nil {
-		log.Error().Err(derr).Str("operation", "create_volume_db").Msg("failed to insert volume into database")
-		return bootable, backingCreated, fmt.Errorf("recording volume %s: %w", spec.ID, derr)
+// abandonSnapshot is abandonVolume for a snapshot: if the DELETE removes nothing but a row
+// with this id survives in another status, the create lost a race to an out-of-band change
+// (an admin os-reset_status, say), so the row is not ours to remove and its backing must be
+// kept, because that row now owns it.
+func (svc *Service) abandonSnapshot(ctx context.Context, volumeID, snapshotID string) {
+	tag, err := svc.pool.Exec(ctx, `DELETE FROM snapshots WHERE id = $1 AND status = 'creating'`, snapshotID)
+	if err != nil {
+		log.Warn().Err(err).Str("snapshot_id", snapshotID).Msg("failed to remove the row of a snapshot whose create did not complete")
+	} else if tag.RowsAffected() == 0 && svc.rowSurvives(ctx, "snapshots", snapshotID) {
+		log.Warn().Str("snapshot_id", snapshotID).
+			Msg("snapshot left creating while its create was abandoned; keeping its backing for the surviving row")
+		return
 	}
-	return bootable, backingCreated, nil
+	if err := svc.cephClient.DeleteSnapshot(ctx, volumeID, snapshotID); err != nil {
+		log.Warn().Err(err).Str("snapshot_id", snapshotID).
+			Msg("failed to remove the backing of a snapshot whose create did not complete (it may never have been created)")
+	}
+}
+
+// abandonVolume removes a volume whose create did not complete: its row, while it is
+// still creating, and whatever backing the create left. What cannot be removed is
+// logged; a row left behind stays creating until this node's next start sweeps it.
+//
+// If the DELETE removes nothing but a row with this id survives in another status, the
+// create lost a race to an out-of-band change (an admin os-reset_status, say): the row is
+// not ours to remove, and its backing must be kept, because that row now owns it.
+func (svc *Service) abandonVolume(ctx context.Context, volumeID string) {
+	tag, err := svc.pool.Exec(ctx, `DELETE FROM volumes WHERE id = $1 AND status = 'creating'`, volumeID)
+	if err != nil {
+		log.Warn().Err(err).Str("volume_id", volumeID).Msg("failed to remove the row of a volume whose create did not complete")
+	} else if tag.RowsAffected() == 0 && svc.rowSurvives(ctx, "volumes", volumeID) {
+		log.Warn().Str("volume_id", volumeID).
+			Msg("volume left creating while its create was abandoned; keeping its backing for the surviving row")
+		return
+	}
+	if err := svc.cephClient.DeleteVolume(ctx, volumeID); err != nil {
+		log.Warn().Err(err).Str("volume_id", volumeID).
+			Msg("failed to remove the backing of a volume whose create did not complete (it may never have been created)")
+	}
+}
+
+// rowSurvives reports whether a row with this id still exists in the given table after an
+// abandon's DELETE matched nothing — i.e. the row left `creating` by another request
+// rather than being gone. A query error is treated as "survives", so a backing in doubt
+// is kept rather than deleted.
+func (svc *Service) rowSurvives(ctx context.Context, table, id string) bool {
+	var exists bool
+	if err := svc.pool.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM `+table+` WHERE id = $1 AND status <> 'creating')`, id).Scan(&exists); err != nil {
+		log.Warn().Err(err).Str("id", id).Str("table", table).Msg("could not check whether an abandoned row survives; keeping its backing")
+		return true
+	}
+	return exists
 }
 
 // ensureLocalImageBase makes sure the raw base of imageID is on this node before a
@@ -667,6 +755,25 @@ func (svc *Service) CreateVolume(c *gin.Context) {
 }
 
 // ListVolumes lists all volumes (brief)
+// volumeListScope decides the project predicate for the volume listings (the
+// summary and the detail variant share it): cinder's cross-project semantics
+// are all_tenants (every project, admin-only — `volume list --all-projects`)
+// and project_id (that one project, admin-only — `volume list --project`).
+// Both are IGNORED for non-administrators, whose listing stays their own
+// project — upstream ignores administrator-only query parameters the same
+// way nova's all_tenants does (FR-005b, SPEC-031). Before this, an admin's
+// --project filter was silently dropped and the ADMIN's volumes were
+// presented as the target project's.
+func volumeListScope(c *gin.Context) (tenant string, allTenants bool) {
+	if !common.HasRole(c, common.RoleAdmin) {
+		return "", false
+	}
+	// OSC sends all_tenants together with project_id for --project. Keep
+	// the explicit project filter: all_tenants enables cross-project access,
+	// it does not discard the requested scope.
+	return c.Query("project_id"), common.QueryFlag(c, "all_tenants")
+}
+
 func (svc *Service) ListVolumes(c *gin.Context) {
 	projectID := c.GetString("project_id")
 
@@ -685,19 +792,32 @@ func (svc *Service) ListVolumes(c *gin.Context) {
 	}
 
 	f := &common.SQLFilter{}
-	f.Eq("project_id", projectID)
+	volTenant, volAllTenants := volumeListScope(c)
+	volCrossProject := volAllTenants || volTenant != ""
+	switch {
+	case volTenant != "":
+		f.Eq("project_id::text", volTenant)
+	case !volAllTenants:
+		f.Eq("project_id", projectID)
+	}
 
 	// Marker-based pagination over the SAME total order the ORDER BY uses. Resolving the marker to
 	// `created_at < $n` excluded every volume sharing its timestamp rather than only those before it,
 	// so a page walk silently dropped the marker's siblings — volumes created by one script or
 	// Terraform apply share created_at. Same defect and same fix as the compute listings in #549.
+	// The marker resolves under the listing's own scope, or a cross-project walk would stall on
+	// the first page forever.
 	if marker := c.Query("marker"); marker != "" {
 		var markerCreatedAt time.Time
 		var markerID string
-		err := svc.pool.QueryRow(c.Request.Context(),
-			"SELECT created_at, id FROM volumes WHERE id = $1 AND project_id = $2",
-			marker, projectID,
-		).Scan(&markerCreatedAt, &markerID)
+		markerQuery := "SELECT created_at, id FROM volumes WHERE id = $1"
+		markerArgs := []any{marker}
+		if !volCrossProject {
+			markerQuery += " AND project_id = $2"
+			markerArgs = append(markerArgs, projectID)
+		}
+		err := svc.pool.QueryRow(c.Request.Context(), markerQuery, markerArgs...).
+			Scan(&markerCreatedAt, &markerID)
 		if err == nil {
 			f.Cond(fmt.Sprintf("(created_at, id) < (%s, %s)", f.Arg(markerCreatedAt), f.Arg(markerID)))
 		}
@@ -765,19 +885,32 @@ func (svc *Service) ListVolumesDetail(c *gin.Context) {
 	}
 
 	f := &common.SQLFilter{}
-	f.Eq("v.project_id", projectID)
+	volTenant, volAllTenants := volumeListScope(c)
+	volCrossProject := volAllTenants || volTenant != ""
+	switch {
+	case volTenant != "":
+		f.Eq("v.project_id::text", volTenant)
+	case !volAllTenants:
+		f.Eq("v.project_id", projectID)
+	}
 
 	// Marker paging over a TOTAL order. This ordered by v.created_at alone, which is not unique, so
 	// ties had no defined relative order and two identical requests could return them differently —
 	// and `v.created_at < $n` then excluded the marker's tied siblings entirely. Adding v.id to both
 	// the ORDER BY and the comparison makes the boundary exact (as #549 did for compute).
+	// The marker resolves under the listing's own scope, or a cross-project walk would stall on
+	// the first page forever.
 	if marker := c.Query("marker"); marker != "" {
 		var markerCreatedAt time.Time
 		var markerID string
-		err := svc.pool.QueryRow(c.Request.Context(),
-			"SELECT created_at, id FROM volumes WHERE id = $1 AND project_id = $2",
-			marker, projectID,
-		).Scan(&markerCreatedAt, &markerID)
+		markerQuery := "SELECT created_at, id FROM volumes WHERE id = $1"
+		markerArgs := []any{marker}
+		if !volCrossProject {
+			markerQuery += " AND project_id = $2"
+			markerArgs = append(markerArgs, projectID)
+		}
+		err := svc.pool.QueryRow(c.Request.Context(), markerQuery, markerArgs...).
+			Scan(&markerCreatedAt, &markerID)
 		if err == nil {
 			f.Cond(fmt.Sprintf("(v.created_at, v.id) < (%s, %s)", f.Arg(markerCreatedAt), f.Arg(markerID)))
 		}
@@ -786,7 +919,7 @@ func (svc *Service) ListVolumesDetail(c *gin.Context) {
 	where := f.Where()
 	limitOffset := fmt.Sprintf(" LIMIT %s OFFSET %s", f.Arg(limit), f.Arg(offset))
 	rows, err := svc.pool.Query(c.Request.Context(), `
-		SELECT v.id, v.name, v.description, v.size_gb, v.status, v.bootable, v.user_id, v.volume_type, v.created_at, v.updated_at
+		SELECT v.id, v.name, v.description, v.size_gb, v.status, v.bootable, v.user_id, v.volume_type, v.project_id, v.created_at, v.updated_at
 		FROM volumes v`+where+`
 		ORDER BY v.created_at DESC, v.id DESC`+limitOffset, f.Args()...)
 
@@ -805,15 +938,21 @@ func (svc *Service) ListVolumesDetail(c *gin.Context) {
 		var bootable bool
 		var userID, volumeType, description sql.NullString
 		var createdAt, updatedAt time.Time
+		// The row's OWN project, not the caller's: the admin cross-project
+		// listing (all_tenants / project_id) serves other projects' rows,
+		// and stamping them with the admin's project would tell tooling a
+		// resource is theirs when it is not (os-vol-tenant-attr:tenant_id
+		// is consumed by `volume list --long --all-projects`).
+		var ownerID string
 
-		if err := rows.Scan(&id, &name, &description, &size, &status, &bootable, &userID, &volumeType, &createdAt, &updatedAt); err != nil {
+		if err := rows.Scan(&id, &name, &description, &size, &status, &bootable, &userID, &volumeType, &ownerID, &createdAt, &updatedAt); err != nil {
 			log.Warn().Err(err).Msg("failed to scan volume detail row")
 			continue
 		}
 
 		volumes = append(volumes, serializeVolume(volumeRow{
-			ID: id, Name: name, Description: description.String,
-			TenantID: projectID, UserID: userID.String, VolumeType: volumeType.String,
+			ID: id, Name: name, Description: common.NullString(description),
+			TenantID: ownerID, UserID: userID.String, VolumeType: volumeType.String,
 			Status: status, Size: size, Bootable: bootable,
 			CreatedAt: createdAt, UpdatedAt: updatedAt,
 		}))
@@ -838,6 +977,19 @@ func (svc *Service) ListVolumesDetail(c *gin.Context) {
 		}
 	}
 
+	// User metadata for every listed volume in one query (SPEC-031).
+	metadata, err := volumeMetadataRows(c.Request.Context(), svc.pool, ids)
+	if err != nil {
+		log.Error().Err(err).Str("operation", "list_volumes_detail_metadata").Msg("database error")
+		common.SendError(c, common.NewInternalServerError("failed to list volumes"))
+		return
+	}
+	for i, id := range ids {
+		if m, ok := metadata[id]; ok {
+			volumes[i]["metadata"] = m
+		}
+	}
+
 	if volumes == nil {
 		volumes = []gin.H{}
 	}
@@ -855,15 +1007,22 @@ func (svc *Service) GetVolume(c *gin.Context) {
 	var bootable bool
 	var userID, volumeType, description sql.NullString
 	var createdAt, updatedAt time.Time
+	// The row's OWN project, not the caller's — see the detail listing.
+	var ownerID string
 
-	// Support lookup by ID or name
-	err := svc.pool.QueryRow(c.Request.Context(), `
-		SELECT id, name, description, size_gb, status, bootable, user_id, volume_type, created_at, updated_at
-		FROM volumes
-		WHERE project_id = $2 AND ((id::text = $1) OR (name = $1))
-	`, volumeID, projectID).Scan(&id, &name, &description, &size, &status, &bootable, &userID, &volumeType, &createdAt, &updatedAt)
+	// Administrators may show any volume by id, matching the cross-project
+	// list carve-out. Name lookup stays in the caller's project: another
+	// project's duplicate name must never select its volume.
+	getQuery := "SELECT id, name, description, size_gb, status, bootable, user_id, volume_type, project_id, created_at, updated_at FROM volumes WHERE "
+	idScope := "project_id = $2"
+	if common.HasRole(c, common.RoleAdmin) {
+		idScope = "TRUE"
+	}
+	getQuery += "(id::text = $1 AND " + idScope + ") OR (name = $1 AND project_id = $2) LIMIT 1"
+	err := svc.pool.QueryRow(c.Request.Context(), getQuery, volumeID, projectID).
+		Scan(&id, &name, &description, &size, &status, &bootable, &userID, &volumeType, &ownerID, &createdAt, &updatedAt)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("volume"))
 		return
 	}
@@ -880,12 +1039,21 @@ func (svc *Service) GetVolume(c *gin.Context) {
 		return
 	}
 
+	// User metadata on the object, not only via the metadata endpoint
+	// (SPEC-031: 'volume show' read its properties column from {}).
+	metadata, err := volumeMetadataRows(c.Request.Context(), svc.pool, []string{id})
+	if err != nil {
+		log.Error().Err(err).Str("operation", "get_volume_metadata").Str("volume_id", volumeID).Msg("database error")
+		common.SendError(c, common.NewInternalServerError("failed to get volume"))
+		return
+	}
+
 	c.JSON(http.StatusOK, gin.H{
 		"volume": serializeVolume(volumeRow{
-			ID: id, Name: name, Description: description.String,
-			TenantID: projectID, UserID: userID.String, VolumeType: volumeType.String,
+			ID: id, Name: name, Description: common.NullString(description),
+			TenantID: ownerID, UserID: userID.String, VolumeType: volumeType.String,
 			Status: status, Size: size, Bootable: bootable, Attachments: attachments[id],
-			CreatedAt: createdAt, UpdatedAt: updatedAt,
+			Metadata: metadata[id], CreatedAt: createdAt, UpdatedAt: updatedAt,
 		}),
 	})
 }
@@ -898,6 +1066,11 @@ func imageNotActive(imageID string) string {
 
 // errVolumeNotFound: the volume an action names is not in the caller's project.
 var errVolumeNotFound = errors.New("volume not found")
+
+// errVolumeCreating: the volume an action names is still being created (FR-036a). A
+// reservation is visible while its backing is built, and an action that moved it out of
+// `creating` would make the create finalise against a changed row and lose its backing.
+var errVolumeCreating = errors.New("volume is creating")
 
 // attachRefusal is an os-attach the API answers with status and msg rather than a 500.
 type attachRefusal struct {
@@ -915,12 +1088,12 @@ func (e *attachRefusal) Error() string { return e.msg }
 func (svc *Service) attachVolume(c *gin.Context, volumeID, projectID, instanceID, mountpoint string) {
 	ctx := c.Request.Context()
 	admin := common.HasRole(c, common.RoleAdmin)
-	err := database.WithTx(ctx, svc.pool, func(tx pgx.Tx) error {
+	err := database.WithTx(ctx, svc.pool, func(tx database.Tx) error {
 		var id, status string
 		if err := tx.QueryRow(ctx,
 			`SELECT id::text, status FROM volumes WHERE id::text = $1 AND project_id = $2 FOR UPDATE`,
 			volumeID, projectID).Scan(&id, &status); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
+			if errors.Is(err, database.ErrNoRows) {
 				return errVolumeNotFound
 			}
 			return err
@@ -942,8 +1115,7 @@ func (svc *Service) attachVolume(c *gin.Context, volumeID, projectID, instanceID
 		if _, err := tx.Exec(ctx,
 			`INSERT INTO volume_attachments (volume_id, instance_id, device, attached_at) VALUES ($1, $2, $3, $4)`,
 			id, instanceID, mountpoint, now); err != nil {
-			var pgErr *pgconn.PgError
-			if errors.As(err, &pgErr) && pgErr.Code == "23505" { // unique_violation
+			if database.IsUniqueViolation(err) {
 				return &attachRefusal{http.StatusConflict,
 					fmt.Sprintf("mountpoint %s is already in use on server %s", mountpoint, instanceID)}
 			}
@@ -976,15 +1148,18 @@ func (svc *Service) attachVolume(c *gin.Context, volumeID, projectID, instanceID
 // compute service's attachment list agree (SPEC-020 FR-027).
 func (svc *Service) detachVolume(c *gin.Context, volumeID, projectID, operation, failure string) {
 	ctx := c.Request.Context()
-	err := database.WithTx(ctx, svc.pool, func(tx pgx.Tx) error {
-		var id string
+	err := database.WithTx(ctx, svc.pool, func(tx database.Tx) error {
+		var id, status string
 		if err := tx.QueryRow(ctx,
-			`SELECT id::text FROM volumes WHERE id::text = $1 AND project_id = $2 FOR UPDATE`,
-			volumeID, projectID).Scan(&id); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
+			`SELECT id::text, status FROM volumes WHERE id::text = $1 AND project_id = $2 FOR UPDATE`,
+			volumeID, projectID).Scan(&id, &status); err != nil {
+			if errors.Is(err, database.ErrNoRows) {
 				return errVolumeNotFound
 			}
 			return err
+		}
+		if status == "creating" {
+			return errVolumeCreating
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM volume_attachments WHERE volume_id = $1`, id); err != nil {
 			return err
@@ -999,6 +1174,9 @@ func (svc *Service) detachVolume(c *gin.Context, volumeID, projectID, operation,
 		c.Status(http.StatusAccepted)
 	case errors.Is(err, errVolumeNotFound):
 		common.SendError(c, common.NewNotFoundError("volume"))
+	case errors.Is(err, errVolumeCreating):
+		common.SendError(c, common.NewBadRequestError(
+			"Invalid volume: Volume status must be in-use to detach, currently creating."))
 	default:
 		log.Error().Err(err).Str("operation", operation).Str("volume_id", volumeID).Msg(failure)
 		common.SendError(c, common.NewInternalServerError(failure))
@@ -1014,7 +1192,7 @@ func (svc *Service) detachVolume(c *gin.Context, volumeID, projectID, operation,
 // Upstream's "id" is the volume's id; the attachment's own id is "attachment_id".
 // host_name stays null: upstream shows it to administrators and services only, and
 // Lightstack does not record the host.
-func volumeAttachments(ctx context.Context, pool *pgxpool.Pool, volumeIDs []string) (map[string][]any, error) {
+func volumeAttachments(ctx context.Context, pool database.DB, volumeIDs []string) (map[string][]any, error) {
 	result := make(map[string][]any, len(volumeIDs))
 	if len(volumeIDs) == 0 {
 		return result, nil
@@ -1051,6 +1229,84 @@ func volumeAttachments(ctx context.Context, pool *pgxpool.Pool, volumeIDs []stri
 	return result, nil
 }
 
+// volumeMetadataRows loads the user metadata of many volumes in one query.
+// Volume show and list-detail serialize it into the volume object — the
+// metadata endpoint returns it, but the object itself answered {} however
+// much was set, so 'volume show' always reported empty properties
+// (SPEC-031).
+func volumeMetadataRows(ctx context.Context, pool database.DB, volumeIDs []string) (map[string]map[string]string, error) {
+	return metadataRows(ctx, pool, `
+		SELECT volume_id::text, meta_key, meta_value
+		FROM volume_metadata
+		WHERE volume_id = ANY($1::uuid[])
+	`, volumeIDs)
+}
+
+// snapshotMetadataRows loads the user metadata of many snapshots in one
+// query. Snapshot show and list-detail serialize it into the snapshot object
+// (SPEC-031): the metadata endpoint returned it, but the object itself
+// omitted the key entirely, and the pinned OSC 7 formatter crashes with
+// KeyError 'metadata' on a snapshot without one.
+func snapshotMetadataRows(ctx context.Context, pool database.DB, snapshotIDs []string) (map[string]map[string]string, error) {
+	return metadataRows(ctx, pool, `
+		SELECT snapshot_id::text, meta_key, meta_value
+		FROM snapshot_metadata
+		WHERE snapshot_id = ANY($1::uuid[])
+	`, snapshotIDs)
+}
+
+// metadataRows groups an owner's metadata rows by owner id.
+func metadataRows(ctx context.Context, pool database.DB, query string, ids []string) (map[string]map[string]string, error) {
+	result := make(map[string]map[string]string, len(ids))
+	if len(ids) == 0 {
+		return result, nil
+	}
+	rows, err := pool.Query(ctx, query, ids)
+	if err != nil {
+		return nil, fmt.Errorf("query metadata: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var ownerID, key, value string
+		if err := rows.Scan(&ownerID, &key, &value); err != nil {
+			return nil, fmt.Errorf("scan metadata: %w", err)
+		}
+		if result[ownerID] == nil {
+			result[ownerID] = map[string]string{}
+		}
+		result[ownerID][key] = value
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate metadata: %w", err)
+	}
+	return result, nil
+}
+
+type snapshotRow struct {
+	ID, Name, Description, VolumeID, Status string
+	Size                                    int
+	CreatedAt                               time.Time
+	Metadata                                map[string]string
+}
+
+// serializeSnapshot renders a snapshot as the upstream Cinder v3 object. The
+// metadata key is mandatory — OSC's formatter dereferences it unconditionally.
+func serializeSnapshot(s snapshotRow) gin.H {
+	if s.Metadata == nil {
+		s.Metadata = map[string]string{}
+	}
+	return gin.H{
+		"id":          s.ID,
+		"name":        s.Name,
+		"description": s.Description,
+		"volume_id":   s.VolumeID,
+		"size":        s.Size,
+		"status":      s.Status,
+		"created_at":  s.CreatedAt.Format("2006-01-02T15:04:05.000000"),
+		"metadata":    s.Metadata,
+	}
+}
+
 // DeleteVolume deletes a volume
 func (svc *Service) DeleteVolume(c *gin.Context) {
 	volumeID := c.Param("id")
@@ -1064,7 +1320,7 @@ func (svc *Service) DeleteVolume(c *gin.Context) {
 		volumeID, projectID,
 	).Scan(&attachedTo, &status)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("volume"))
 		return
 	}
@@ -1082,6 +1338,11 @@ func (svc *Service) DeleteVolume(c *gin.Context) {
 		return
 	}
 	if refuseAwaitingTransfer(c, volumeID, status) {
+		return
+	}
+	// Its create is still under way (FR-036a); upstream's refusal (cinder/volume/api.py).
+	if status == "creating" {
+		common.SendError(c, common.NewBadRequestError("Invalid volume: Volume status must be available or error or error_restoring or error_extending or error_managing and must not be migrating, attached, belong to a group, have snapshots, awaiting a transfer, or be disassociated from snapshots after volume transfer."))
 		return
 	}
 
@@ -1226,11 +1487,18 @@ func (svc *Service) VolumeAction(c *gin.Context) {
 
 		// Update volume size
 		var currentSize int
+		var status string
 		err := svc.pool.QueryRow(c.Request.Context(), `
-			SELECT size_gb FROM volumes WHERE id = $1 AND project_id = $2
-		`, volumeID, projectID).Scan(&currentSize)
+			SELECT size_gb, status FROM volumes WHERE id = $1 AND project_id = $2
+		`, volumeID, projectID).Scan(&currentSize, &status)
 		if err != nil {
 			common.SendError(c, common.NewInternalServerError("failed to fetch volume"))
+			return
+		}
+		// Its create is still under way (FR-036a); upstream's refusal (cinder/volume/api.py).
+		if status == "creating" {
+			common.SendError(c, common.NewBadRequestError(fmt.Sprintf(
+				"Invalid volume: Volume %s status must be 'available' to extend, currently creating.", volumeID)))
 			return
 		}
 		if newSize <= currentSize {
@@ -1248,7 +1516,7 @@ func (svc *Service) VolumeAction(c *gin.Context) {
 		// sharing one allowance, where each request reads the same pre-extension usage.
 		err = withCinderQuota(c.Request.Context(), svc.pool, projectID,
 			[]quotaWant{{"gigabytes", newSize - currentSize}},
-			func(tx pgx.Tx) error {
+			func(tx database.Tx) error {
 				_, uerr := tx.Exec(c.Request.Context(), `
 			UPDATE volumes
 			SET size_gb = $1, updated_at = $2
@@ -1289,7 +1557,7 @@ func (svc *Service) VolumeAction(c *gin.Context) {
 			newType,
 		).Scan(&typeID)
 
-		if errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, database.ErrNoRows) {
 			// Create new volume type if it doesn't exist
 			typeID = uuid.New().String()
 			_, err = svc.pool.Exec(c.Request.Context(),
@@ -1490,8 +1758,7 @@ func (svc *Service) VolumeAction(c *gin.Context) {
 	// Handle reset status action (admin operation)
 	if resetStatusData, ok := req["os-reset_status"]; ok {
 		// Verify admin role
-		if !common.HasRole(c, common.RoleAdmin) {
-			common.SendError(c, common.NewForbiddenError("Policy doesn't allow os-reset_status to be performed."))
+		if !common.RequireAdmin(c, "cinder:VolumeAction") {
 			return
 		}
 
@@ -1523,6 +1790,42 @@ func (svc *Service) VolumeAction(c *gin.Context) {
 		return
 	}
 
+	// Handle set/unset bootable. python-cinderclient's 'volume set
+	// --bootable/--non-bootable' PUTs {"os-set_bootable": {"bootable": true}}
+	// (SPEC-031). Bootable is attach metadata rather than a state
+	// transition, so it is accepted in any status — matching upstream.
+	if setBootableData, ok := req["os-set_bootable"]; ok {
+		bootableMap, ok := setBootableData.(map[string]any)
+		if !ok {
+			common.SendError(c, common.NewBadRequestError("os-set_bootable must be an object"))
+			return
+		}
+		bootable, ok := bootableMap["bootable"].(bool)
+		if value, isString := bootableMap["bootable"].(string); isString {
+			bootable, ok = common.ParseQueryBool(value)
+		}
+		if !ok {
+			common.SendError(c, common.NewBadRequestError("os-set_bootable.bootable must be a boolean"))
+			return
+		}
+
+		result, err := svc.pool.Exec(c.Request.Context(), `
+			UPDATE volumes SET bootable = $1, updated_at = $2 WHERE id::text = $3 AND project_id = $4
+		`, bootable, time.Now(), volumeID, projectID)
+		if err != nil {
+			log.Error().Err(err).Str("operation", "set_volume_bootable").Str("volume_id", volumeID).Msg("failed to set volume bootable")
+			common.SendError(c, common.NewInternalServerError("failed to set volume bootable"))
+			return
+		}
+		if result.RowsAffected() == 0 {
+			common.SendError(c, common.NewNotFoundError("volume"))
+			return
+		}
+
+		c.Status(http.StatusOK)
+		return
+	}
+
 	common.SendError(c, common.NewBadRequestError("unknown action"))
 }
 
@@ -1551,6 +1854,12 @@ func (svc *Service) CreateSnapshot(c *gin.Context) {
 
 	// Get volume info
 	var volumeID string
+	// A malformed volume id is a volume that does not exist — 404, as upstream and the SQLite
+	// backend (TEXT ids) answer — not the PostgreSQL 22P02 the raw lookup would surface as a 500.
+	if _, err := uuid.Parse(req.Snapshot.VolumeID); err != nil {
+		common.SendError(c, common.NewNotFoundError("volume"))
+		return
+	}
 	var size int
 	var status string
 	err := svc.pool.QueryRow(c.Request.Context(),
@@ -1558,94 +1867,106 @@ func (svc *Service) CreateSnapshot(c *gin.Context) {
 		req.Snapshot.VolumeID, projectID,
 	).Scan(&volumeID, &size, &status)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("volume"))
+		return
+	}
+	if err != nil {
+		log.Error().Err(err).Str("operation", "create_snapshot").Msg("failed to look up the volume")
+		common.SendError(c, common.NewInternalServerError("failed to create snapshot"))
 		return
 	}
 	if refuseAwaitingTransfer(c, req.Snapshot.VolumeID, status) {
 		return
 	}
+	// The volume's own backing is not there yet (FR-036a): a snapshot of it would capture a
+	// half-written image, and the volume's create failing would cascade the snapshot away.
+	if status == "creating" {
+		common.SendError(c, common.NewBadRequestError(
+			fmt.Sprintf("Invalid volume: Volume %s status must be available, but current status is: creating.", volumeID)))
+		return
+	}
 
-	// Snapshots consume the snapshot count AND gigabytes, because a snapshot occupies
-	// backend storage and FR-026 counts its size toward the allowance. Checked before the
-	// backing snapshot is created, so a refusal leaves nothing behind (FR-028a).
-	//
-	// The Ceph call and the INSERT run under the project's quota lock, following
-	// provisionVolume: the backing snapshot is created inside the transaction so a failure
-	// to record it can still reclaim it. This was the WIDEST of the eight windows the
-	// check-then-write shape left open — a full Ceph round trip sat between the check and
-	// the insert, with the lock already released. The lock is per-project, so a slow Ceph
-	// delays only that project's own concurrent snapshots.
 	now := time.Now()
-	var backingCreated bool
-	err = withCinderQuota(c.Request.Context(), svc.pool, projectID,
-		[]quotaWant{{"snapshots", 1}, {"gigabytes", size}},
-		func(tx pgx.Tx) error {
-			if cerr := svc.cephClient.CreateSnapshot(c.Request.Context(), volumeID, snapshotID); cerr != nil {
-				log.Error().Err(cerr).Str("operation", "create_snapshot_ceph").Str("volume_id", volumeID).Msg("failed to create snapshot in Ceph")
-				return &volumeBackingError{"failed to create snapshot", cerr}
-			}
-			backingCreated = true
-			_, ierr := tx.Exec(c.Request.Context(), `
-		INSERT INTO snapshots (id, name, description, volume_id, project_id, size_gb, status, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-	`, snapshotID, req.Snapshot.Name, req.Snapshot.Description, volumeID, projectID, size, "creating", now)
-			return ierr
-		})
-
-	if err != nil {
-		if backingCreated {
-			// The row was rolled back with the transaction, so the backing snapshot would
-			// otherwise be a leak: the recorded snapshot is the one users can see.
-			if cephErr := svc.cephClient.DeleteSnapshot(c.Request.Context(), volumeID, snapshotID); cephErr != nil {
-				log.Warn().Err(cephErr).Str("snapshot_id", snapshotID).Str("volume_id", volumeID).Msg("rollback: failed to delete snapshot from Ceph after DB insert failure")
-			}
-		}
+	ctx := c.Request.Context()
+	if err := svc.provisionSnapshot(ctx, snapshotSpec{
+		ID: snapshotID, Name: req.Snapshot.Name, Description: req.Snapshot.Description,
+		VolumeID: volumeID, ProjectID: projectID, SizeGB: size, CreatedAt: now,
+	}); err != nil {
 		if sendQuotaError(c, err) {
 			return
 		}
-		// A backing-store failure is an external dependency being down; a recording
-		// failure is ours. Clients act on those differently, which is what
-		// volumeBackingError exists to distinguish.
-		var backingErr *volumeBackingError
-		if errors.As(err, &backingErr) {
-			common.SendError(c, common.NewServiceUnavailableError("failed to create snapshot"))
+		var backing *volumeBackingError
+		if errors.As(err, &backing) {
+			// A backing-store failure is an external dependency being down, which clients act
+			// on differently from a failure of ours.
+			common.SendError(c, common.NewServiceUnavailableError(backing.msg))
 			return
 		}
-		log.Error().Err(err).Str("operation", "create_snapshot_db").Msg("failed to insert snapshot into database")
+		log.Error().Err(err).Str("operation", "create_snapshot").Str("snapshot_id", snapshotID).Msg("failed to create snapshot")
 		common.SendError(c, common.NewInternalServerError("failed to create snapshot"))
 		return
 	}
 
-	// Update status to available
-	svc.wg.Add(1)
-	go func() {
-		defer svc.wg.Done()
-		select {
-		case <-time.After(100 * time.Millisecond):
-		case <-svc.ctx.Done():
-			return
-		}
-		ctx, cancel := context.WithTimeout(svc.ctx, 5*time.Second)
-		defer cancel()
-		if _, err := svc.pool.Exec(ctx,
-			"UPDATE snapshots SET status = $1 WHERE id = $2",
-			"available", snapshotID); err != nil {
-			log.Error().Err(err).Str("snapshot_id", snapshotID).Msg("failed to update snapshot status to available")
-		}
-	}()
-
 	c.JSON(http.StatusAccepted, gin.H{
-		"snapshot": gin.H{
-			"id":          snapshotID,
-			"name":        req.Snapshot.Name,
-			"description": req.Snapshot.Description,
-			"volume_id":   volumeID,
-			"size":        size,
-			"status":      "creating",
-			"created_at":  now.Format("2006-01-02T15:04:05.000000"),
-		},
+		"snapshot": serializeSnapshot(snapshotRow{
+			ID: snapshotID, Name: req.Snapshot.Name, Description: req.Snapshot.Description,
+			VolumeID: volumeID, Status: "creating", Size: size, CreatedAt: now,
+		}),
 	})
+}
+
+// snapshotSpec is one snapshot create, assembled by the handler and provisioned outside any
+// transaction (reserve, backing, finalise), as volumeSpec is.
+type snapshotSpec struct {
+	ID, Name, Description, VolumeID, ProjectID string
+	SizeGB                                     int
+	CreatedAt                                  time.Time
+}
+
+// provisionSnapshot reserves the snapshot under the project's quota lock, makes the backing
+// snapshot outside any transaction, then finalises it (FR-032, FR-028a). Snapshots consume the
+// snapshot count AND gigabytes (FR-026), and concurrent snapshots count each other under the lock.
+// A reservation failure is returned as is (the handler maps a quota refusal); a backing failure as
+// a *volumeBackingError, as CreateVolume maps one.
+func (svc *Service) provisionSnapshot(ctx context.Context, spec snapshotSpec) error {
+	if err := withCinderQuota(ctx, svc.pool, spec.ProjectID,
+		[]quotaWant{{"snapshots", 1}, {"gigabytes", spec.SizeGB}},
+		func(tx database.Tx) error {
+			_, ierr := tx.Exec(ctx, `
+				INSERT INTO snapshots (id, name, description, volume_id, project_id, size_gb, status, reserved_by, reserved_owner, created_at)
+				VALUES ($1, $2, $3, $4, $5, $6, 'creating', $7, $8, $9)`,
+				spec.ID, spec.Name, spec.Description, spec.VolumeID, spec.ProjectID, spec.SizeGB, svc.nodeName, svc.ownerID, spec.CreatedAt)
+			return ierr
+		}); err != nil {
+		return err
+	}
+	// From here the row and the backing are this call's to finalise or remove, even when the
+	// client has gone away.
+	done := context.WithoutCancel(ctx)
+	if cerr := svc.cephClient.CreateSnapshot(ctx, spec.VolumeID, spec.ID); cerr != nil {
+		log.Error().Err(cerr).Str("operation", "create_snapshot_ceph").Str("volume_id", spec.VolumeID).Msg("failed to create snapshot in Ceph")
+		svc.abandonSnapshot(done, spec.VolumeID, spec.ID)
+		return &volumeBackingError{"failed to create snapshot", cerr}
+	}
+	return svc.finaliseSnapshot(done, spec)
+}
+
+// finaliseSnapshot marks a reserved snapshot available now its backing is made — upstream's 202
+// stays status creating (FR-036) — or abandons it if the row vanished meanwhile. ctx must be
+// uncancellable: the row is this call's to finish.
+func (svc *Service) finaliseSnapshot(ctx context.Context, spec snapshotSpec) error {
+	tag, err := svc.pool.Exec(ctx,
+		`UPDATE snapshots SET status = 'available' WHERE id = $1 AND status = 'creating'`, spec.ID)
+	if err == nil && tag.RowsAffected() == 0 {
+		err = fmt.Errorf("snapshot %s was removed while it was being created", spec.ID)
+	}
+	if err != nil {
+		log.Error().Err(err).Str("operation", "finalise_snapshot").Str("snapshot_id", spec.ID).Msg("failed to finalise a created snapshot")
+		svc.abandonSnapshot(ctx, spec.VolumeID, spec.ID)
+		return fmt.Errorf("finalising snapshot %s: %w", spec.ID, err)
+	}
+	return nil
 }
 
 // ListSnapshotsDetail is an alias that works with both URL patterns
@@ -1667,6 +1988,7 @@ func (svc *Service) ListSnapshotsDetail(c *gin.Context) {
 	defer rows.Close()
 
 	var snapshots []gin.H
+	var ids []string
 	for rows.Next() {
 		var id, name, description, volumeID, status string
 		var size int
@@ -1677,20 +1999,29 @@ func (svc *Service) ListSnapshotsDetail(c *gin.Context) {
 			continue
 		}
 
-		snapshots = append(snapshots, gin.H{
-			"id":          id,
-			"name":        name,
-			"description": description,
-			"volume_id":   volumeID,
-			"size":        size,
-			"status":      status,
-			"created_at":  createdAt.Format("2006-01-02T15:04:05.000000"),
-		})
+		snapshots = append(snapshots, serializeSnapshot(snapshotRow{
+			ID: id, Name: name, Description: description, VolumeID: volumeID,
+			Status: status, Size: size, CreatedAt: createdAt,
+		}))
+		ids = append(ids, id)
 	}
 	if err := rows.Err(); err != nil {
 		log.Error().Err(err).Msg("rows iteration error")
 		common.SendError(c, common.NewInternalServerError("failed to read results"))
 		return
+	}
+
+	// User metadata for every listed snapshot in one query (SPEC-031).
+	metadata, err := snapshotMetadataRows(c.Request.Context(), svc.pool, ids)
+	if err != nil {
+		log.Error().Err(err).Str("operation", "list_snapshots_metadata").Msg("database error")
+		common.SendError(c, common.NewInternalServerError("failed to list snapshots"))
+		return
+	}
+	for i, id := range ids {
+		if m, ok := metadata[id]; ok {
+			snapshots[i]["metadata"] = m
+		}
 	}
 
 	if snapshots == nil {
@@ -1733,6 +2064,7 @@ func (svc *Service) ListSnapshots(c *gin.Context) {
 	defer rows.Close()
 
 	var snapshots []gin.H
+	var ids []string
 	for rows.Next() {
 		var id, name, description, volumeID, status string
 		var size int
@@ -1743,20 +2075,29 @@ func (svc *Service) ListSnapshots(c *gin.Context) {
 			continue
 		}
 
-		snapshots = append(snapshots, gin.H{
-			"id":          id,
-			"name":        name,
-			"description": description,
-			"volume_id":   volumeID,
-			"size":        size,
-			"status":      status,
-			"created_at":  createdAt.Format("2006-01-02T15:04:05.000000"),
-		})
+		snapshots = append(snapshots, serializeSnapshot(snapshotRow{
+			ID: id, Name: name, Description: description, VolumeID: volumeID,
+			Status: status, Size: size, CreatedAt: createdAt,
+		}))
+		ids = append(ids, id)
 	}
 	if err := rows.Err(); err != nil {
 		log.Error().Err(err).Msg("rows iteration error")
 		common.SendError(c, common.NewInternalServerError("failed to read results"))
 		return
+	}
+
+	// User metadata for every listed snapshot in one query (SPEC-031).
+	metadata, err := snapshotMetadataRows(c.Request.Context(), svc.pool, ids)
+	if err != nil {
+		log.Error().Err(err).Str("operation", "list_snapshots_metadata").Msg("database error")
+		common.SendError(c, common.NewInternalServerError("failed to list snapshots"))
+		return
+	}
+	for i, id := range ids {
+		if m, ok := metadata[id]; ok {
+			snapshots[i]["metadata"] = m
+		}
 	}
 
 	if snapshots == nil {
@@ -1771,6 +2112,14 @@ func (svc *Service) GetSnapshot(c *gin.Context) {
 	snapshotID := c.Param("id")
 	projectID := c.GetString("project_id")
 
+	// A non-UUID reference can only name nothing here — the lookup is
+	// uuid-typed, and the cast error used to surface as 500 instead of the
+	// 404 clients need (SPEC-031).
+	if _, err := uuid.Parse(snapshotID); err != nil {
+		common.SendError(c, common.NewNotFoundError("snapshot"))
+		return
+	}
+
 	var id, name, description, volumeID, status string
 	var size int
 	var createdAt time.Time
@@ -1781,7 +2130,7 @@ func (svc *Service) GetSnapshot(c *gin.Context) {
 		WHERE id = $1 AND project_id = $2
 	`, snapshotID, projectID).Scan(&id, &name, &description, &volumeID, &size, &status, &createdAt)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("snapshot"))
 		return
 	}
@@ -1791,16 +2140,20 @@ func (svc *Service) GetSnapshot(c *gin.Context) {
 		return
 	}
 
+	// User metadata on the object, not only via the metadata endpoint
+	// (SPEC-031).
+	metadata, err := snapshotMetadataRows(c.Request.Context(), svc.pool, []string{id})
+	if err != nil {
+		log.Error().Err(err).Str("operation", "get_snapshot_metadata").Str("snapshot_id", snapshotID).Msg("database error")
+		common.SendError(c, common.NewInternalServerError("failed to get snapshot"))
+		return
+	}
+
 	c.JSON(http.StatusOK, gin.H{
-		"snapshot": gin.H{
-			"id":          id,
-			"name":        name,
-			"description": description,
-			"volume_id":   volumeID,
-			"size":        size,
-			"status":      status,
-			"created_at":  createdAt.Format("2006-01-02T15:04:05.000000"),
-		},
+		"snapshot": serializeSnapshot(snapshotRow{
+			ID: id, Name: name, Description: description, VolumeID: volumeID,
+			Status: status, Size: size, CreatedAt: createdAt, Metadata: metadata[id],
+		}),
 	})
 }
 
@@ -1809,15 +2162,31 @@ func (svc *Service) DeleteSnapshot(c *gin.Context) {
 	snapshotID := c.Param("id")
 	projectID := c.GetString("project_id")
 
-	// Get volume ID
-	var volumeID string
-	err := svc.pool.QueryRow(c.Request.Context(),
-		"SELECT volume_id FROM snapshots WHERE id = $1 AND project_id = $2",
-		snapshotID, projectID,
-	).Scan(&volumeID)
-
-	if errors.Is(err, pgx.ErrNoRows) {
+	// See GetSnapshot: a non-UUID reference must 404, not 500 (SPEC-031).
+	if _, err := uuid.Parse(snapshotID); err != nil {
 		common.SendError(c, common.NewNotFoundError("snapshot"))
+		return
+	}
+
+	// Get volume ID
+	var volumeID, status string
+	err := svc.pool.QueryRow(c.Request.Context(),
+		"SELECT volume_id, status FROM snapshots WHERE id = $1 AND project_id = $2",
+		snapshotID, projectID,
+	).Scan(&volumeID, &status)
+
+	if errors.Is(err, database.ErrNoRows) {
+		common.SendError(c, common.NewNotFoundError("snapshot"))
+		return
+	}
+	if err != nil {
+		log.Error().Err(err).Str("operation", "delete_snapshot").Str("snapshot_id", snapshotID).Msg("failed to look up the snapshot")
+		common.SendError(c, common.NewInternalServerError("failed to delete snapshot"))
+		return
+	}
+	// Its create is still under way (FR-036a); upstream's refusal (cinder/volume/api.py).
+	if status == "creating" {
+		common.SendError(c, common.NewBadRequestError("Invalid snapshot: Snapshot status must be available or error and must not be part of a group."))
 		return
 	}
 
@@ -1842,12 +2211,61 @@ func (svc *Service) DeleteSnapshot(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
+// SnapshotAction handles POST /v3/snapshots/:id/action. It supports os-reset_status, the
+// admin-only escape upstream Cinder provides for a snapshot stuck in creating: the startup sweep
+// reclaims a creating snapshot only on the node that reserved it, so one whose node never returns
+// under the same name — a replaced multi-node PostgreSQL host — can be freed no other way (its own
+// delete is refused while creating, and its volume's delete is refused while it holds a snapshot).
+func (svc *Service) SnapshotAction(c *gin.Context) {
+	snapshotID := c.Param("id")
+	projectID := c.GetString("project_id")
+
+	var req map[string]any
+	if err := c.ShouldBindJSON(&req); err != nil {
+		common.SendError(c, common.NewBadRequestError("invalid request body"))
+		return
+	}
+
+	resetStatusData, ok := req["os-reset_status"]
+	if !ok {
+		common.SendError(c, common.NewBadRequestError("unknown action"))
+		return
+	}
+	if !common.RequireAdmin(c, "cinder:SnapshotAction") {
+		return
+	}
+	resetStatusMap, ok := resetStatusData.(map[string]any)
+	if !ok {
+		common.SendError(c, common.NewBadRequestError("os-reset_status must be an object"))
+		return
+	}
+	newStatus, ok := resetStatusMap["status"].(string)
+	if !ok {
+		common.SendError(c, common.NewBadRequestError("os-reset_status.status must be a string"))
+		return
+	}
+
+	tag, err := svc.pool.Exec(c.Request.Context(),
+		`UPDATE snapshots SET status = $1 WHERE id = $2 AND project_id = $3`,
+		newStatus, snapshotID, projectID)
+	if err != nil {
+		log.Error().Err(err).Str("operation", "reset_snapshot_status").Str("snapshot_id", snapshotID).Msg("failed to reset snapshot status")
+		common.SendError(c, common.NewInternalServerError("failed to reset snapshot status"))
+		return
+	}
+	if tag.RowsAffected() == 0 {
+		common.SendError(c, common.NewNotFoundError("snapshot"))
+		return
+	}
+	c.Status(http.StatusAccepted)
+}
+
 // Volume types
 
 // ListVolumeTypes lists all volume types
 func (svc *Service) ListVolumeTypes(c *gin.Context) {
 	rows, err := svc.pool.Query(c.Request.Context(), `
-		SELECT id, name, description, is_public, created_at
+		SELECT id, name, description, is_public, COALESCE(extra_specs, '{}'::jsonb), created_at
 		FROM volume_types
 		ORDER BY name
 	`)
@@ -1861,20 +2279,35 @@ func (svc *Service) ListVolumeTypes(c *gin.Context) {
 
 	var types []gin.H
 	for rows.Next() {
-		var id, name, description string
+		var id, name string
+		// description is NULL for a type created without one; scanning it
+		// into a plain string failed the row, and rows.Err() then failed the
+		// WHOLE listing with 500 "failed to read results" until the type was
+		// deleted (SPEC-031).
+		var description sql.NullString
 		var isPublic bool
+		// jsonb: scan as any-valued so non-string values (none are
+		// written today) pass through instead of failing the row.
+		var extraSpecs map[string]any
 		var createdAt time.Time
 
-		if err := rows.Scan(&id, &name, &description, &isPublic, &createdAt); err != nil {
+		if err := rows.Scan(&id, &name, &description, &isPublic, &extraSpecs, &createdAt); err != nil {
 			log.Warn().Err(err).Msg("failed to scan volume type row")
 			continue
+		}
+		if extraSpecs == nil {
+			extraSpecs = map[string]any{}
 		}
 
 		types = append(types, gin.H{
 			"id":          id,
 			"name":        name,
-			"description": description,
+			"description": common.NullString(description),
 			"is_public":   isPublic,
+			// The type object carries its extra_specs — the endpoint returns
+			// them, but the object omitted the key, so 'volume type show'
+			// always reported properties: {} (SPEC-031).
+			"extra_specs": extraSpecs,
 		})
 	}
 	if err := rows.Err(); err != nil {
@@ -1894,16 +2327,26 @@ func (svc *Service) ListVolumeTypes(c *gin.Context) {
 func (svc *Service) GetVolumeType(c *gin.Context) {
 	typeID := c.Param("id")
 
-	var id, name, description string
+	// A non-UUID reference (a type name, or garbage) can only name nothing;
+	// the uuid-typed lookup used to surface the cast error as 500 instead of
+	// the 404 clients need (SPEC-031).
+	if _, err := uuid.Parse(typeID); err != nil {
+		common.SendError(c, common.NewNotFoundError("volume type"))
+		return
+	}
+
+	var id, name string
+	var description sql.NullString
 	var isPublic bool
+	var extraSpecs map[string]any
 
 	err := svc.pool.QueryRow(c.Request.Context(), `
-		SELECT id, name, COALESCE(description, ''), is_public
+		SELECT id, name, description, is_public, COALESCE(extra_specs, '{}'::jsonb)
 		FROM volume_types
 		WHERE id = $1
-	`, typeID).Scan(&id, &name, &description, &isPublic)
+	`, typeID).Scan(&id, &name, &description, &isPublic, &extraSpecs)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("volume type"))
 		return
 	}
@@ -1912,13 +2355,17 @@ func (svc *Service) GetVolumeType(c *gin.Context) {
 		common.SendError(c, common.NewInternalServerError("failed to get volume type"))
 		return
 	}
+	if extraSpecs == nil {
+		extraSpecs = map[string]any{}
+	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"volume_type": gin.H{
 			"id":          id,
 			"name":        name,
-			"description": description,
+			"description": common.NullString(description),
 			"is_public":   isPublic,
+			"extra_specs": extraSpecs,
 		},
 	})
 }
@@ -1932,6 +2379,13 @@ func (svc *Service) UpdateVolume(c *gin.Context) {
 		Volume struct {
 			Name        *string `json:"name"`
 			Description *string `json:"description"`
+			// python-cinderclient still PUTs the legacy v2 field names for
+			// set --name/--description (captured with --debug against OSC 7:
+			// {"volume": {"display_description": ...}}); real Cinder accepts
+			// both aliases, and only the v3 names were bound here, so the
+			// request succeeded but persisted nothing (SPEC-031).
+			DisplayName        *string `json:"display_name"`
+			DisplayDescription *string `json:"display_description"`
 		} `json:"volume"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -1949,7 +2403,7 @@ func (svc *Service) UpdateVolume(c *gin.Context) {
 		volumeID, projectID,
 	).Scan(&currentName, &currentDesc, &sizeGB, &status, &createdAt, &updatedAt)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("volume"))
 		return
 	}
@@ -1965,6 +2419,12 @@ func (svc *Service) UpdateVolume(c *gin.Context) {
 	}
 	if req.Volume.Description != nil {
 		currentDesc = *req.Volume.Description
+	}
+	if req.Volume.DisplayName != nil && req.Volume.Name == nil {
+		currentName = *req.Volume.DisplayName
+	}
+	if req.Volume.DisplayDescription != nil && req.Volume.Description == nil {
+		currentDesc = *req.Volume.DisplayDescription
 	}
 
 	now := time.Now()
@@ -2018,7 +2478,7 @@ func (svc *Service) UpdateSnapshot(c *gin.Context) {
 		snapshotID, projectID,
 	).Scan(&currentName, &currentDesc, &volumeID, &sizeGB, &status, &createdAt)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("snapshot"))
 		return
 	}
@@ -2046,16 +2506,16 @@ func (svc *Service) UpdateSnapshot(c *gin.Context) {
 		return
 	}
 
+	metadata, err := snapshotMetadataRows(c.Request.Context(), svc.pool, []string{snapshotID})
+	if err != nil {
+		common.SendError(c, common.NewInternalServerError("failed to read snapshot metadata"))
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{
-		"snapshot": gin.H{
-			"id":          snapshotID,
-			"name":        currentName,
-			"description": currentDesc,
-			"volume_id":   volumeID,
-			"size":        sizeGB,
-			"status":      status,
-			"created_at":  createdAt.Format("2006-01-02T15:04:05.000000"),
-		},
+		"snapshot": serializeSnapshot(snapshotRow{
+			ID: snapshotID, Name: currentName, Description: currentDesc, VolumeID: volumeID,
+			Status: status, Size: sizeGB, CreatedAt: createdAt, Metadata: metadata[snapshotID],
+		}),
 	})
 }
 
@@ -2131,7 +2591,7 @@ func (svc *Service) SetVolumeMetadata(c *gin.Context) {
 	}
 
 	// Delete existing metadata then insert new metadata atomically
-	if err = database.WithTx(c.Request.Context(), svc.pool, func(tx pgx.Tx) error {
+	if err = database.WithTx(c.Request.Context(), svc.pool, func(tx database.Tx) error {
 		if _, err := tx.Exec(c.Request.Context(),
 			"DELETE FROM volume_metadata WHERE volume_id = $1",
 			volumeID,
@@ -2180,7 +2640,7 @@ func (svc *Service) GetVolumeMetadataKey(c *gin.Context) {
 		volumeID, key,
 	).Scan(&value)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("metadata key"))
 		return
 	}
@@ -2228,9 +2688,9 @@ func (svc *Service) UpdateVolumeMetadataKey(c *gin.Context) {
 	// Upsert metadata
 	_, err = svc.pool.Exec(c.Request.Context(), `
 		INSERT INTO volume_metadata (volume_id, meta_key, meta_value, updated_at)
-		VALUES ($1, $2, $3, CURRENT_TIMESTAMP)
+		VALUES ($1, $2, $3, NOW())
 		ON CONFLICT (volume_id, meta_key)
-		DO UPDATE SET meta_value = $3, updated_at = CURRENT_TIMESTAMP
+		DO UPDATE SET meta_value = $3, updated_at = NOW()
 	`, volumeID, key, value)
 
 	if err != nil {
@@ -2345,7 +2805,7 @@ func (svc *Service) SetSnapshotMetadata(c *gin.Context) {
 	}
 
 	// Delete existing metadata then insert new metadata atomically
-	if err = database.WithTx(c.Request.Context(), svc.pool, func(tx pgx.Tx) error {
+	if err = database.WithTx(c.Request.Context(), svc.pool, func(tx database.Tx) error {
 		if _, err := tx.Exec(c.Request.Context(),
 			"DELETE FROM snapshot_metadata WHERE snapshot_id = $1",
 			snapshotID,
@@ -2394,7 +2854,7 @@ func (svc *Service) GetSnapshotMetadataKey(c *gin.Context) {
 		snapshotID, key,
 	).Scan(&value)
 
-	if errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("metadata key"))
 		return
 	}
@@ -2442,9 +2902,9 @@ func (svc *Service) UpdateSnapshotMetadataKey(c *gin.Context) {
 	// Upsert metadata
 	_, err = svc.pool.Exec(c.Request.Context(), `
 		INSERT INTO snapshot_metadata (snapshot_id, meta_key, meta_value, updated_at)
-		VALUES ($1, $2, $3, CURRENT_TIMESTAMP)
+		VALUES ($1, $2, $3, NOW())
 		ON CONFLICT (snapshot_id, meta_key)
-		DO UPDATE SET meta_value = $3, updated_at = CURRENT_TIMESTAMP
+		DO UPDATE SET meta_value = $3, updated_at = NOW()
 	`, snapshotID, key, value)
 
 	if err != nil {

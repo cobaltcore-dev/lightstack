@@ -17,6 +17,13 @@ import (
 // domain instead of the one they asked for (SPEC-022 FR-001a). Names are matched
 // exactly — upstream treats domain names as case-sensitive.
 func (svc *Service) ListDomains(c *gin.Context) {
+	// Admin-only: the identity management surface
+	// must not honor a plain member — this is the role/assignment/catalog
+	// authority.
+	if !common.RequireAdmin(c, "keystone:identity-management") {
+		return
+	}
+
 	query := `SELECT id, name, description, enabled FROM domains`
 	args := []any{}
 	if name := c.Query("name"); name != "" {
@@ -55,6 +62,11 @@ func (svc *Service) ListDomains(c *gin.Context) {
 		if description != nil {
 			domain["description"] = *description
 		}
+		// See CreateDomain: links.self is mandatory for the CLI's formatter.
+		// This list is also how the CLI resolves a domain BY NAME (show and
+		// delete fall back to ?name= after the by-id GET 404s), so every item
+		// needs it, not just the direct GET (SPEC-031).
+		domain["links"] = identityLink(c, "domains", id.String())
 
 		domains = append(domains, domain)
 	}
@@ -69,6 +81,13 @@ func (svc *Service) ListDomains(c *gin.Context) {
 
 // CreateDomain handles POST /v3/domains
 func (svc *Service) CreateDomain(c *gin.Context) {
+	// Admin-only: the identity management surface
+	// must not honor a plain member — this is the role/assignment/catalog
+	// authority.
+	if !common.RequireAdmin(c, "keystone:identity-management") {
+		return
+	}
+
 	var req struct {
 		Domain struct {
 			Name        string `json:"name" binding:"required"`
@@ -112,6 +131,9 @@ func (svc *Service) CreateDomain(c *gin.Context) {
 	if description != nil {
 		domain["description"] = *description
 	}
+	// Upstream always embeds links.self; the pinned OSC 7 formatter aborts
+	// with KeyError 'links' without it (SPEC-031).
+	domain["links"] = identityLink(c, "domains", domainID.String())
 
 	c.JSON(201, gin.H{"domain": domain})
 }
@@ -119,6 +141,13 @@ func (svc *Service) CreateDomain(c *gin.Context) {
 // GetDomain handles GET /v3/domains/:id
 func (svc *Service) GetDomain(c *gin.Context) {
 	domainID := c.Param("id")
+
+	// Admin-only: domain records enumerate the
+	// deployment's trust structure. Checked before the alias resolution
+	// below, which doubles as this route's in-handler id validation (#515).
+	if !common.RequireAdmin(c, "keystone:identity-management") {
+		return
+	}
 
 	// This route is registered on the non-validating group precisely so the `default`
 	// alias reaches here (see the note in RegisterRoutes). Resolve it to a real id
@@ -160,6 +189,8 @@ func (svc *Service) GetDomain(c *gin.Context) {
 	if description != nil {
 		domain["description"] = *description
 	}
+	// See CreateDomain: links.self is mandatory for the CLI's formatter.
+	domain["links"] = identityLink(c, "domains", id.String())
 
 	c.JSON(200, gin.H{"domain": domain})
 }
@@ -167,6 +198,17 @@ func (svc *Service) GetDomain(c *gin.Context) {
 // UpdateDomain handles PATCH /v3/domains/:id
 func (svc *Service) UpdateDomain(c *gin.Context) {
 	domainID := c.Param("id")
+
+	// Admin-only: the identity management surface
+	// must not honor a plain member — this is the role/assignment/catalog
+	// authority.
+	if !common.RequireAdmin(c, "keystone:identity-management") {
+		return
+	}
+	// Authorization passed; validate the ids after it so 403 precedes the 404 (#515).
+	if denyIfMalformedID(c, "domain", domainID) {
+		return
+	}
 
 	var req struct {
 		Domain map[string]any `json:"domain" binding:"required"`
@@ -257,6 +299,17 @@ func (svc *Service) UpdateDomain(c *gin.Context) {
 func (svc *Service) DeleteDomain(c *gin.Context) {
 	domainID := c.Param("id")
 
+	// Admin-only: the identity management surface
+	// must not honor a plain member — this is the role/assignment/catalog
+	// authority.
+	if !common.RequireAdmin(c, "keystone:identity-management") {
+		return
+	}
+	// Authorization passed; validate the ids after it so 403 precedes the 404 (#515).
+	if denyIfMalformedID(c, "domain", domainID) {
+		return
+	}
+
 	// Check if domain is enabled
 	var enabled bool
 	err := svc.pool.QueryRow(c.Request.Context(), `
@@ -295,6 +348,17 @@ func (svc *Service) DeleteDomain(c *gin.Context) {
 // GetDomainConfig handles GET /v3/domains/:id/config
 func (svc *Service) GetDomainConfig(c *gin.Context) {
 	domainID := c.Param("id")
+
+	// Admin-only: the identity management surface
+	// must not honor a plain member — this is the role/assignment/catalog
+	// authority.
+	if !common.RequireAdmin(c, "keystone:identity-management") {
+		return
+	}
+	// Authorization passed; validate the ids after it so 403 precedes the 404 (#515).
+	if denyIfMalformedID(c, "domain", domainID) {
+		return
+	}
 
 	// Verify domain exists
 	var exists bool

@@ -48,6 +48,39 @@ func TestGenerateVMXML(t *testing.T) {
 	}
 }
 
+// SPEC-033 round 2, T128 (FR-041; research R32): the guest's NIC is the port's TAP, named as Neutron
+// names it, so the port's firewall knows the device: the interface carries its target.
+func TestGenerateVMXMLNamesThePortsTAP(t *testing.T) {
+	spec := VMSpec{
+		Name: "tap-vm", UUID: "550e8400-e29b-41d4-a716-446655440009", MemoryMB: 512, VCPUs: 1,
+		ImagePath: "/var/lib/libvirt/images/tap.qcow2",
+		Networks: []NetworkConfig{{PortID: "aaaaaaaa-1111-4222-8333-444455556666",
+			BridgeName: "br-aaaaaaaa", MACAddress: "fa:16:3e:00:00:01"}},
+	}
+	xml := GenerateVMXML(spec)
+	want := "<interface type='bridge'>\n      <mac address='fa:16:3e:00:00:01'/>\n      <source bridge='br-aaaaaaaa'/>\n      <target dev='tapaaaaaaaa-11'/>\n"
+	if !strings.Contains(xml, want) {
+		t.Errorf("the interface:\n%s\nwant it to hold:\n%s", xml, want)
+	}
+}
+
+// SPEC-033 T173: a guest revived from stored state got interfaces with no target, so libvirt named
+// their TAPs vnetN, which the port firewall neither filters nor drops. An interface always names its
+// port's TAP.
+func TestGenerateVMXMLNamesEveryInterfacesTAP(t *testing.T) {
+	spec := VMSpec{
+		Name: "revived-vm", UUID: "550e8400-e29b-41d4-a716-44665544000a", MemoryMB: 512, VCPUs: 1,
+		ImagePath: "/var/lib/libvirt/images/revived.qcow2",
+		Networks: []NetworkConfig{{PortID: "bbbbbbbb-2222-4222-8333-444455556666",
+			BridgeName: "br-bbbbbbbb", MACAddress: "fa:16:3e:00:00:02"}},
+	}
+	xml := GenerateVMXML(spec)
+	want := "<source bridge='br-bbbbbbbb'/>\n      <target dev='tapbbbbbbbb-22'/>\n"
+	if !strings.Contains(xml, want) {
+		t.Errorf("the interface:\n%s\nwant it to hold:\n%s", xml, want)
+	}
+}
+
 func TestGenerateVMXMLMultipleNetworks(t *testing.T) {
 	spec := VMSpec{
 		Name:      "multi-net-vm",
@@ -200,5 +233,29 @@ func TestDomainXMLConsoleIsUnixSocketAndShared(t *testing.T) {
 	}
 	if !strings.Contains(graphics, "sharePolicy='force-shared'") {
 		t.Errorf("graphics must set sharePolicy='force-shared' so a second viewer does not evict the first; got:\n%s", graphics)
+	}
+}
+
+// TestGenerateVMXMLMachineTypePortable guards against pinning an obsolete QEMU machine
+// type in the domain XML. The generic "pc" alias always resolves to the running QEMU's
+// current i440fx machine, so a guest defines on any supported QEMU; a pinned version such
+// as the old "pc-i440fx-2.12" is dropped by newer QEMU (>= 6.x no longer ships 2.12), and
+// every real-mode define then fails with "does not support machine type".
+func TestGenerateVMXMLMachineTypePortable(t *testing.T) {
+	spec := VMSpec{
+		Name:      "machine-vm",
+		UUID:      "550e8400-e29b-41d4-a716-446655440099",
+		MemoryMB:  512,
+		VCPUs:     1,
+		ImagePath: "/var/lib/libvirt/images/machine.qcow2",
+	}
+
+	xml := GenerateVMXML(spec)
+
+	if !strings.Contains(xml, "machine='pc'") {
+		t.Errorf("domain XML should use the portable machine type machine='pc'; got:\n%s", xml)
+	}
+	if strings.Contains(xml, "pc-i440fx-2.12") {
+		t.Error("domain XML pins the obsolete machine type pc-i440fx-2.12, which newer QEMU rejects")
 	}
 }

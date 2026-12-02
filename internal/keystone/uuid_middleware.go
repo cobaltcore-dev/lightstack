@@ -12,16 +12,22 @@ import (
 // uuidParamMiddleware rejects a management request whose UUID path parameter is
 // not a well-formed UUID, returning Keystone's verbatim 404
 // ("Could not find <resource>: <id>.") before the handler runs. Lightstack's identity
-// id columns are Postgres `uuid`, so a non-UUID can never name a row — 404 is the
+// id columns hold canonical ids, so a non-UUID can never name a row — 404 is the
 // faithful behavior, and validating up front avoids the `22P02` cast that would
 // otherwise surface as 500 (cloud-storage#515).
+//
+// Well-formed UUID params have already been canonicalized by the parent management
+// group's canonicalizeUUIDParams middleware, so this middleware only rejects malformed
+// values. That ordering keeps the id comparison compatible with SQLite's text columns
+// while preserving the same 404 behavior as PostgreSQL's `uuid` columns.
 //
 // It validates only params named "id" or "<something>_id"; the EC2 "access" key
 // and any other param pass through untouched (FR-005). It is registered only on
 // the non-authz-gated route group, so authentication (401) and authorization
 // (403), which run for the gated routes, still precede a malformed-id 404.
 func uuidParamMiddleware(c *gin.Context) {
-	for _, p := range c.Params {
+	for i := range c.Params {
+		p := c.Params[i]
 		if !isUUIDParam(p.Key) {
 			continue
 		}
@@ -32,6 +38,22 @@ func uuidParamMiddleware(c *gin.Context) {
 	}
 	// No c.Next() needed: when a middleware returns without aborting, gin's engine
 	// advances to the next handler on its own.
+}
+
+// canonicalizeUUIDParams normalizes only well-formed UUID path params. It is
+// installed after authentication on the management group, before uuidParamMiddleware
+// on its validation-only subgroup, so authorization-gated handlers can still reject
+// malformed IDs after their authorization check.
+func canonicalizeUUIDParams(c *gin.Context) {
+	for i := range c.Params {
+		p := &c.Params[i]
+		if !isUUIDParam(p.Key) {
+			continue
+		}
+		if id, err := uuid.Parse(p.Value); err == nil {
+			p.Value = id.String()
+		}
+	}
 }
 
 // isUUIDParam reports whether a gin path-param name addresses a UUID id.

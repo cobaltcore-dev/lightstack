@@ -25,17 +25,34 @@ spec:
         app.kubernetes.io/component: teardown-purge
     spec:
       restartPolicy: Never
+      {{- /* Node-placed like the workload so the purge reaches the node-local database (SPEC-029
+             FR-010), but WITHOUT the workload's pod affinity: the quiesce hook has already scaled
+             the workload to zero, so a required pod-affinity on live workload pods would leave the
+             purge unschedulable and hang the uninstall. `with … trim` keeps an empty scheduling
+             block from leaving a trailing-whitespace line. */}}
+      {{- with (include "lightstack.schedulingNodeOnly" . | trim) }}
+      {{- . | nindent 6 }}
+      {{- end }}
       {{- if and .Values.realMode.enabled .Values.realMode.hostNetwork }}
       hostNetwork: true
+      # The purge reads the database, which may be an in-cluster Service: resolve through the
+      # cluster DNS, as the workload does (see lightstack.podSpec).
+      dnsPolicy: ClusterFirstWithHostNet
       {{- end }}
       containers:
         - name: purge
           image: {{ include "lightstack.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           command: ["/app/lightstack", "cleanup", "--config", "/app/config/lightstack.yaml"]
+          env:
+            {{- /* Always set, so a Secret-hidden scheme mismatch is refused (SPEC-029 FR-003). */}}
+            {{- include "lightstack.dbBackendEnv" . | nindent 12 }}
+            {{- with include "lightstack.dbUrlEnv" . }}
+            {{- . | nindent 12 }}
+            {{- end }}
           {{- if .Values.realMode.enabled }}
           securityContext:
-            privileged: {{ .Values.realMode.privileged }}
+            privileged: true # the workload's host access, /run/netns both ways included
           {{- end }}
           volumeMounts:
             - name: config
@@ -44,6 +61,18 @@ spec:
             {{- if .Values.realMode.enabled }}
             - name: libvirt-run
               mountPath: {{ dir .Values.realMode.libvirtSocketPath }}
+            # The host's namespaces, the routers' and the networks' DHCP the purge removes, as the
+            # workload sees them (SPEC-033 R35, R48). The purge loads no kernel module, so it has no
+            # /lib/modules.
+            - name: host-netns
+              mountPath: /run/netns
+              mountPropagation: Bidirectional
+            {{- end }}
+            {{- if or .Values.realMode.enabled (include "lightstack.sqliteEnabled" .) }}
+            # The node-local state root. The purge removes every tree under it, including the
+            # SQLite database directory the database.url names. It must be the state root, not
+            # that directory itself: `lightstack cleanup` RemoveAll's it, which cannot be
+            # unlinked when it is the mountpoint (SPEC-029).
             - name: host-storage
               mountPath: {{ .Values.realMode.hostStoragePath }}
             {{- end }}
@@ -57,6 +86,12 @@ spec:
           hostPath:
             path: {{ dir .Values.realMode.libvirtSocketPath }}
             type: Directory
+        - name: host-netns
+          hostPath:
+            path: /run/netns
+            type: DirectoryOrCreate
+        {{- end }}
+        {{- if or .Values.realMode.enabled (include "lightstack.sqliteEnabled" .) }}
         - name: host-storage
           hostPath:
             path: {{ .Values.realMode.hostStoragePath }}

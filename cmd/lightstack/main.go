@@ -32,6 +32,7 @@ import (
 	"github.com/cobaltcore-dev/lightstack/internal/placement"
 	"github.com/cobaltcore-dev/lightstack/internal/teardown"
 	"github.com/cobaltcore-dev/lightstack/pkg/cache"
+	"github.com/cobaltcore-dev/lightstack/pkg/hypervisor"
 	"github.com/cobaltcore-dev/lightstack/pkg/networking"
 	"github.com/cobaltcore-dev/lightstack/pkg/paths"
 	"github.com/cobaltcore-dev/lightstack/pkg/storage"
@@ -73,6 +74,18 @@ func main() {
 	if err != nil {
 		log.Fatalf("Failed to load config: %v", err)
 	}
+	if err := checkDatabaseConfig(cfg, true); err != nil {
+		log.Fatalf("%v", err)
+	}
+	// With VXLAN on, one named node holds every router and DHCP namespace (SPEC-033 FR-033).
+	if err := cfg.Neutron.CheckNetworkNode(); err != nil {
+		log.Fatalf("%v", err)
+	}
+	// The name this node reserves block-storage rows under while it creates them (FR-033).
+	nodeName, err := common.NodeName()
+	if err != nil {
+		log.Fatalf("Cannot determine the node name: %v; set LIGHTSTACK_NODE_NAME", err)
+	}
 
 	// Initialize structured logging
 	middleware.InitLogger(&cfg.Logging)
@@ -88,7 +101,7 @@ func main() {
 	ctx := context.Background()
 	poolConfig := newPoolConfig(cfg)
 
-	pool, err := database.Connect(ctx, cfg.Database.URL, poolConfig)
+	pool, err := database.Open(ctx, cfg.Database.URL, database.Options{Pool: *poolConfig})
 	if err != nil {
 		log.Fatalf("Failed to connect to database: %v", err)
 	}
@@ -96,15 +109,12 @@ func main() {
 
 	log.Printf("Database connection established (pool: max=%d, min=%d)", poolConfig.MaxConns, poolConfig.MinConns)
 
-	// Health checker for the Kubernetes probes (SPEC-013): readiness gates on the
-	// database being reachable + all listeners bound; liveness is dependency-free.
-	healthChecker := health.New(zlog.Logger, health.DatabaseCheck(pool))
-
 	// Run migrations
 	log.Println("Running database migrations...")
 	if err := database.MigrateUp(cfg.Database.URL, *migrationsPath); err != nil {
 		log.Fatalf("Failed to run migrations: %v", err)
 	}
+	logDatabaseReady(ctx, pool, cfg.Database.URL, nodeName)
 
 	// Bootstrap the admin account from configuration (SPEC-007 WS-2). Fail-soft:
 	// the install-blocking gate is owned by the Helm chart, not the binary.
@@ -130,10 +140,10 @@ func main() {
 	}
 
 	// Initialize services
-	authService := keystone.NewAuthService(pool, cfg.Keystone.JWTSecret, cfg.Keystone.TokenTTL, cacheInstance)
+	authService := keystone.NewAuthService(pool, cfg.Keystone.JWTSecret, cfg.Keystone.TokenTTL)
 	authService.SetGlanceS3Endpoint(cfg.Glance.S3Endpoint)             // advertise the RGW endpoint in the s3 catalog
 	authService.SetRGWCompatTenantIDs(cfg.Keystone.RGWCompatTenantIDs) // RGW-safe project ids in token payloads
-	keystoneService := keystone.NewService(pool, authService, cacheInstance)
+	keystoneService := keystone.NewService(pool, authService)
 
 	// Set default libvirt mode if not specified
 	libvirtMode := cfg.Nova.LibvirtMode
@@ -142,20 +152,19 @@ func main() {
 	}
 	novaService := nova.NewService(pool, cfg.Nova.LibvirtURI, libvirtMode, cacheInstance)
 
-	// Initialize hypervisor
+	// Initialize the hypervisor. In real mode the connection to libvirt is made in the
+	// background, and the console socket directory every domain names (SPEC-021 FR-017a) is
+	// prepared after every connection, so startup never waits on libvirt (SPEC-031). The only
+	// error left is a real-mode libvirt_uri Lightstack cannot honour, which configuration load
+	// refuses first; it is fatal anyway, because real mode never runs without a hypervisor
+	// (Constitution IV). Stub mode cannot fail here.
 	if err := novaService.InitHypervisor(); err != nil {
-		log.Printf("WARNING: Failed to initialize hypervisor: %v", err)
-		log.Printf("Nova will run in %s mode", libvirtMode)
+		log.Fatalf("Failed to initialize hypervisor: %v", err)
+	}
+	if libvirtMode == "real" {
+		log.Printf("Hypervisor started in real mode; connecting to libvirt in the background")
 	} else {
 		log.Printf("Hypervisor initialized successfully in %s mode", libvirtMode)
-		if libvirtMode == "real" {
-			// Before any guest can start: every domain names its console socket in this
-			// directory, which libvirt does not prepare (SPEC-021 FR-017a). On failure the
-			// hypervisor refuses guest starts and says why; every other service keeps running.
-			if err := novaService.PrepareConsoleSocketDir(ctx, paths.ConsoleSocketDir()); err != nil {
-				log.Printf("ERROR: console socket directory not ready, guest starts are refused until it is: %v", err)
-			}
-		}
 	}
 
 	// Set default networking mode if not specified
@@ -165,6 +174,23 @@ func main() {
 	}
 	neutronService := neutron.NewService(pool, networkingMode, cacheInstance)
 	log.Printf("Neutron initialized in %s mode", networkingMode)
+
+	// Health checker for the Kubernetes probes (SPEC-013): readiness gates on the database being
+	// reachable and all listeners bound, and in real mode on the hypervisor being able to start guests
+	// (SPEC-031 FR-017); liveness is dependency-free. Real-mode networking also gates it on the node's
+	// bridge netfilter (SPEC-033 FR-046, research R35): the ports' chains see bridged traffic only with
+	// br_netfilter loaded and both bridge-nf-call settings on. Until they hold, readiness fails naming
+	// the check — a node that reported ready would pass every port's traffic unfiltered.
+	checks := readinessChecks(pool, novaService, libvirtMode)
+	if networkingMode != "stub" {
+		bridgeNetfilter := networking.NewNodeSettings(networkingMode)
+		if err := bridgeNetfilter.Ensure(ctx); err != nil {
+			log.Printf("WARNING: bridge netfilter not in force; readiness fails until it is: %v", err)
+		}
+		checks = append(checks, health.Check{Name: "bridge-netfilter",
+			Probe: func(context.Context) error { return bridgeNetfilter.Check() }})
+	}
+	healthChecker := health.New(zlog.Logger, checks...)
 
 	// Wire up Nova-Neutron integration (so Nova can allocate ports)
 	novaService.SetNeutronService(neutronService)
@@ -203,8 +229,7 @@ func main() {
 			vxlanManager,
 			nodeRegistry,
 			cfg.Neutron.CoordinationPollInterval,
-			cfg.Neutron.VNIRangeStart,
-			cfg.Neutron.VNIRangeEnd,
+			neutron.VNIRange{Start: cfg.Neutron.VNIRangeStart, End: cfg.Neutron.VNIRangeEnd},
 		)
 
 		// Set coordinator in neutron service
@@ -216,9 +241,42 @@ func main() {
 		log.Printf("VXLAN overlay networking enabled (VNI range: %d-%d)", cfg.Neutron.VNIRangeStart, cfg.Neutron.VNIRangeEnd)
 	}
 
-	// Real-mode network-state reconciler (SPEC-009 WS-2): on startup + periodically,
-	// re-spawn DHCP (dnsmasq dies with the pod) and ensure bridges from the DB so VM
-	// networking survives a control-plane restart. Real networking modes only.
+	// This node's place in the deployment (SPEC-033 research R26, R27): its name, the network node —
+	// itself without VXLAN — and how the node-to-node call reaches the others, which needs the
+	// registry, so a single node reaches none.
+	neutronService.SetNodes(neutron.NodeOptions{
+		Name:        nodeName,
+		NetworkNode: cfg.Neutron.NetworkNodeFor(nodeName),
+		Registry:    nodeRegistry,
+		Port:        cfg.Neutron.Port,
+		Secret:      []byte(cfg.Keystone.JWTSecret),
+	})
+	log.Printf("Node %s; network node %s", nodeName, cfg.Neutron.NetworkNodeFor(nodeName))
+
+	// Initialize metadata service. Guests reach it in their network's DHCP namespace, where the network
+	// node's listeners serve its engine (SPEC-033 R29); the host's own listener serves loopback and the
+	// tests. In real networking mode the DHCP unit opens and closes the namespace listeners, before the
+	// reconciler's first pass opens them.
+	mdBind := cfg.Metadata.BindAddress
+	if mdBind == "" {
+		mdBind = ":8775"
+	}
+	metadataService := metadata.NewService(pool, mdBind)
+	metadataService.SetTrustInstanceHeader(cfg.Metadata.TrustInstanceHeader)
+	metadataEngine := newMetadataEngine(metadataService)
+	log.Printf("Metadata service initialized (bind %s)", mdBind)
+	if cfg.Metadata.TrustInstanceHeader {
+		log.Println("WARNING: metadata.trust_instance_header is on: any caller can read any instance's metadata and user-data. Test stacks only.")
+	}
+	if networkingMode != "stub" {
+		neutronService.SetMetadataListeners(metadata.NewListeners(metadataEngine))
+	}
+
+	// Real-mode network-state reconciler (SPEC-009 WS-2, SPEC-033 R24–R32): on startup and periodically
+	// it converges this node's state to the records both ways — every node its bridges and its bound
+	// ports' chains; the network node its routers and networks' DHCP, restarting the dnsmasq that died
+	// with the pod and re-opening the metadata listeners — and removes what earlier layouts left. Real
+	// networking modes only.
 	var networkReconciler *neutron.NetworkReconciler
 	if networkingMode != "stub" {
 		networkReconciler = neutron.NewNetworkReconciler(neutronService, cfg.Neutron.ReconcileInterval)
@@ -234,8 +292,21 @@ func main() {
 	if cinderStorageMode == "" {
 		cinderStorageMode = "stub"
 	}
-	cinderService := cinder.NewService(pool, cinderStorageMode, cfg.Cinder.CephPool, cfg.Cinder.CephConf)
+	cinderService := cinder.NewService(pool, cinderStorageMode, cfg.Cinder.CephPool, cfg.Cinder.CephConf, nodeName)
 	log.Printf("Cinder initialized in %s mode", cinderStorageMode)
+	// Register this process as a live reservation owner and keep its heartbeat fresh before
+	// the sweep runs, so the sweep tells this process's creates from a stopped owner's and a
+	// second process sharing the node never reclaims a live sibling's (SPEC-028 FR-033).
+	if err := cinderService.RegisterReservationOwner(ctx); err != nil {
+		log.Fatalf("Failed to register reservation owner: %v", err)
+	}
+	go cinderService.StartReservationHeartbeat(ctx)
+	// Before the listeners open: no request may meet a volume this node stopped creating.
+	cinderService.SweepInterruptedReservations(ctx)
+	// Then re-run it periodically: a crashed owner skipped because its heartbeat had not yet
+	// expired — a restart within the stale window — is reclaimed once it does.
+	sweepCtx, stopReservationSweeper := context.WithCancel(ctx)
+	go cinderService.RunReservationSweeper(sweepCtx)
 
 	// Nova creates boot volumes through Cinder (boot-from-new-volume, SPEC-020 FR-025).
 	novaService.SetCinderService(cinderService)
@@ -326,20 +397,6 @@ func main() {
 	log.Printf("Compute state reconciler started (interval: %s, action retention: %s)",
 		stateReconciler.Interval(), cfg.Nova.InstanceActionRetention)
 
-	// Initialize metadata service. It must bind a VM-reachable address (all
-	// interfaces by default) so the per-bridge 169.254.169.254 DNAT can reach it
-	// in real mode (SPEC-009 WS-4).
-	mdBind := cfg.Metadata.BindAddress
-	if mdBind == "" {
-		mdBind = ":8775"
-	}
-	metadataService := metadata.NewService(pool, mdBind)
-	metadataService.SetTrustInstanceHeader(cfg.Metadata.TrustInstanceHeader)
-	log.Printf("Metadata service initialized (bind %s)", mdBind)
-	if cfg.Metadata.TrustInstanceHeader {
-		log.Println("WARNING: metadata.trust_instance_header is on: any caller can read any instance's metadata and user-data. Test stacks only.")
-	}
-
 	// Initialize placement service
 	placementService := placement.NewService()
 	log.Println("Placement service initialized")
@@ -352,7 +409,7 @@ func main() {
 		createCinderServer(cfg, cinderService, authService),
 		createGlanceServer(cfg, glanceService, authService),
 		createPlacementServer(cfg, placementService, authService),
-		createMetadataServer(metadataService),
+		createMetadataServer(metadataService, metadataEngine),
 	}
 
 	// Bind all listeners up-front so readiness can honestly report "all HTTP
@@ -420,8 +477,6 @@ func main() {
 	// Stop service background goroutines before closing HTTP servers
 	novaService.Shutdown()
 	log.Println("Nova background goroutines stopped")
-	cinderService.Shutdown()
-	log.Println("Cinder background goroutines stopped")
 	stopConsoleReconciler()
 	log.Println("Console-token reconciler stopped")
 
@@ -440,6 +495,8 @@ func main() {
 	}
 	stopStateReconciler()
 	log.Println("Compute state reconciler stopped")
+	stopReservationSweeper()
+	log.Println("Reservation sweeper stopped")
 
 	// Graceful shutdown
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -450,6 +507,12 @@ func main() {
 			log.Printf("Server shutdown error: %v", err)
 		}
 	}
+
+	// Deregister the reservation owner only now the listeners are closed: a create building
+	// its backing during the drain keeps a live owner until it finishes, so a replacement
+	// starting meanwhile cannot sweep it.
+	cinderService.StopReservationHeartbeat()
+	log.Println("Reservation-owner heartbeat stopped")
 
 	log.Println("Lightstack stopped")
 }
@@ -465,6 +528,14 @@ func loadConfig(path string) (*common.Config, error) {
 	cfg, err := common.LoadConfig(path)
 	if err != nil {
 		return nil, err
+	}
+	// Real mode dials libvirt, so a libvirt_uri it cannot honour stops every entry point here,
+	// before anything is opened, naming the value and the accepted forms (SPEC-031 FR-009).
+	// Stub mode never dials libvirt and does not check it.
+	if cfg.Nova.LibvirtMode == "real" {
+		if _, err := hypervisor.ParseLibvirtURI(cfg.Nova.LibvirtURI); err != nil {
+			return nil, err
+		}
 	}
 	paths.SetBase(cfg.StatePath)
 	return cfg, nil
@@ -543,6 +614,10 @@ func runConsoleTokens(args []string) int {
 		fmt.Fprintf(os.Stderr, "console-tokens: failed to load config: %v\n", err)
 		return 2
 	}
+	if err := checkDatabaseConfig(cfg, false); err != nil {
+		fmt.Fprintf(os.Stderr, "console-tokens: %v\n", err)
+		return 2
+	}
 	middleware.InitLogger(&cfg.Logging)
 
 	// A short-lived CLI needs only a couple of connections, but it must still go
@@ -552,7 +627,9 @@ func runConsoleTokens(args []string) int {
 	pc.MinConns = 1
 
 	ctx := context.Background()
-	pool, err := database.Connect(ctx, cfg.Database.URL, pc)
+	// MustExist: inspecting tokens never creates a database; a missing SQLite file is
+	// reported, naming its path.
+	pool, err := database.Open(ctx, cfg.Database.URL, database.Options{Pool: *pc, MustExist: true})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "console-tokens: failed to connect to the database: %v\n", err)
 		return 1
@@ -561,6 +638,57 @@ func runConsoleTokens(args []string) int {
 
 	store := console.NewStore(pool, paths.ConsoleTokenDir(), cfg.Nova.ConsoleTokenTTL)
 	return console.RunCLI(ctx, store, rest, os.Stdout, os.Stderr)
+}
+
+// checkDatabaseConfig runs the checks every entry point runs right after loading its
+// configuration, before it opens anything, so a refusal leaves nothing behind
+// (contracts/configuration-and-startup.md §1–§3): the URL, the backend
+// LIGHTSTACK_DB_BACKEND declares and — for the server, which runs the networking —
+// SQLite's single-node limit.
+func checkDatabaseConfig(cfg *common.Config, server bool) error {
+	backend, err := database.ParseURL(cfg.Database.URL)
+	if err != nil {
+		return err
+	}
+	if err := database.CheckDeclaredBackend(os.Getenv("LIGHTSTACK_DB_BACKEND"), backend); err != nil {
+		return err
+	}
+	if err := database.CheckSQLiteStorageLayout(cfg.Database.URL); err != nil {
+		return err
+	}
+	if server && backend == database.SQLite && cfg.Neutron.VXLANEnabled {
+		return errors.New("database.url selects sqlite, but neutron.vxlan_enabled is true; SQLite serves a single node only")
+	}
+	return nil
+}
+
+// readinessChecks are what readiness gates on besides the listeners: the database, and in real
+// mode the hypervisor, until it has prepared the console socket directory once (SPEC-031
+// FR-017). Stub mode's readiness is unchanged.
+func readinessChecks(pool database.DB, novaSvc *nova.Service, libvirtMode string) []health.Check {
+	checks := []health.Check{health.DatabaseCheck(pool)}
+	if libvirtMode == "real" {
+		checks = append(checks, health.Check{Name: "hypervisor", Probe: novaSvc.HypervisorReady})
+	}
+	return checks
+}
+
+// logDatabaseReady writes the line that says which database the server runs on
+// (FR-013a): the backend, where it is — never with credentials — the schema version, the
+// node name and, on SQLite, the connection settings as read back from a pooled connection.
+func logDatabaseReady(ctx context.Context, db database.DB, url, node string) {
+	d, err := database.Describe(ctx, db, url)
+	if err != nil {
+		zlog.Warn().Err(err).Msg("database ready, but describing it failed")
+		return
+	}
+	ev := zlog.Info().Str("backend", string(d.Backend)).Str("location", d.Location).Uint("schema_version", d.SchemaVersion).
+		Str("node", node)
+	if d.Backend == database.SQLite {
+		ev = ev.Str("journal_mode", d.JournalMode).Str("synchronous", d.Synchronous).Bool("foreign_keys", d.ForeignKeys).
+			Int("busy_timeout_ms", d.BusyTimeoutMS).Str("txlock", d.TxLock)
+	}
+	ev.Msg("database ready")
 }
 
 func runCleanup(args []string) {
@@ -577,6 +705,10 @@ func runCleanup(args []string) {
 	cfg, err := loadConfig(*cfgPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "cleanup: failed to load config: %v\n", err)
+		os.Exit(2)
+	}
+	if err := checkDatabaseConfig(cfg, false); err != nil {
+		fmt.Fprintf(os.Stderr, "cleanup: %v\n", err)
 		os.Exit(2)
 	}
 	middleware.InitLogger(&cfg.Logging)
@@ -663,6 +795,13 @@ func newEngine() *gin.Engine {
 
 func createKeystoneServer(cfg *common.Config, svc *keystone.Service, authService *keystone.AuthService, checker *health.Checker) *http.Server {
 	r := newEngine()
+	// FIRST, and on the engine rather than only the /v3 group (which keeps
+	// its own copy for the test routers): keystone answers in its own error
+	// envelope, and NoRoute/NoMethod are engine-level — without this, an
+	// unknown path under :35357 rendered the compute envelope and
+	// keystoneauth1 degraded it to "Unrecognized schema in response body."
+	// (SPEC-031; same placement Neutron's ErrorEnvelope uses.)
+	r.Use(common.MarkIdentityErrors)
 	r.Use(middleware.ErrorHandlingMiddleware())
 	r.Use(middleware.LoggingMiddleware())
 	r.Use(middleware.RecoveryMiddleware())
@@ -738,6 +877,9 @@ func createNeutronServer(cfg *common.Config, svc *neutron.Service, authService *
 	r.Use(middleware.LoggingMiddleware())
 	r.Use(middleware.RecoveryMiddleware())
 	r.Use(middleware.CORSMiddlewareWithConfig(cfg.Server.CORSAllowedOrigins))
+	// The node call checks its own node token: registered before the user-token middleware, which a
+	// route only gets when it is registered after it (SPEC-033 T210).
+	svc.RegisterNodeRoutes(r.Group(""))
 	r.Use(middleware.AuthMiddleware(authService))
 	r.NoRoute(middleware.NotFoundHandler())
 	r.HandleMethodNotAllowed = true
@@ -830,7 +972,9 @@ func createPlacementServer(cfg *common.Config, svc *placement.Service, authServi
 	}
 }
 
-func createMetadataServer(svc *metadata.Service) *http.Server {
+// newMetadataEngine is the metadata service's engine, which the host's listener and every network's
+// namespace listener serve.
+func newMetadataEngine(svc *metadata.Service) *gin.Engine {
 	// Guests are identified by their TCP peer address (see metadata.Service); the engine
 	// trusts no proxy either, so no forwarding header speaks for the caller in its logs.
 	r := newEngine()
@@ -843,10 +987,13 @@ func createMetadataServer(svc *metadata.Service) *http.Server {
 	r.NoMethod(middleware.MethodNotAllowedHandler())
 
 	svc.RegisterRoutes(r.Group(""))
+	return r
+}
 
+func createMetadataServer(svc *metadata.Service, engine http.Handler) *http.Server {
 	return &http.Server{
 		Addr:              svc.BindAddr(),
-		Handler:           r,
+		Handler:           engine,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      common.HTTPWriteTimeout,
