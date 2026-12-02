@@ -90,9 +90,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   secret is wired in.
   Consequently a bare `docker run` of the image now requires `LIGHTSTACK_JWT_SECRET`
   (fail-closed by design; see the comment above the Dockerfile `CMD`).
-- **Horizon default role** corrected: `OPENSTACK_KEYSTONE_DEFAULT_ROLE` is `member`
-  (matches the seeded admin/member/reader roles) — was `_member_`, which matches
-  nothing in the seed.
+- **Horizon default role**: `OPENSTACK_KEYSTONE_DEFAULT_ROLE` is `member` (not
+  `_member_`, which matches nothing in the seeded admin/member/reader roles); the
+  bundled `local_settings` say so in a comment.
 
 ---
 

@@ -476,9 +476,11 @@ clone_lightstack() {
 build_lightstack() {
     log_info "Building Lightstack binary..."
 
-    # Checksum-pinned toolchain by design; CI and the release image track latest stable instead.
-    local go_version="1.27.3"
-    local go_sha256="65efbc80fdc1fa2cd2631cad5b481777a68e8725f34e89f50fc6ac714e379b40"
+    # Checksum-pinned toolchain by design, at the same patch release the release and
+    # nightly workflows pin (GO_VERSION in .github/workflows/release.yml); CI and the
+    # builder images track latest stable instead. go.mod's `go` directive is the floor.
+    local go_version="1.27.4"
+    local go_sha256="7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840"
     local installed_go=""
     if command -v go &> /dev/null; then
         installed_go=$(go env GOVERSION 2>/dev/null || true)

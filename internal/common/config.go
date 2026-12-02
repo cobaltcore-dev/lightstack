@@ -511,6 +511,14 @@ var insecureDefaultAdminPasswords = map[string]struct{}{
 	// (...-32) is denylisted too; a user who fixes only the JWT after the
 	// first refusal must not boot with this one.
 	"paste-output-of-openssl-rand-base64-24": {},
+	// docs/CONFIGURATION.md's placeholders, past and present. The current
+	// spellings are visibly non-literal (REPLACE_WITH_…), but copy-pasting any
+	// of them verbatim must still be caught: they are public, and knowing one
+	// authenticates as the bootstrap admin.
+	"<generate a strong password>":                  {},
+	"<generate with: openssl rand -base64 24>":      {},
+	"replace_with_a_strong_password":                {},
+	"replace_with_output_of_openssl_rand_base64_24": {},
 }
 
 // isInsecureDefaultSecret reports whether secret is in the well-known-default

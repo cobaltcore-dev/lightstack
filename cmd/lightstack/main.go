@@ -544,6 +544,16 @@ func main() {
 	log.Println("Lightstack stopped")
 }
 
+// subcommandVersionFlag registers -version/--version on a subcommand's FlagSet
+// (the flag package accepts one or two leading dashes, so both spellings work)
+// and returns it for the post-parse check. Every subcommand answers it with the
+// same string `lightstack --version` prints, before loading any configuration:
+// identifying the binary in the field must not need a config file or a database
+// (P3, PR #103 review — `lightstack migrate --version` used to exit 2).
+func subcommandVersionFlag(fs *flag.FlagSet) *bool {
+	return fs.Bool("version", false, "Print the build version and exit")
+}
+
 // runMigrate executes the `lightstack migrate` subcommand: apply pending
 // database migrations and exit, without starting the server — the entry point
 // the deploy and upgrade scripts use. `--dry-run` reports pending migrations
@@ -556,11 +566,18 @@ func runMigrate(args []string) int {
 	cfgPath := fs.String("config", "config/lightstack.yaml", "Path to configuration file")
 	migrationsDir := fs.String("migrations", "migrations", "Path to migrations directory")
 	dryRun := fs.Bool("dry-run", false, "Report pending migrations without applying them")
+	version := subcommandVersionFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		return 2
+	}
+	// Answered before the config load: identifying the binary must not depend on
+	// a config file or a database (P3, PR #103 review).
+	if *version {
+		fmt.Println(Version)
+		return 0
 	}
 	// Go's flag parsing stops at the first positional, so
 	// `migrate up --config X --dry-run` would silently run a REAL migration
@@ -699,6 +716,7 @@ func runConsoleTokens(args []string) int {
 	fs := flag.NewFlagSet("console-tokens", flag.ContinueOnError)
 	fs.SetOutput(io.Discard) // usage is console.RunCLI's job, not the flag package's
 	cfgPath := fs.String("config", "config/lightstack.yaml", "Path to configuration file")
+	version := subcommandVersionFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		// --help must not need a database: RunCLI prints usage without touching the
 		// store, so answer before the config load and connect below.
@@ -711,6 +729,11 @@ func runConsoleTokens(args []string) int {
 		// silently dropped.
 		fmt.Fprintf(os.Stderr, "console-tokens: %v\n", err)
 		return 2
+	}
+	// Before the store check: identifying the binary needs no database either.
+	if *version {
+		fmt.Println(Version)
+		return 0
 	}
 	// Everything after the consumed --config belongs to console.RunCLI.
 	rest := fs.Args()
@@ -810,11 +833,16 @@ func runCleanup(args []string) {
 	fs := flag.NewFlagSet("cleanup", flag.ContinueOnError)
 	cfgPath := fs.String("config", "config/lightstack.yaml", "Path to configuration file")
 	dryRun := fs.Bool("dry-run", false, "Enumerate and log what would be purged; delete nothing")
+	version := subcommandVersionFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			os.Exit(0)
 		}
 		os.Exit(2)
+	}
+	if *version {
+		fmt.Println(Version)
+		os.Exit(0)
 	}
 
 	cfg, err := loadConfigForCLI(*cfgPath)
@@ -843,11 +871,16 @@ func runHealthcheck(args []string) int {
 	live := fs.Bool("live", false, "query /livez instead of /readyz")
 	fs.Bool("ready", false, "query /readyz (the default)")
 	addr := fs.String("addr", "http://localhost:35357", "base URL of the identity listener")
+	version := subcommandVersionFlag(fs)
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		return 2
+	}
+	if *version {
+		fmt.Println(Version)
+		return 0
 	}
 
 	path := health.ReadyzPath

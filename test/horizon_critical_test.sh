@@ -22,37 +22,31 @@ LIGHTSTACK_HOST="${LIGHTSTACK_HOST:-localhost}"
 # replaces the seeded hash with it), so prefer OS_PASSWORD / that variable.
 ADMIN_PASSWORD="${ADMIN_PASSWORD:-${OS_PASSWORD:-${LIGHTSTACK_ADMIN_PASSWORD:-secret}}}"
 
+# Build the auth payload with jq, so a password containing `"` or `\` still
+# yields valid JSON (the old single-quoted splice produced a malformed body).
+AUTH_PAYLOAD=$(jq -nc --arg password "$ADMIN_PASSWORD" '{
+  auth: {
+    identity: {
+      methods: ["password"],
+      password: {
+        user: {name: "admin", domain: {name: "Default"}, password: $password}
+      }
+    },
+    scope: {project: {name: "default", domain: {name: "Default"}}}
+  }
+}')
+
 echo "Testing critical Horizon endpoints..."
 echo ""
 
 # Get auth token
 TOKEN=$(curl -s -X POST http://${LIGHTSTACK_HOST}:35357/v3/auth/tokens \
   -H "Content-Type: application/json" \
-  -d '{
-    "auth": {
-      "identity": {
-        "methods": ["password"],
-        "password": {
-          "user": {"name": "admin", "domain": {"name": "Default"}, "password": "'"${ADMIN_PASSWORD:-${LIGHTSTACK_ADMIN_PASSWORD:-secret}}"'"}
-        }
-      },
-      "scope": {"project": {"name": "default", "domain": {"name": "Default"}}}
-    }
-  }' | jq -r '.token.catalog[] | select(.type == "network") | .endpoints[0].url')
+  -d "$AUTH_PAYLOAD" | jq -r '.token.catalog[] | select(.type == "network") | .endpoints[0].url')
 
 AUTH_TOKEN=$(curl -s -i -X POST http://${LIGHTSTACK_HOST}:35357/v3/auth/tokens \
   -H "Content-Type: application/json" \
-  -d '{
-    "auth": {
-      "identity": {
-        "methods": ["password"],
-        "password": {
-          "user": {"name": "admin", "domain": {"name": "Default"}, "password": "'"${ADMIN_PASSWORD:-${LIGHTSTACK_ADMIN_PASSWORD:-secret}}"'"}
-        }
-      },
-      "scope": {"project": {"name": "default", "domain": {"name": "Default"}}}
-    }
-  }' | grep -i "^X-Subject-Token:" | cut -d' ' -f2 | tr -d '\r')
+  -d "$AUTH_PAYLOAD" | grep -i "^X-Subject-Token:" | cut -d' ' -f2 | tr -d '\r')
 
 if [ -z "$AUTH_TOKEN" ]; then
     echo -e "${RED}✗ FAIL${NC} - no X-Subject-Token from Keystone; every check below would read as a 401"
@@ -61,17 +55,7 @@ fi
 
 PROJECT_ID=$(curl -s -X POST http://${LIGHTSTACK_HOST}:35357/v3/auth/tokens \
   -H "Content-Type: application/json" \
-  -d '{
-    "auth": {
-      "identity": {
-        "methods": ["password"],
-        "password": {
-          "user": {"name": "admin", "domain": {"name": "Default"}, "password": "'"${ADMIN_PASSWORD:-${LIGHTSTACK_ADMIN_PASSWORD:-secret}}"'"}
-        }
-      },
-      "scope": {"project": {"name": "default", "domain": {"name": "Default"}}}
-    }
-  }' | jq -r '.token.project.id')
+  -d "$AUTH_PAYLOAD" | jq -r '.token.project.id')
 
 echo "1. Service Catalog - Neutron endpoint"
 echo "   Expected: <scheme>://<host>:9696 with no path suffix (notably no /v2.0)"

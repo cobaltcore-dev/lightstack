@@ -71,7 +71,7 @@ keystone:
   jwt_secret: "change-me-in-production"
   token_ttl: 24h
   admin_user: admin
-  admin_password: "<generate with: openssl rand -base64 24>"
+  admin_password: "REPLACE_WITH_OUTPUT_OF_openssl_rand_base64_24"
 
 # Compute node configuration
 compute:
@@ -373,7 +373,7 @@ keystone:
   jwt_secret: "change-me-in-production"  # JWT signing secret
   token_ttl: 24h                     # Token lifetime
   admin_user: admin                  # Admin username (first-boot seed)
-  admin_password: "<generate a strong password>"  # Admin password (first-boot seed) — required; empty/well-known values are refused
+  admin_password: "REPLACE_WITH_A_STRONG_PASSWORD"  # Admin password (first-boot seed) — required; empty/well-known values are refused
 ```
 
 **Admin bootstrap (first-boot seed):** `admin_password` is applied at startup only
@@ -630,7 +630,7 @@ uuidgen | sha256sum | cut -d' ' -f1
 ```yaml
 keystone:
   admin_user: admin
-  admin_password: "<generate a strong password>"
+  admin_password: "REPLACE_WITH_A_STRONG_PASSWORD"
 ```
 
 **⚠️ There is no usable default: an empty or well-known admin password is refused
@@ -642,7 +642,7 @@ override, `LIGHTSTACK_ADMIN_PASSWORD` — see
 ```yaml
 keystone:
   admin_user: myadmin            # optional; disables the seeded `admin` when changed
-  admin_password: "<generate a strong password>"
+  admin_password: "REPLACE_WITH_A_STRONG_PASSWORD"
 ```
 The configured password is a **first-boot seed** (SPEC-007): applied only while the
 account still carries the default; rotate afterwards via the Identity API

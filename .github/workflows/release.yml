@@ -254,8 +254,18 @@ jobs:
           CHART_REF="oci://ghcr.io/${{ github.repository_owner }}/charts/lightstack:${CHART_VERSION}"
           echo "${GHCR_TOKEN}" | helm registry login ghcr.io \
             -u "${{ github.actor }}" --password-stdin
-          if helm show chart "$CHART_REF" >/dev/null 2>&1; then
-            echo "::warning::${CHART_REF} already exists; skipping chart push (OCI tags are immutable). Bump charts/lightstack/Chart.yaml version before the next release."
+          if EXISTING_CHART="$(helm show chart "$CHART_REF" 2>/dev/null)"; then
+            # Skipping is only safe when the published chart already points at
+            # this release's image. An operator who bumped `appVersion` for the
+            # new release but forgot `version` would otherwise get a fully
+            # green release whose published chart still defaults to the
+            # previous image — visible only in this log.
+            EXISTING_APP_VERSION="$(printf '%s\n' "$EXISTING_CHART" | awk '/^appVersion:/ {print $2}' | tr -d '"' | sed 's/^v//')"
+            if [ "$EXISTING_APP_VERSION" != "${IMAGE_TAG#v}" ]; then
+              echo "::error::${CHART_REF} already exists with appVersion '${EXISTING_APP_VERSION}', but this release is '${IMAGE_TAG}'. Bump charts/lightstack/Chart.yaml version (the chart's OCI tag) so the new chart can be published."
+              exit 1
+            fi
+            echo "::warning::${CHART_REF} already exists with appVersion ${EXISTING_APP_VERSION}; skipping chart push (OCI tags are immutable). Bump charts/lightstack/Chart.yaml version before the next chart change."
             exit 0
           fi
           helm package charts/lightstack --app-version "${IMAGE_TAG}" -d dist/

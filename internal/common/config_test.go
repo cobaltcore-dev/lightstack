@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
 // allowInsecureDefaultSecret opts this test into the development escape hatch:
@@ -937,6 +939,12 @@ func TestLoadConfigRefusesInsecureDefaultAdminPassword(t *testing.T) {
 		{"padded default", "  secret  "},
 		{"empty with a user", ""},
 		{"README-KVM placeholder", "PASTE-OUTPUT-OF-openssl-rand-base64-24"},
+		// docs/CONFIGURATION.md's placeholders: the ones it shipped before the
+		// rewording, and the REPLACE_WITH_… ones it ships now.
+		{"CONFIGURATION.md old password placeholder", "<generate a strong password>"},
+		{"CONFIGURATION.md old openssl placeholder", "<generate with: openssl rand -base64 24>"},
+		{"CONFIGURATION.md new password placeholder", "REPLACE_WITH_A_STRONG_PASSWORD"},
+		{"CONFIGURATION.md new openssl placeholder", "REPLACE_WITH_OUTPUT_OF_openssl_rand_base64_24"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			body := "keystone:\n  jwt_secret: \"" + goodSecret + "\"\n  admin_user: admin\n  admin_password: \"" + tc.password + "\"\n"
@@ -992,6 +1000,98 @@ func TestLoadConfigAllowsInsecureDefaultSecretWithOverride(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestDeploymentsArmTheSecretGuard pins the boot paths the guard would
+// otherwise break (PR #103 review, P1). A compose service that ships a
+// denylisted default JWT secret boots the server against exactly that value
+// unless the operator overrides it, so it must also carry the documented
+// escape hatch. Stacks that require a real secret (${VAR:?…}) or read an
+// operator-supplied config set no canned default, and a migration-only service
+// sets no secret at all, so all of those are skipped.
+func TestDeploymentsArmTheSecretGuard(t *testing.T) {
+	type composeService struct {
+		Environment any `yaml:"environment"`
+	}
+	type composeFile struct {
+		Services map[string]composeService `yaml:"services"`
+	}
+
+	root := filepath.Join("..", "..", "deployments")
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.Contains(d.Name(), "compose") {
+			return nil
+		}
+		if ext := filepath.Ext(d.Name()); ext != ".yml" && ext != ".yaml" {
+			return nil
+		}
+
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		var doc composeFile
+		if err := yaml.Unmarshal(raw, &doc); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+
+		for name, svc := range doc.Services {
+			env := composeEnvironment(svc.Environment)
+			secret, ok := env["LIGHTSTACK_JWT_SECRET"]
+			if !ok {
+				continue
+			}
+			if !isInsecureDefaultSecret(composeDefault(secret), insecureDefaultJWTSecrets) {
+				continue
+			}
+			armed, ok := env["LIGHTSTACK_ALLOW_INSECURE_DEFAULT_SECRET"]
+			if !ok || (composeDefault(armed) != "1" && composeDefault(armed) != "true") {
+				t.Errorf("%s: service %q boots with denylisted jwt secret %q but does not arm LIGHTSTACK_ALLOW_INSECURE_DEFAULT_SECRET (got %q); it would refuse to start",
+					path, name, composeDefault(secret), armed)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk deployments: %v", err)
+	}
+}
+
+// composeEnvironment normalizes a compose `environment:` block, which may be a
+// mapping or a list of KEY=VALUE strings.
+func composeEnvironment(raw any) map[string]string {
+	env := make(map[string]string)
+	switch v := raw.(type) {
+	case map[string]any:
+		for key, value := range v {
+			if value == nil { // `KEY:` with no value means the empty string
+				env[key] = ""
+				continue
+			}
+			env[key] = fmt.Sprint(value)
+		}
+	case []any:
+		for _, item := range v {
+			key, value, _ := strings.Cut(fmt.Sprint(item), "=")
+			env[key] = value
+		}
+	}
+	return env
+}
+
+// composeDefault returns the fallback of a ${VAR:-default} reference, or the
+// value unchanged when it carries no default.
+func composeDefault(value string) string {
+	if !strings.HasPrefix(value, "${") || !strings.HasSuffix(value, "}") {
+		return value
+	}
+	if _, fallback, ok := strings.Cut(value, ":-"); ok {
+		return strings.TrimSuffix(fallback, "}")
+	}
+	return value
 }
 
 // TestLoadConfigAcceptsARandomSecret is the positive control for the guard: a
