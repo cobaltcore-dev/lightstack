@@ -871,6 +871,8 @@ DISABLED_PANELS = ['stacks']
 
 **Setup**:
 ```bash
+# The JWT secret is required; the admin password is the shipped `secret`
+export LIGHTSTACK_JWT_SECRET="$(openssl rand -base64 32)"
 docker compose -f deployments/docker-compose-horizon.yml up -d
 ```
 

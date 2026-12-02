@@ -130,7 +130,7 @@ Defaults target the single-node stub MVP. "Mode" = where the value applies.
 | `neutron.securityGroupMode` | `stub` | all | `stub` / `iptables` / `ebpf` |
 | `neutron.networkNode` | `""` | multi-node | the node holding every router and network DHCP: its Kubernetes node name. Required, the render refuses multi-node without it; ignored on a single node, its own network node |
 | `cinder.storageMode` | `stub` | all | `stub` / `local` / `rbd` / `local,rbd` |
-| `glance.storageMode` | `stub` | all | `stub` / `local` / `rbd` / `s3` / hybrids |
+| `glance.storageMode` | `stub` | all | `stub` / `local` / `s3` / `local,s3` (`rbd`/`local,rbd` accepted but RBD ops are unimplemented placeholders) |
 
 ### Real mode (privileged; single-node host-validated — SPEC-009)
 | Key | Default | Mode | Purpose |
@@ -184,7 +184,7 @@ allow the floating range for the network node there.
 |-----|---------|------|---------|
 | `cache.enabled` | `false` | all | opt-in Redis cache |
 | `cache.redisUrl` | `""` | all | **single shared** Redis in multi-node (FR-006a) |
-| `dataRetentionPolicy` | `retain` | all | only `retain` is active; the `delete` purge is deferred to issue #53 |
+| `dataRetentionPolicy` | `retain` | all | both implemented: `retain` keeps all state; `delete` runs the irreversible purge below |
 | `logging.level` / `logging.format` | `info` / `json` | all | structured logs (FR-013a) |
 | `resources` / `nodeSelector` / `tolerations` / `affinity` | `{}`/… | all | pod scheduling |
 

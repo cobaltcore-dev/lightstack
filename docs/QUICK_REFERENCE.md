@@ -6,13 +6,15 @@
 ## Quick Start
 
 ```bash
-# Start everything
+# Start everything (the JWT secret is required; the admin password is the shipped `secret`)
 cd lightstack/deployments
+export LIGHTSTACK_JWT_SECRET="$(openssl rand -base64 32)"
 docker compose -f docker-compose-horizon.yml up -d
 
 # Access Horizon
 open http://localhost/dashboard
 # Login: Domain=Default, User=admin, Password=secret
+# Change keystone.admin_password before exposing the deployment.
 
 # Check status
 docker compose -f docker-compose-horizon.yml ps
@@ -40,6 +42,11 @@ docker compose -f docker-compose-horizon.yml logs --tail 100 # Last 100 lines
 docker exec -it lightstack /bin/sh                    # lightstack container
 docker exec -it lightstack-horizon /bin/bash          # Horizon container
 docker exec -it lightstack-postgres psql -U lightstack       # Database
+
+# Lightstack CLI subcommands (binary on the host, or /app/lightstack in the container)
+lightstack healthcheck --ready                        # Health probe (--live for liveness)
+lightstack cleanup --dry-run                          # Preview cleanup of orphaned state
+lightstack console-tokens list                        # noVNC console tokens (also: purge)
 ```
 
 ## Service Ports
@@ -52,14 +59,15 @@ docker exec -it lightstack-postgres psql -U lightstack       # Database
 | Neutron | 9696 | http://localhost:9696/ |
 | Cinder | 8776 | http://localhost:8776/ |
 | Glance | 9292 | http://localhost:9292/ |
+| Placement (stub) | 8778 | in-process only — not published by the compose stacks |
 | Metadata | 8775 | http://localhost:8775/ |
-| noVNC | 6080 | http://localhost:6080/ |
+| noVNC console | — | not in the compose stacks; the proxy is chart/real-mode only (`console-tokens` manages its tokens) |
 | PostgreSQL | 5432 | localhost:5432 |
 
 ## OpenStack CLI Setup
 
 ```bash
-# Export environment
+# Export environment (the shipped dev default; change keystone.admin_password to rotate)
 export OS_AUTH_URL=http://localhost:35357/v3
 export OS_PROJECT_NAME=default
 export OS_USERNAME=admin
@@ -156,20 +164,19 @@ tar czf config-backup-$(date +%Y%m%d).tar.gz docker-compose-horizon.yml horizon-
 cat backup-20260313.sql | docker exec -i lightstack-postgres psql -U lightstack lightstack
 ```
 
-## Default Credentials
+## Credentials
 
 - **Horizon URL**: http://localhost/dashboard
 - **Domain**: Default
 - **Username**: admin
-- **Password**: secret
+- **Password**: `secret` — the shipped default; nothing refuses it, so change `keystone.admin_password` before exposing the stack
 - **Project**: default
-
-⚠️ **Change these in production!**
 
 ## Production Checklist
 
 - [ ] Change postgres password
-- [ ] Generate secure JWT secret
+- [ ] Generate secure JWT secret (`LIGHTSTACK_JWT_SECRET`)
+- [ ] Change the seeded admin password (`keystone.admin_password`)
 - [ ] Generate secure Horizon SECRET_KEY
 - [ ] Enable HTTPS
 - [ ] Configure ALLOWED_HOSTS
