@@ -101,8 +101,17 @@ jobs:
       - name: Install qemu-img for image normalization tests
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-utils
 
+      # The migration round-trip tests take the schema down and back up. On the one PostgreSQL
+      # database every package shares, their DDL locks queue the other packages' queries, and a
+      # 900 ms node-converge deadline in internal/nova expired behind them (run 46890863390).
+      # Give the package the database alone first; the parallel run below excludes it.
+      - name: Run migration tests with race detector
+        run: go test -race -coverprofile=coverage-db.txt -covermode=atomic ./internal/database/...
+        env:
+          LIGHTSTACK_TEST_DB_URL: postgres://lightstack:secret@localhost:5432/lightstack_test?sslmode=disable
+
       - name: Run unit tests with race detector
-        run: go test -race -coverprofile=coverage.txt -covermode=atomic $(go list ./... | grep -v '/test/contract')
+        run: go test -race -coverprofile=coverage.txt -covermode=atomic $(go list ./... | grep -v '/test/contract' | grep -v '^github.com/cobaltcore-dev/lightstack/internal/database$')
         env:
           LIGHTSTACK_TEST_DB_URL: postgres://lightstack:secret@localhost:5432/lightstack_test?sslmode=disable
 
@@ -116,7 +125,9 @@ jobs:
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
-          files: ./coverage.txt
+          files: |
+            ./coverage.txt
+            ./coverage-db.txt
           flags: unittests
           name: codecov-lightstack
 
