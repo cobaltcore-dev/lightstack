@@ -1,6 +1,6 @@
 name: Bug report
 description: Report a deviation from upstream OpenStack API behavior or a lightstack defect
-labels: ["bug", "triage"]
+labels: ["bug"]
 body:
   - type: markdown
     attributes:
@@ -29,7 +29,7 @@ body:
         - Neutron (9696)
         - Cinder (8776)
         - Glance (9292)
-        - Placement
+        - Placement (8778)
         - Metadata
         - Cross-service
         - Other
@@ -105,4 +105,4 @@ body:
       description: >
         lightstack version/release you deployed (see `CHANGELOG.md`), deployment mode (stub / real), storage mode,
         networking mode — see docs/STORAGE_MODES.md and docs/NETWORKING_MODES.md.
-      placeholder: "lightstack v0.x.y, real mode, storage=ceph-rgw, networking=vxlan"
+      placeholder: "lightstack v0.x.y, real mode, glance storage=s3 (Ceph RGW), networking=iptables, vxlan_enabled=true"

@@ -7,8 +7,8 @@ For deeper Claude Code-specific guidance see `CLAUDE.md`; contribution process: 
 
 Lightstack is a single Go binary that reimplements the five core OpenStack services
 (Keystone, Nova, Neutron, Cinder, Glance) plus a Placement stub and an EC2-compatible
-metadata service — inspired by how K3s simplified Kubernetes. One process, one PostgreSQL
-database, zero message queues, synchronous APIs.
+metadata service — inspired by how K3s simplified Kubernetes. One process, one database
+(PostgreSQL, or one SQLite file on a single node), zero message queues, synchronous APIs.
 
 **SPEC-000: OpenStack API compliance is priority zero.** Upstream OpenStack behavior is the
 reference implementation — never invent semantics. If Lightstack and upstream disagree,
@@ -32,7 +32,7 @@ macOS) and **real mode** (libvirt, netlink, Ceph RBD, S3 — Linux only), select
 | `cmd/lightstack-migrate/` | Standalone migration binary |
 | `internal/<service>/` | One package per OpenStack service: `keystone`, `nova`, `neutron`, `cinder`, `glance`, plus `placement`, `metadata` |
 | `internal/common/` | Config loading, error helpers/pagination, `BaseURL`, endpoint `scheme`, SQL builder, roles |
-| `internal/database/` | pgx pool usage, models, `WithTx` transactions, migration wiring (golang-migrate) |
+| `internal/database/` | `database.DB` — one interface over pgxpool (PostgreSQL) or `modernc.org/sqlite`; models, `WithTx` transactions, migration view wiring (golang-migrate) |
 | `pkg/paths/` | `state_path` resolution (node-local state root, default `/var/lib/lightstack`) |
 | `pkg/hypervisor`, `pkg/networking`, `pkg/storage` | libvirt, netlink/VXLAN, and storage backends (local/RBD/S3) |
 | `test/contract/` | gophercloud contract tests — the OpenStack API compliance gate |
@@ -42,7 +42,9 @@ macOS) and **real mode** (libvirt, netlink, Ceph RBD, S3 — Linux only), select
 | `docs/review/` | Comprehensive review reports (fix loops run until CLEAN) |
 | `charts/lightstack/`, `charts/horizon/` | Helm charts |
 | `deployments/` | Docker compose stacks, horizon config, systemd units |
-| `migrations/` | Numbered `NNN_name.up.sql` / `.down.sql` migrations |
+| `migrations/` | Numbered `NNN_name.up.sql` / `.down.sql` migrations, plus `.postgres`/`.sqlite` variants; one folder read through a per-backend view (see `migrations/README.md`) |
+| `.specify/` | Spec-kit scripts and templates, plus `.specify/memory/constitution.md` (the governing constitution, six principles), that back the spec workflow |
+| `.claude/` | Claude Code commands/memory — `.claude/memory/constitution.md` is the generic spec-kit boilerplate, **not** the governing document |
 
 ## Ground truth commands
 
@@ -65,7 +67,9 @@ make db-up   # start dev PostgreSQL in Docker
 # create the scratch database once (the harness migrates it but does not create it)
 docker exec lightstack-postgres psql -U lightstack -c 'CREATE DATABASE lightstack_test'
 LIGHTSTACK_TEST_DB_URL=postgres://lightstack:secret@localhost:5432/lightstack_test make test
-make migrate # apply migrations (golang-migrate)
+make migrate # apply migrations: go run ./cmd/lightstack-migrate up; DB_URL picks the
+             #   backend (postgres://… or sqlite:///absolute/path). golang-migrate's own
+             #   CLI cannot read the folder
 ```
 
 Without `LIGHTSTACK_TEST_DB_URL`, DB-backed unit tests skip rather than fail.
@@ -76,7 +80,8 @@ Without `LIGHTSTACK_TEST_DB_URL`, DB-backed unit tests skip rather than fail.
   The "SAP Sign-off Check" CI job rejects any PR commit missing a valid `@sap.com` trailer.
 - **Conventional commits**: `feat(nova): …`, `fix(cinder): …`, `refactor(glance): …`,
   `docs`, `test`, `chore`.
-- **Branches**: `main`, `stable*`, and `releases*` are protected — work on PR branches only.
+- **Branches**: `main`, `release/*`, `stable*`, and `releases*` are protected — work on PR
+  branches only, and a PR into a protected branch needs one approving review (ruleset 2339824).
 - **API changes need contract tests**: any endpoint added or behavior changed gets a test in
   `test/contract/` (gophercloud). This is the SPEC-000 gate CI runs.
 - **Tenant isolation and admin-only surfaces are security-critical** — see

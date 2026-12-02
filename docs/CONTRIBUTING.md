@@ -94,15 +94,17 @@ git remote add upstream https://github.com/cobaltcore-dev/lightstack.git
 make install-deps
 
 # Install development tools: golangci-lint (pinned, built into .tools/bin),
-# air (hot reload), the golang-migrate CLI, and Helm + the helm-unittest
-# plugin needed by 'make chart-test'
+# air (hot reload), and Helm + the helm-unittest plugin needed by 'make chart-test'.
+# The migration CLI is NOT installed: it cannot read this repo's migrations folder
+# (see 'Run Migrations' below)
 make install-tools
 ```
 
 ### 2. Start PostgreSQL
 
 ```bash
-# Dockerized PostgreSQL 18 (container name: lightstack-postgres)
+# Dockerized PostgreSQL 18.7 (container name: lightstack-postgres). The compose
+# stacks use postgres:18.7-alpine; pass POSTGRES_VERSION=18.7-alpine to match.
 make db-up
 
 # Stop it again with
@@ -116,6 +118,13 @@ make db-down
 ```bash
 make migrate
 ```
+
+`make migrate` runs `go run ./cmd/lightstack-migrate up`, not golang-migrate's `migrate`
+CLI: one `migrations/` folder serves both backends, read through a per-backend view, and
+`migrate` rejects the two files that share a version (`duplicate migration file: 073_…`).
+`DB_URL` (passed through as `LIGHTSTACK_DB_URL`) selects the backend — `postgres://…` or
+`sqlite:///absolute/path/lightstack.db`.
+The server also applies pending migrations at startup.
 
 ### 4. Build and Run
 
@@ -162,9 +171,11 @@ Use descriptive branch names:
 
 ### Protected Branches
 
-The `main`, `stable/**`, and `releases/**` branches are push-protected:
+The `main`, `release/*`, `stable/**`, and `releases/**` branches are push-protected
+(GitHub ruleset 2339824; only `main` and the live `release/*` branches exist today):
 
 - **Always** work in a feature branch and open a pull request — never commit directly to these branches.
+- **A pull request into a protected branch needs one approving review** before it can merge.
 - **Never** force-push to them. Force-pushing your own feature branch (e.g. to add a missing sign-off) is fine.
 
 ### Commit Messages
@@ -652,8 +663,9 @@ listed here; both have shipped — see `internal/neutron/floatingip.go` and
 ### Medium Priority
 
 2. **eBPF Security Groups**
-   - East-west XDP filtering: the eBPF object does not load in a stock
-     build, so eBPF mode currently adds no east-west filtering — see
+   - The eBPF filter is not wired: `networking_mode: ebpf` behaves exactly as
+     `iptables` mode, because each port is firewalled by its own
+     `iptables`/`ip6tables` chains on its node (SPEC-033 FR-047). See
      [`docs/EBPF_STATUS.md`](EBPF_STATUS.md) for the exact state and what
      remains
    - Kernel-space filtering, performance improvement over iptables

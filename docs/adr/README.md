@@ -11,7 +11,7 @@ that are local to one spec stay in that spec's `spec.md`.
 
 ## Format
 
-ADRs are numbered `ADR-NNN` (next free number: **003**), one file each:
+ADRs are numbered `ADR-NNN` (next free number: **004**), one file each:
 `ADR-NNN-short-title.md`, created from [`_TEMPLATE.md`](_TEMPLATE.md). Once an ADR
 is Accepted its Decision section does not get rewritten — later changes are
 recorded as amendments inside the document, or as a new ADR that supersedes it.
@@ -27,8 +27,9 @@ recorded as amendments inside the document, or as a new ADR that supersedes it.
 | ADR | Title | Status | Date | One line |
 |-----|-------|--------|------|----------|
 | [ADR-000](ADR-000-when-to-write-an-adr.md) | When to write an ADR | Accepted | 2026-10-14 | The process ADR: what makes a decision ADR-worthy |
-| [ADR-001](ADR-001-database-dependency-injection.md) | Database Dependency Injection | Accepted | 2026-04-20 | `*pgxpool.Pool` through service constructors instead of a global — implemented by [SPEC-027](../specs/027-database-pool-injection/spec.md) |
+| [ADR-001](ADR-001-database-dependency-injection.md) | Database Dependency Injection | Accepted | 2026-04-20 | The pool through service constructors instead of a global — implemented by [SPEC-027](../specs/027-database-pool-injection/spec.md) |
 | [ADR-002](ADR-002-rate-limiting-architecture.md) | Rate Limiting Architecture | Accepted | 2026-04-20 | Two-tier in-process rate limiting (`golang.org/x/time/rate`, IP + project) — not yet implemented |
+| [ADR-003](ADR-003-pluggable-database-backend.md) | Pluggable Database Backend | Accepted | 2026-10-12 | A `database.DB` interface over pgxpool or SQLite, chosen by `database.url` — amends ADR-001, implemented by [SPEC-028](../specs/028-sqlite-database-layer/spec.md) |
 
 ## Relationship to specs
 

@@ -41,6 +41,10 @@ the decision, it does not own it (see ADR-001 ↔ SPEC-027).
   standard-library rate limiting changed the system's abuse-resistance posture
   (criterion 3) and ruled out whole design families (Redis-backed, per-endpoint)
   for the single-binary architecture (criterion 1).
+- **ADR-003 (pluggable database backend)**: adding SQLite alongside PostgreSQL
+  changed the dependency set of every deployment (criterion 4: a second driver in
+  the binary, no external database server required) and amended ADR-001's rejected
+  interface; implemented by [SPEC-028](../specs/028-sqlite-database-layer/spec.md).
 
 ## Consequences
 
