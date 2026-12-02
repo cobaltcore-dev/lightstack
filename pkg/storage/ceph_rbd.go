@@ -12,6 +12,24 @@ import (
 	"github.com/ceph/go-ceph/rbd"
 )
 
+// rbdObjectOrder is the RADOS object order for a new image: 22 means 4 MiB
+// objects, Ceph's default.
+const rbdObjectOrder = 22
+
+// radosConn returns the connection set by initCephConnection. The fields are
+// typed `any` so the package builds without the ceph tag; this file is the only
+// place that knows the concrete types.
+func (c *CephClient) radosConn() (*rados.Conn, bool) {
+	conn, ok := c.conn.(*rados.Conn)
+	return conn, ok
+}
+
+// radosIOContext returns the pool IO context set by initCephConnection.
+func (c *CephClient) radosIOContext() (*rados.IOContext, bool) {
+	ioctx, ok := c.ioctx.(*rados.IOContext)
+	return ioctx, ok
+}
+
 // initCephConnection initializes connection to Ceph cluster (build tag: ceph)
 func (c *CephClient) initCephConnection() error {
 	conn, err := rados.NewConn()
@@ -45,26 +63,28 @@ func (c *CephClient) initCephConnection() error {
 
 // Close closes Ceph connection (build tag: ceph)
 func (c *CephClient) Close() error {
-	if c.ioctx != nil {
-		c.ioctx.Destroy()
+	if ioctx, ok := c.radosIOContext(); ok {
+		ioctx.Destroy()
 	}
-	if c.conn != nil {
-		c.conn.Shutdown()
+	if conn, ok := c.radosConn(); ok {
+		conn.Shutdown()
 	}
 	return nil
 }
 
 // createVolumeRBD creates an RBD volume (build tag: ceph)
 func (c *CephClient) createVolumeRBD(ctx context.Context, volumeID string, sizeGB int) error {
-	if c.ioctx == nil {
+	ioctx, ok := c.radosIOContext()
+	if !ok {
 		return fmt.Errorf("Ceph connection not initialized")
 	}
 
 	imageName := "volume-" + volumeID
 	sizeBytes := uint64(sizeGB) * 1024 * 1024 * 1024
 
-	// Create RBD image
-	_, err := rbd.Create(c.ioctx, imageName, sizeBytes, rbd.RbdFeatureLayering)
+	// Create RBD image. Create's fourth parameter is the object order and the
+	// variadic arguments are the feature bits.
+	_, err := rbd.Create(ioctx, imageName, sizeBytes, rbdObjectOrder, rbd.FeatureLayering)
 	if err != nil {
 		return fmt.Errorf("failed to create RBD image %s: %w", imageName, err)
 	}
@@ -74,7 +94,8 @@ func (c *CephClient) createVolumeRBD(ctx context.Context, volumeID string, sizeG
 
 // deleteVolumeRBD deletes an actual RBD volume (build tag: ceph)
 func (c *CephClient) deleteVolumeRBD(ctx context.Context, volumeID string) error {
-	if c.ioctx == nil {
+	ioctx, ok := c.radosIOContext()
+	if !ok {
 		return fmt.Errorf("Ceph connection not initialized")
 	}
 
@@ -84,7 +105,7 @@ func (c *CephClient) deleteVolumeRBD(ctx context.Context, volumeID string) error
 	// sweep reclaims a backing it may have already removed once, and a retried delete
 	// would otherwise 503 forever on a row whose image is gone (upstream's RBD driver
 	// treats ErrNotFound the same way).
-	err := rbd.RemoveImage(c.ioctx, imageName)
+	err := rbd.RemoveImage(ioctx, imageName)
 	if err != nil && !errors.Is(err, rbd.ErrNotFound) {
 		return fmt.Errorf("failed to remove RBD image %s: %w", imageName, err)
 	}
@@ -94,14 +115,15 @@ func (c *CephClient) deleteVolumeRBD(ctx context.Context, volumeID string) error
 
 // volumeExistsRBD checks if an actual RBD volume exists (build tag: ceph)
 func (c *CephClient) volumeExistsRBD(ctx context.Context, volumeID string) (bool, error) {
-	if c.ioctx == nil {
+	ioctx, ok := c.radosIOContext()
+	if !ok {
 		return false, fmt.Errorf("Ceph connection not initialized")
 	}
 
 	imageName := "volume-" + volumeID
 
 	// List images and check if our image exists
-	imageNames, err := rbd.GetImageNames(c.ioctx)
+	imageNames, err := rbd.GetImageNames(ioctx)
 	if err != nil {
 		return false, fmt.Errorf("failed to list RBD images: %w", err)
 	}
@@ -117,7 +139,8 @@ func (c *CephClient) volumeExistsRBD(ctx context.Context, volumeID string) (bool
 
 // CreateSnapshot creates a snapshot of a volume (build tag: ceph)
 func (c *CephClient) CreateSnapshotRBD(ctx context.Context, volumeID, snapshotID string) error {
-	if c.ioctx == nil {
+	ioctx, ok := c.radosIOContext()
+	if !ok {
 		return nil // Stub behavior for non-RBD modes
 	}
 
@@ -125,25 +148,25 @@ func (c *CephClient) CreateSnapshotRBD(ctx context.Context, volumeID, snapshotID
 	snapName := "snap-" + snapshotID
 
 	// Open RBD image
-	image, err := rbd.OpenImage(c.ioctx, imageName, "")
+	image, err := rbd.OpenImage(ioctx, imageName, "")
 	if err != nil {
 		return fmt.Errorf("failed to open RBD image %s: %w", imageName, err)
 	}
 	defer image.Close()
 
-	// Create snapshot
-	snapshot, err := image.CreateSnapshot(snapName)
-	if err != nil {
+	// Create snapshot. The snapshot is owned by the image, so closing the image
+	// releases it; Snapshot has no Release/Close of its own.
+	if _, err := image.CreateSnapshot(snapName); err != nil {
 		return fmt.Errorf("failed to create snapshot %s: %w", snapName, err)
 	}
-	snapshot.Release()
 
 	return nil
 }
 
 // DeleteSnapshot deletes a snapshot (build tag: ceph)
 func (c *CephClient) DeleteSnapshotRBD(ctx context.Context, volumeID, snapshotID string) error {
-	if c.ioctx == nil {
+	ioctx, ok := c.radosIOContext()
+	if !ok {
 		return nil // Stub behavior for non-RBD modes
 	}
 
@@ -152,7 +175,7 @@ func (c *CephClient) DeleteSnapshotRBD(ctx context.Context, volumeID, snapshotID
 
 	// A missing image or snapshot is already deleted (as for a volume above): the sweep
 	// may reclaim a backing twice, and a retried delete must not 503 on an absent one.
-	image, err := rbd.OpenImage(c.ioctx, imageName, "")
+	image, err := rbd.OpenImage(ioctx, imageName, "")
 	if err != nil {
 		if errors.Is(err, rbd.ErrNotFound) {
 			return nil
@@ -175,14 +198,15 @@ func (c *CephClient) DeleteSnapshotRBD(ctx context.Context, volumeID, snapshotID
 
 // GetVolumeSizeRBD gets the size of a volume (build tag: ceph)
 func (c *CephClient) GetVolumeSizeRBD(ctx context.Context, volumeID string) (int, error) {
-	if c.ioctx == nil {
+	ioctx, ok := c.radosIOContext()
+	if !ok {
 		return 0, nil // Stub behavior
 	}
 
 	imageName := "volume-" + volumeID
 
 	// Open RBD image
-	image, err := rbd.OpenImage(c.ioctx, imageName, "")
+	image, err := rbd.OpenImage(ioctx, imageName, "")
 	if err != nil {
 		return 0, fmt.Errorf("failed to open RBD image %s: %w", imageName, err)
 	}
@@ -201,12 +225,13 @@ func (c *CephClient) GetVolumeSizeRBD(ctx context.Context, volumeID string) (int
 
 // HealthRBD checks if Ceph cluster is accessible (build tag: ceph)
 func (c *CephClient) HealthRBD(ctx context.Context) error {
-	if c.conn == nil {
+	conn, ok := c.radosConn()
+	if !ok {
 		return fmt.Errorf("Ceph connection not initialized")
 	}
 
 	// Check connection status
-	if err := c.conn.PingMonitor(""); err != nil {
+	if _, err := conn.PingMonitor(""); err != nil {
 		return fmt.Errorf("Ceph cluster health check failed: %w", err)
 	}
 
