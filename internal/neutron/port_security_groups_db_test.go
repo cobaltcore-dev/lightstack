@@ -297,12 +297,18 @@ func TestResolveSecurityGroup(t *testing.T) {
 	})
 }
 
-// sgTestInstance inserts an instance in the seeded project, removed again by cleanup.
+// seededUserID is the admin user migration 002 seeds, and seededProjectID's only member.
+const seededUserID = "00000000-0000-0000-0000-000000000001"
+
+// sgTestInstance inserts an instance in the seeded project, removed again by cleanup. Its user is
+// set: PostgreSQL test runs share one database across package binaries, and internal/nova lists
+// every server of this project — an ownerless row there failed its detail listing with 500
+// (PR #124, run 46890863390).
 func sgTestInstance(t *testing.T) string {
 	t.Helper()
 	id := uuid.NewString()
 	if _, err := testPool.Exec(context.Background(),
-		"INSERT INTO instances (id, name, project_id) VALUES ($1, $2, $3)", id, "spec033-alloc-"+id[:8], seededProjectID,
+		"INSERT INTO instances (id, name, project_id, user_id) VALUES ($1, $2, $3, $4)", id, "spec033-alloc-"+id[:8], seededProjectID, seededUserID,
 	); err != nil {
 		t.Fatalf("seed instance: %v", err)
 	}
