@@ -59,10 +59,6 @@ func (svc *Service) ListGroups(c *gin.Context) {
 		return
 	}
 
-	if groups == nil {
-		groups = []gin.H{}
-	}
-
 	c.JSON(200, gin.H{"groups": groups})
 }
 
@@ -337,10 +333,6 @@ func (svc *Service) ListGroupUsers(c *gin.Context) {
 		log.Error().Err(err).Msg("rows iteration error")
 		common.SendError(c, common.NewInternalServerError("failed to read results"))
 		return
-	}
-
-	if users == nil {
-		users = []gin.H{}
 	}
 
 	c.JSON(200, gin.H{"users": users})

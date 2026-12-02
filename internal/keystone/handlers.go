@@ -432,10 +432,6 @@ func (svc *Service) ListAuthProjects(c *gin.Context) {
 		return
 	}
 
-	if projects == nil {
-		projects = []gin.H{}
-	}
-
 	c.JSON(http.StatusOK, gin.H{"projects": projects})
 }
 
@@ -1196,10 +1192,6 @@ func (svc *Service) ListUserProjectRoles(c *gin.Context) {
 		return
 	}
 
-	if roles == nil {
-		roles = []gin.H{}
-	}
-
 	c.JSON(http.StatusOK, gin.H{"roles": roles})
 }
 
@@ -1334,10 +1326,6 @@ func (svc *Service) ListRoleAssignments(c *gin.Context) {
 		log.Error().Err(err).Msg("rows iteration error")
 		common.SendError(c, common.NewInternalServerError("failed to read results"))
 		return
-	}
-
-	if assignments == nil {
-		assignments = []gin.H{}
 	}
 
 	c.JSON(http.StatusOK, gin.H{"role_assignments": assignments})

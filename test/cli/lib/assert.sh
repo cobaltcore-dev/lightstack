@@ -163,6 +163,11 @@ assert_regex() {
 # OSC 7.0.0 assumes find_application_credential returns a resource even when
 # ignore_missing is true. Track its resulting exception only after independently
 # proving that the authenticated API returns 404 for the same credential.
+#
+# $1 must be a credential *id*: the probe below GETs
+# /users/{user_id}/application_credentials/{id}, which the API resolves by id
+# only. A name would 404 even when the credential exists, turning a real client
+# failure into a false known-failure.
 assert_missing_application_credential() {
     local credential="$1" auth user token code base
     if [[ "$OSC_RC" != 0 ]] && printf '%s' "$OSC_ERR" | grep -Eq "'NoneType' object (is not subscriptable|has no attribute 'id')"; then
