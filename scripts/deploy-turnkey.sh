@@ -344,7 +344,7 @@ validate_config() {
 
 generate_secrets() {
     JWT_SECRET="$(openssl rand -hex 32)"
-    # The seeded admin account (migrations/002) starts with the public
+    # The seeded admin account starts with the public
     # default; the secret guard refuses to boot on it, so a real one is
     # generated here and flows into the config, the CLI env file, Horizon's
     # deployment and the summary.

@@ -172,7 +172,7 @@ get_configuration() {
     JWT_SECRET=$(openssl rand -base64 32)
     log_info "Generated JWT secret for Keystone"
 
-    # Bootstrap admin password — the seeded admin account (migrations/002)
+    # Bootstrap admin password — the seeded admin account
     # starts with the public default; the secret guard refuses to boot on it,
     # so the deploy generates a real one. Passed through to the config file,
     # the CLI environment file and the summary below.

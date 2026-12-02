@@ -20,4 +20,4 @@ Use the configured admin password for OpenStack API or CLI authentication. The s
 
 For PostgreSQL, set LIGHTSTACK_DB_URL to your test PostgreSQL connection URL instead. Image and volume operations that normalize images require qemu-img; cloud-init ISO creation requires genisoimage. Real libvirt or network testing additionally requires the host setup documented in the repository.
 
-This initial release bundle retains the existing numbered migrations. The proposed migration squash in PR #117 is a separate change and is not included.
+This initial release bundle carries the repository's `migrations/` directory as built; the migration layout is not part of the bundle format.

@@ -69,7 +69,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   refuses them — case-insensitively and ignoring surrounding whitespace, so the
   uppercase spelling in `deployments/README-KVM.md` is caught too (that example
   now generates a per-deployment secret instead). It also refuses a well-known
-  or empty `keystone.admin_password` — unconditionally: migrations/002 seeds an
+  or empty `keystone.admin_password` — unconditionally: the seed data creates an
   enabled `admin` account with bcrypt(`secret`) in every deployment, so a config
   that omits the field boots with the public credential live. A
   `LIGHTSTACK_ADMIN_PASSWORD` environment override (mirroring

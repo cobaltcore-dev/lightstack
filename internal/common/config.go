@@ -460,7 +460,7 @@ func loadConfig(path string, enforceSecretGuard bool) (*Config, error) {
 					"For isolated development or test environments only, " +
 					"LIGHTSTACK_ALLOW_INSECURE_DEFAULT_SECRET=1 opts out of this check")
 		}
-		// The admin half has no omit-both escape: migrations/002 seeds an
+		// The admin half has no omit-both escape: the seed data creates an
 		// enabled `admin` account with bcrypt("secret") in EVERY deployment,
 		// and BootstrapAdmin only warns when no password is configured — so
 		// a config that omits the field boots with the public credential
@@ -502,7 +502,7 @@ var insecureDefaultJWTSecrets = map[string]struct{}{
 // insecureDefaultAdminPasswords are the well-known bootstrap-admin passwords
 // shipped in this repository (config/lightstack.yaml: "secret") and left by
 // operators who never changed it. Empty is refused unconditionally — the
-// migrations/002 seed leaves admin/secret live when no password is
+// seed data leaves admin/secret live when no password is
 // configured, so "omitted" is exactly as dangerous as the public default.
 var insecureDefaultAdminPasswords = map[string]struct{}{
 	"":       {},

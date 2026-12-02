@@ -958,7 +958,7 @@ func TestLoadConfigRefusesInsecureDefaultAdminPassword(t *testing.T) {
 		})
 	}
 
-	// Both admin fields omitted: REFUSED. migrations/002 seeds an enabled
+	// Both admin fields omitted: REFUSED. The seed data creates an enabled
 	// admin/secret account in every deployment and BootstrapAdmin only warns
 	// on an empty configured password — omitting the field is how the public
 	// credential stays live (round-2 review F1).
