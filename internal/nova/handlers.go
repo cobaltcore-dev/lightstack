@@ -1762,8 +1762,8 @@ func (svc *Service) ListServersDetail(c *gin.Context) {
 	}
 
 	rows, err := svc.pool.Query(c.Request.Context(), fmt.Sprintf(`
-		SELECT i.id, i.name, i.status, i.power_state, i.project_id, i.user_id,
-		       i.flavor_id, i.image_id, i.created_at, i.updated_at, i.launched_at,
+		SELECT i.id, i.name, i.status, i.power_state, i.project_id, i.user_id::text,
+		       i.flavor_id::text, i.image_id::text, i.created_at, i.updated_at, i.launched_at,
 		       i.key_name, i.locked,
 		       f.vcpus, f.ram_mb, f.disk_gb, f.name as flavor_name
 		FROM instances i
@@ -1782,12 +1782,18 @@ func (svc *Service) ListServersDetail(c *gin.Context) {
 	var servers []gin.H
 	var ids []string
 	for rows.Next() {
-		var id, name, status, rowProjectID, userID, flavorID, flavorName string
-		var powerState, vcpus, ramMB, diskGB int
+		var id, name, status, rowProjectID string
+		// Every column an instance may lack is read into its nullable type. user_id is NULL when
+		// the owner is gone (users deletion sets it, ON DELETE SET NULL, migration 001); flavor_id
+		// is nullable and its LEFT JOIN then yields no row; power_state and locked carry defaults
+		// but no NOT NULL. Reading any of them into a plain type failed the whole page with 500,
+		// so one such row — which may belong to another tenant's history — hid every other server
+		// (PR #124 CI: a sibling package's fixture seeded such a row in the shared test database).
+		var userID, flavorID, imageID, keyName, flavorName sql.NullString
+		var powerState, vcpus, ramMB, diskGB sql.NullInt32
 		var createdAt, updatedAt time.Time
 		var launchedAt sql.NullTime
-		var imageID, keyName sql.NullString
-		var locked bool
+		var locked sql.NullBool
 
 		if err := rows.Scan(&id, &name, &status, &powerState, &rowProjectID, &userID,
 			&flavorID, &imageID, &createdAt, &updatedAt, &launchedAt, &keyName,
@@ -1801,20 +1807,28 @@ func (svc *Service) ListServersDetail(c *gin.Context) {
 			"name":                   name,
 			"status":                 status,
 			"tenant_id":              rowProjectID,
-			"user_id":                userID,
 			"created":                createdAt.Format(time.RFC3339),
 			"updated":                updatedAt.Format(time.RFC3339),
-			"OS-EXT-STS:power_state": powerState,
+			"OS-EXT-STS:power_state": powerState.Int32, // NO_STATE when the column saw no value
 			// Exposed since microversion 2.9 upstream; the lock/unlock actions
 			// maintain the column, but the detail responses never carried it,
 			// so `openstack server show` printed null (SPEC-031).
-			"locked": locked,
-			"flavor": gin.H{
-				"id":    flavorID,
-				"vcpus": vcpus,
-				"ram":   ramMB,
-				"disk":  diskGB,
-			},
+			"locked": locked.Bool,
+		}
+		// user_id: present when the server has an owner, absent once its owner is gone, as the
+		// single-server view answers (get_server above reads it into the same nullable type).
+		if userID.Valid {
+			entry["user_id"] = userID.String
+		}
+		// flavor: present when the instance names one, as the single-server view answers; a
+		// missing flavor row leaves the resources at their zero value rather than failing.
+		if flavorID.Valid {
+			entry["flavor"] = gin.H{
+				"id":    flavorID.String,
+				"vcpus": vcpus.Int32,
+				"ram":   ramMB.Int32,
+				"disk":  diskGB.Int32,
+			}
 		}
 		// key_name: always present; null when the instance has no keypair (FR-003).
 		if keyName.Valid {
@@ -2094,8 +2108,8 @@ func (svc *Service) GetServer(c *gin.Context) {
 	var userID, flavorID, imageID, keyName, faultMessage sql.NullString
 	var faultCode sql.NullInt32
 	var faultCreated sql.NullTime
-	var powerState int
-	var locked bool
+	var powerState sql.NullInt32
+	var locked sql.NullBool
 	var createdAt, updatedAt time.Time
 
 	err := svc.pool.QueryRow(c.Request.Context(), `
@@ -2135,11 +2149,11 @@ func (svc *Service) GetServer(c *gin.Context) {
 		"created":                createdAt.Format(time.RFC3339),
 		"updated":                updatedAt.Format(time.RFC3339),
 		"addresses":              addresses,
-		"OS-EXT-STS:power_state": powerState,
+		"OS-EXT-STS:power_state": powerState.Int32,
 		// Exposed since microversion 2.9 upstream; the lock/unlock actions
 		// maintain the column, but this response never carried it, so
 		// `openstack server show` printed null (SPEC-031).
-		"locked": locked,
+		"locked": locked.Bool,
 	}
 
 	if userID.Valid {
@@ -3796,10 +3810,11 @@ func (svc *Service) RebuildInstanceAction(c *gin.Context, rebuildData any, insta
 
 	// Return updated server details
 	var server gin.H
-	var flavorID, userID, imageID, serverName, status string
+	var flavorID, imageID, userID sql.NullString
+	var serverName, status string
 	var createdAt, updatedAt time.Time
 	err = svc.pool.QueryRow(c.Request.Context(),
-		"SELECT id, name, flavor_id, image_id, user_id, status, created_at, updated_at FROM instances WHERE id = $1 AND project_id = $2",
+		"SELECT id, name, flavor_id::text, image_id::text, user_id::text, status, created_at, updated_at FROM instances WHERE id = $1 AND project_id = $2",
 		instanceID, projectID,
 	).Scan(&instanceID, &serverName, &flavorID, &imageID, &userID, &status, &createdAt, &updatedAt)
 
@@ -3814,15 +3829,17 @@ func (svc *Service) RebuildInstanceAction(c *gin.Context, rebuildData any, insta
 		"name":      serverName,
 		"status":    status,
 		"tenant_id": projectID,
-		"user_id":   userID,
 		"created":   createdAt.Format(time.RFC3339),
 		"updated":   updatedAt.Format(time.RFC3339),
-		"image": gin.H{
-			"id": imageID,
-		},
-		"flavor": gin.H{
-			"id": flavorID,
-		},
+		"image":     serverImageField(imageID),
+	}
+	if flavorID.Valid {
+		server["flavor"] = gin.H{"id": flavorID.String}
+	}
+	// The owner can be gone (instances.user_id is nullable): omit the key as the detail listing
+	// and the single-server view do, instead of failing the rebuild's response.
+	if userID.Valid {
+		server["user_id"] = userID.String
 	}
 
 	c.JSON(http.StatusOK, gin.H{"server": server})
