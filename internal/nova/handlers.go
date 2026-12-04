@@ -2108,8 +2108,8 @@ func (svc *Service) GetServer(c *gin.Context) {
 	var userID, flavorID, imageID, keyName, faultMessage sql.NullString
 	var faultCode sql.NullInt32
 	var faultCreated sql.NullTime
-	var powerState int
-	var locked bool
+	var powerState sql.NullInt32
+	var locked sql.NullBool
 	var createdAt, updatedAt time.Time
 
 	err := svc.pool.QueryRow(c.Request.Context(), `
@@ -2149,11 +2149,11 @@ func (svc *Service) GetServer(c *gin.Context) {
 		"created":                createdAt.Format(time.RFC3339),
 		"updated":                updatedAt.Format(time.RFC3339),
 		"addresses":              addresses,
-		"OS-EXT-STS:power_state": powerState,
+		"OS-EXT-STS:power_state": powerState.Int32,
 		// Exposed since microversion 2.9 upstream; the lock/unlock actions
 		// maintain the column, but this response never carried it, so
 		// `openstack server show` printed null (SPEC-031).
-		"locked": locked,
+		"locked": locked.Bool,
 	}
 
 	if userID.Valid {
@@ -3810,11 +3810,11 @@ func (svc *Service) RebuildInstanceAction(c *gin.Context, rebuildData any, insta
 
 	// Return updated server details
 	var server gin.H
-	var flavorID, imageID, serverName, status string
-	var userID sql.NullString
+	var flavorID, imageID, userID sql.NullString
+	var serverName, status string
 	var createdAt, updatedAt time.Time
 	err = svc.pool.QueryRow(c.Request.Context(),
-		"SELECT id, name, flavor_id, image_id, user_id::text, status, created_at, updated_at FROM instances WHERE id = $1 AND project_id = $2",
+		"SELECT id, name, flavor_id::text, image_id::text, user_id::text, status, created_at, updated_at FROM instances WHERE id = $1 AND project_id = $2",
 		instanceID, projectID,
 	).Scan(&instanceID, &serverName, &flavorID, &imageID, &userID, &status, &createdAt, &updatedAt)
 
@@ -3831,12 +3831,10 @@ func (svc *Service) RebuildInstanceAction(c *gin.Context, rebuildData any, insta
 		"tenant_id": projectID,
 		"created":   createdAt.Format(time.RFC3339),
 		"updated":   updatedAt.Format(time.RFC3339),
-		"image": gin.H{
-			"id": imageID,
-		},
-		"flavor": gin.H{
-			"id": flavorID,
-		},
+		"image":     serverImageField(imageID),
+	}
+	if flavorID.Valid {
+		server["flavor"] = gin.H{"id": flavorID.String}
 	}
 	// The owner can be gone (instances.user_id is nullable): omit the key as the detail listing
 	// and the single-server view do, instead of failing the rebuild's response.

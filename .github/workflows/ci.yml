@@ -515,6 +515,8 @@ jobs:
     env:
       HELM_VERSION: v3.22.1
       HELM_UNITTEST_VERSION: v1.2.1
+      HELM_INSTALLER_COMMIT: d6c1a0e4027caa6abc7892e7ea9f0cda7447baa3
+      HELM_INSTALLER_SHA256: e4a604efcff328eef2b2c7e67445d609f333e3875b34420ebf4e5ae379d259bb
 
     steps:
       - name: Checkout code
@@ -527,7 +529,8 @@ jobs:
           export HELM_PLUGINS="$RUNNER_TEMP/helm-plugins"
           echo "HELM_PLUGINS=$HELM_PLUGINS" >> "$GITHUB_ENV"
           curl -fsSL -o "$RUNNER_TEMP/get-helm-3" \
-            https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3
+            "https://raw.githubusercontent.com/helm/helm/$HELM_INSTALLER_COMMIT/scripts/get-helm-3"
+          echo "$HELM_INSTALLER_SHA256  $RUNNER_TEMP/get-helm-3" | sha256sum --check -
           bash "$RUNNER_TEMP/get-helm-3" --version "$HELM_VERSION"
           helm plugin install https://github.com/helm-unittest/helm-unittest --version "$HELM_UNITTEST_VERSION"
           helm version --short
