@@ -34,15 +34,27 @@ func seedMDNetwork(t *testing.T) string {
 func seedGuestOn(t *testing.T, network, ip string) string {
 	t.Helper()
 	id := seedInstance(t, nil)
+	seedGuestPort(t, seededProjectID, network, id, ip)
+	return id
+}
+
+// seedGuestPort inserts the port a booted guest has, owned by project, on network, attached to
+// device and holding ip, and removes it on cleanup. It is a whole port, with a name and a MAC, as
+// every port Lightstack creates is. A port on a network with a NULL name or MAC breaks every listing
+// of its project's ports while it exists, and other packages list the seeded project's ports while
+// this one runs.
+func seedGuestPort(t *testing.T, project, network, device, ip string) {
+	t.Helper()
 	ctx := context.Background()
-	var portID string
-	if err := testPool.QueryRow(ctx,
-		`INSERT INTO ports (project_id, network_id, device_id, device_owner, fixed_ips) VALUES ($1, $2, $3, 'compute:nova', $4::jsonb) RETURNING id`,
-		seededProjectID, network, id, fmt.Sprintf(`[{"ip_address":%q}]`, ip)).Scan(&portID); err != nil {
-		t.Fatalf("insert port: %v", err)
+	portID := uuid.NewString()
+	mac := fmt.Sprintf("fa:16:3e:%s:%s:%s", portID[0:2], portID[2:4], portID[4:6])
+	if _, err := testPool.Exec(ctx,
+		`INSERT INTO ports (id, name, network_id, project_id, device_id, device_owner, mac_address, fixed_ips)
+		 VALUES ($1, $2, $3, $4, $5, 'compute:nova', $6, $7::jsonb)`,
+		portID, "md-guest-"+portID[:8], network, project, device, mac, fmt.Sprintf(`[{"ip_address":%q}]`, ip)); err != nil {
+		t.Fatalf("seed port: %v", err)
 	}
 	t.Cleanup(func() { testPool.Exec(ctx, "DELETE FROM ports WHERE id = $1", portID) })
-	return id
 }
 
 // networkGet issues a request as it arrives at the listener in network's DHCP namespace: from peer,

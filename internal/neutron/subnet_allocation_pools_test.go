@@ -14,7 +14,7 @@ import (
 // SPEC-033 round 2, T086 (FR-030, FR-032a, FR-052; research R30): a subnet stores its allocation pools.
 // Create and update take allocation_pools and validate them as upstream does, in upstream's order;
 // every read reports them; an absent field gives upstream's default pool, the gateway taken out; []
-// gives none. A subnet from before migration 084 reads as the default pool. A subnet that a port other
+// gives none. A subnet whose pools were never stored reads as the default pool. A subnet that a port other
 // than its network's DHCP port uses cannot be deleted. (Named for allocation pools: subnet_pools.go is
 // the subnet-pool resource.)
 
@@ -171,7 +171,7 @@ func TestSubnetAllocationPools(t *testing.T) {
 		}
 	})
 
-	t.Run("a subnet from before migration 084 reads as the default pool", func(t *testing.T) {
+	t.Run("a subnet without stored pools reads as the default pool", func(t *testing.T) {
 		pre := p.prefix()
 		network := seedNetwork(t, "spec033-pools-legacy")
 		gw := pre + ".1"

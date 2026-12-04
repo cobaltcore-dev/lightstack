@@ -11,8 +11,8 @@ import (
 
 // SPEC-033 round 2, T137 (FR-045; research R40, R51): with VXLAN on, a port's forwarding row is written
 // in the port's own transaction, so a port never exists without it; a failing write answers 500 and
-// leaves no port. A network created before migration 084 has no connection-tracking zone: it gets the
-// lowest free one the first time one of its ports is converged.
+// leaves no port. A network without a connection-tracking zone gets the lowest free one the first time
+// one of its ports is converged.
 
 func TestPortFDBInThePortsTransaction(t *testing.T) {
 	requireDB(t)
@@ -73,7 +73,7 @@ func TestOlderNetworkGetsItsZoneWithItsFirstPort(t *testing.T) {
 	_, svc := newNeutronTestRouterWithService()
 	fw := newFakeFirewall()
 	svc.firewall, svc.brManager = fw, newFakeBridges()
-	network := seedNetwork(t, "spec033-zone-old-"+uuid.NewString()[:6]) // no zone, as before migration 084
+	network := seedNetwork(t, "spec033-zone-old-"+uuid.NewString()[:6]) // no zone
 	subnet := seedSubnet(t, network, "spec033-zone-old", "10.84.0.0/24", nil, 4, false)
 	port, _ := seedPortWithIP(t, network, subnet)
 

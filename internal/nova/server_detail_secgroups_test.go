@@ -447,11 +447,11 @@ func TestEnsureDefaultSecurityGroup_SeedsNoIngressOpenToEveryAddress(t *testing.
 	}
 }
 
-// The seeded project's `default` group (migration 002) opens nothing to every address, for the
-// same reason. Since migration 084 it admits its own members, as upstream's default does
-// (SPEC-033 FR-043): two ingress rules whose remote group is `default` itself, and no other
-// ingress rule. Needs a database migrated from scratch: a database that ran the earlier 002
-// keeps the ingress rule it inserted, since migrations are not re-applied.
+// The `default` group the baseline (`001`) seeds for the seeded project opens nothing to every
+// address, for the same reason. It admits its own members, as upstream's default does (SPEC-033
+// FR-043): two ingress rules whose remote group is `default` itself, and no other ingress rule.
+// Earlier seeds gave it a world-open SSH ingress rule too, which databases kept until a later
+// migration deleted it (cloud-storage#528).
 func TestSeededDefaultSecurityGroup_NoIngressOpenToEveryAddress(t *testing.T) {
 	requireDB(t)
 	ctx := t.Context()
