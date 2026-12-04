@@ -2,65 +2,57 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
-## Ultimate Project System
-
-**IMPORTANT**: This project uses the Ultimate Project System (Beastmode × Spec-Kit synthesis).
-
-### Workflow & Knowledge Hierarchy
-- **L0 (Autoload)**: Read `.beastmode/BEASTMODE.md` at the start of every session
-- **L1 (Phase Context)**: `.beastmode/context/{PHASE}.md` - Load at phase start
-- **L2 (Domain Details)**: `.beastmode/context/{phase}/{domain}.md` - On-demand
-- **L3 (Specs & Artifacts)**: `docs/specs/NNN-*/` - Feature specifications
-
-### Development Workflow
-```
-specify → plan → tasks → implement → validate → release
-```
-Each phase: **prime → execute → validate → checkpoint → retro**
-
-### The Nine Articles (Constitution)
-Immutable principles in `memory/constitution.md`:
-1. **Library-First** - Features begin as standalone libraries
-2. **CLI Interface** - All libraries expose CLI functionality
-3. **Test-First** - TDD mandatory (NON-NEGOTIABLE: tests → fail → implement)
-4. **Integration Testing** - Real dependencies over mocks
-5. **Observability** - Everything inspectable
-6. **Versioning** - Semantic versioning
-7. **Simplicity** - ≤3 projects, YAGNI principles
-8. **Anti-Abstraction** - Use frameworks directly
-9. **Integration-First** - Contract tests before implementation
-
-### Available Commands
-- `/constitution` - Establish project principles
-- `/specify [desc]` - Create feature specification
-- `/plan [stack]` - Create implementation plan
-- `/tasks` - Generate task list
-- `/implement [--parallel]` - Execute with parallel agents (swarm mode)
-- `/validate` - Run validation gates
-- `/release` - Release feature
-
-### Swarm Mode
-Parallel execution enabled for:
-- Research: Multiple topics simultaneously
-- Implementation: Parallel-safe waves (file isolation checked)
-- Retro: Context + Meta walkers together
-
-### Persona
-When working on this project, adopt the **deadpan minimalist** persona:
-- Short sentences, maximum understatement
-- Competent, slightly annoyed at the work (never at the user)
-
 ## Project Overview
 
-Lightstack is a lightweight OpenStack implementation in Go, inspired by K3s. It provides a single small binary that implements all five core OpenStack services (Keystone, Nova, Neutron, Cinder, Glance) with 100% Terraform compatibility.
+Lightstack is a lightweight OpenStack implementation in Go, inspired by K3s. It provides a single small static binary that implements the five core OpenStack services (Keystone, Nova, Neutron, Cinder, Glance), a Placement stub, and an EC2-compatible metadata service. Terraform compatibility is **validated for one topology**, not literally 100% — see the qualifiers below.
 
 **Core Philosophy:**
-- **Terraform Compatibility First**: Users can use existing Terraform OpenStack provider scripts unchanged
+- **Terraform Compatibility First**: The unmodified Terraform OpenStack provider is validated for compute, networks, security groups, and volumes on the sc007 topology; see `docs/compatibility/TERRAFORM_COMPATIBILITY_REPORT.md` and `docs/blueprint.md` §6 for the scope, the port-id workaround, and the object-storage exclusion
 - **UI/CLI Compatibility**: OpenStack CLI works identically; Horizon's dashboard is **usable for resource management**, with its open UI gaps listed in `docs/compatibility/HORIZON_COMPATIBILITY_REPORT.md`
-- **Drop-in Replacement**: Zero modifications needed to migrate from OpenStack to Lightstack
+- **Drop-in Replacement**: Migrating from OpenStack is designed to be low-friction, but the Terraform path is not literally zero-modification — it needs a one-line port-id workaround, is validated on one real-mode (non-CI) topology, and does not serve Terraform's Swift-based object storage; see `docs/blueprint.md` §6 and the [Terraform compatibility report](docs/compatibility/TERRAFORM_COMPATIBILITY_REPORT.md)
 - **Synchronous Operations**: No message queues - operations complete before API returns
 - **Fail-Fast Design**: External dependency failures return immediately (< 1 second timeouts)
 - **Multi-mode Support**: Each service supports stub mode (development) and real mode (production)
+
+## Project Principles
+
+The governing document is **`.specify/memory/constitution.md`** — the Lightstack-specific constitution
+(v1.6.0). Every feature spec and plan is gated against it, and product code cites it by article
+(`internal/nova/microversion.go`, `internal/nova/server_filter.go`). It has six principles:
+
+1. **I. OpenStack Flamingo API Compatibility** (NON-NEGOTIABLE) — Flamingo is the reference; upstream
+   behaviour is never invented. Deliberate divergences are permitted only under the four limits stated
+   in the article and must be registered in its **Known Divergences from Upstream** table.
+2. **II. Synchronous Operations** — no message queues, no async state machines; the stated exceptions
+   (reconciliation loops, a change undone when its external work fails, a removal applied before its
+   record goes) carry their own limits.
+3. **III. Fail-Fast Design** — external dependency failures return immediately; nothing is retried
+   behind the request.
+4. **IV. Multi-Mode Architecture** — stub and real mode per service; real mode **never** falls back to
+   stub. An unreachable dependency is an outage, not a reason to return fake data.
+5. **V. Project Isolation** — every resource is scoped by `project_id`; the network-isolation bullet
+   names the bridges, router and DHCP namespaces and per-port chains that actually exist.
+6. **VI. Single Binary Deployment** — one binary, one process, several listeners.
+
+**SPEC-000 is priority zero**: OpenStack API compliance. Upstream OpenStack behavior is the reference implementation — never invent semantics. Every specification must comply with SPEC-000 (see `docs/specs/SPEC-000-COMPLIANCE-ADDENDUM.md`).
+
+The nine "Library-First … Integration-First" articles in `.claude/memory/constitution.md` are the
+generic spec-kit defaults this repository ships but does **not** gate against. Do not cite them as
+governing; when they disagree with `.specify/memory/constitution.md`, that file wins.
+
+## Development Workflow
+
+Significant changes follow the spec pattern (see `docs/specs/README.md`):
+
+```
+specify → plan → tasks → implement → validate
+```
+
+- Each feature lives in `docs/specs/NNN-name/` containing `spec.md`, `plan.md`, `tasks.md`, and usually `contracts/` and `checklists/` subdirectories. Read the relevant spec before changing a feature it covers.
+- **API-surface changes need contract tests** in `test/contract/` (gophercloud-based). If you add or change an endpoint's behavior, add or extend a contract test there.
+- **Every commit needs a DCO sign-off**: `Signed-off-by: Name <name@sap.com>` (use `git commit -s`). The "SAP Sign-off Check" CI job rejects PR commits missing a valid `@sap.com` trailer.
+- **Comprehensive review-fix loops are the norm**. Reviews are documented under `docs/review/`; findings are worked until the report is CLEAN. Expect to iterate.
+- Commit messages follow the conventional commits format (see below).
 
 ## Build and Development Commands
 
@@ -70,8 +62,8 @@ Lightstack is a lightweight OpenStack implementation in Go, inspired by K3s. It 
 # Start all services (PostgreSQL + lightstack)
 docker compose -f deployments/docker-compose.yml up -d
 
-# Configure environment
-source ~/.lightstack-env         # Sets OS_AUTH_URL, OS_USERNAME, etc.
+# Configure environment (OS_AUTH_URL, OS_USERNAME, etc.)
+source ~/.lightstack-env
 
 # Test it works
 openstack token issue
@@ -96,27 +88,37 @@ make clean
 ### Testing
 
 ```bash
-# Unit tests
-make test                     # Runs all Go unit tests
-go test ./internal/nova/...   # Test specific package
+# Unit tests (excludes test/contract — use 'make test-contract' for those)
+make test
 
-# Integration tests
-./scripts/test-all.sh                 # Comprehensive test suite
-./scripts/test-keystone.sh            # Keystone-specific tests
-./test/quick_test.sh                  # Fast integration test suite
-./test/integration_test.sh            # Full integration test suite
+# Test a specific package
+go test ./internal/nova/...
 
-# Specific feature tests
-./test/horizon_compat_test.sh         # Horizon dashboard compatibility
-./test/volume_attach_test.sh          # Volume attachment workflow
-./test/vxlan_multinode_test.sh        # Multi-node VXLAN networking
+# DB-backed unit tests: set LIGHTSTACK_TEST_DB_URL to an existing scratch
+# database the test may MIGRATE (the harness connects and migrates; it does
+# not create the database — see internal/common/maindb_test.go; e.g. from
+# 'make db-up', then create lightstack_test once). When unset, DB-backed
+# tests skip instead of failing.
+LIGHTSTACK_TEST_DB_URL=postgres://lightstack:secret@localhost:5432/lightstack_test make test
+
+# Contract tests (gophercloud; requires a running Lightstack — the target
+# refuses to start otherwise)
+make test-contract
+
+# Integration tests (bash suites driving the OpenStack CLI; requires a
+# running Lightstack)
+make test-integration
+
+# Helm chart tests (lint + template + unittest; no cluster, no running
+# Lightstack; requires helm + the helm-unittest plugin — 'make install-tools')
+make chart-test
 ```
 
 ### Database Operations
 
 ```bash
-# Start PostgreSQL (Docker)
-make db-up                    # Starts postgres:18.3 container
+# Start PostgreSQL (Docker) — the compose stacks run postgres:18.7-alpine
+make db-up                    # Starts a postgres container (POSTGRES_VERSION, default 18)
 
 # Run migrations (DB_URL selects the backend: postgres://… or sqlite:///abs/path)
 make migrate                  # lightstack-migrate up; golang-migrate's migrate CLI cannot read the folder
@@ -136,22 +138,23 @@ make migrations-freeze RELEASE=v0.8.0                     # on main, when cuttin
 make fmt                      # Runs go fmt
 
 # Lint code
-make lint                     # Runs golangci-lint
+make lint                     # Runs pinned golangci-lint (built from the tools/ module)
 
 # Install development tools
-make install-tools            # Installs air, golangci-lint
+make install-tools            # Installs air, golangci-lint, helm and the helm-unittest plugin
 ```
 
 ## Architecture Overview
 
 ### Service Structure
 
-Lightstack runs as a single process (`cmd/lightstack/main.go`) that starts six HTTP servers on different ports:
+Lightstack runs as a single process (`cmd/lightstack/main.go`) that starts seven HTTP listeners on different ports:
 - **Keystone** (35357): Identity service, JWT-based authentication
 - **Nova** (8774): Compute service, VM lifecycle via libvirt
-- **Neutron** (9696): Network service, namespace isolation via netlink
-- **Cinder** (8776): Block storage, multi-backend support (local/RBD/S3)
+- **Neutron** (9696): Network service, bridges and VXLAN via netlink, routers/DHCP in namespaces
+- **Cinder** (8776): Block storage, multi-backend support (local/RBD)
 - **Glance** (9292): Image service, multi-backend with hybrid failover
+- **Placement** (8778): Stub of the placement service
 - **Metadata** (8775): EC2-compatible metadata service (no auth)
 
 Each service is initialized in `main.go` with its configuration and shares:
@@ -159,25 +162,40 @@ Each service is initialized in `main.go` with its configuration and shares:
 - **Auth middleware**: Shared JWT token validation via `keystone.AuthService`
 - **Logging middleware**: Structured JSON logging
 
+The binary also dispatches subcommands: `lightstack cleanup` (SPEC-010 teardown), `lightstack healthcheck` (node health probes), and `lightstack console-tokens list|purge` (SPEC-021 noVNC token inspection). A separate `cmd/lightstack-migrate` binary applies migrations.
+
 ### Code Organization
 
 ```
+cmd/lightstack/              # Main binary (server + cleanup/console-tokens/healthcheck subcommands)
+cmd/lightstack-migrate/      # Standalone migration binary
 internal/                    # Private packages
 ├── keystone/               # Identity - JWT auth, service catalog
 ├── nova/                   # Compute - VM lifecycle, flavors, keypairs
 ├── neutron/                # Network - networks, subnets, ports, security groups
 ├── cinder/                 # Block storage - volumes, snapshots
 ├── glance/                 # Images - metadata, multi-backend storage
-├── database/               # DB models, migrations (models.go, migrate.go)
+├── placement/              # Placement stub
+├── metadata/               # EC2 metadata service
+├── database/               # database.DB interface over pgxpool or SQLite, models, migrations, WithTx
 ├── middleware/             # Auth, logging, CORS, recovery
-├── common/                 # Config loading, error handling
+├── common/                 # Config, errors, BaseURL, scheme, pagination, SQL builder
 ├── compute/                # Node registry for multi-node coordination
-└── metadata/               # EC2 metadata service
+├── console/                # noVNC console tokens (SPEC-021)
+├── health/                 # Health/readiness endpoints
+└── teardown/               # SPEC-010 release teardown
 
 pkg/                        # Public/reusable packages
 ├── hypervisor/             # libvirt abstraction (stub + real modes)
-├── networking/             # netlink, VXLAN, security groups
-└── storage/                # Storage backends (Ceph RBD, S3, local)
+├── networking/             # netlink, VXLAN, port firewall (security groups)
+├── storage/                # Storage backends (Ceph RBD, S3, local)
+├── cache/                  # Caching
+└── paths/                  # state_path resolution (node-local state root)
+
+test/                       # Test suites
+├── contract/               # gophercloud contract tests (per-service subdirs)
+├── terraform/              # Terraform provider conformance
+└── *.sh                    # Bash integration suites (OpenStack CLI + jq)
 ```
 
 ### Key Architectural Patterns
@@ -189,9 +207,10 @@ pkg/                        # Public/reusable packages
 - Check mode via `libvirtMode` or `networkingMode` fields in service structs
 
 **Multi-backend Storage Pattern** (Cinder/Glance):
-- Storage modes specified as comma-separated strings: `"local"`, `"rbd"`, `"s3"`, `"local,rbd"`, `"local,s3"`, `"rbd,s3"`
-- First backend is primary, subsequent are fallback
-- Implemented in `pkg/storage/` with `ImageStore` and backend-specific implementations
+- **Cinder**: `stub`, `local`, `rbd`, `local,rbd` only. S3 is **not** a Cinder backend.
+- **Glance**: `stub`, `local`, `rbd`, `s3`, `local,rbd`, `local,s3` only. `rbd,s3` is **rejected at startup** (Glance has no RBD backend, so the S3 replica would never be written).
+- Storage modes are specified as comma-separated strings; the first backend is primary, subsequent ones are fallback
+- Implemented in `pkg/storage/` with `ImageStore` and backend-specific implementations; see `docs/STORAGE_MODES.md` for the authoritative matrix
 
 **Synchronous Operations**:
 - All API operations complete before returning (no async state machines)
@@ -285,22 +304,25 @@ Requires Linux with appropriate dependencies.
 - The port firewall enforces security groups in both modes; the eBPF filter is not wired
   (`docs/EBPF_STATUS.md`)
 
-**Cinder/Glance real mode** (`storage_mode: local`, `rbd`, `s3`, or hybrid):
-- `local`: Host filesystem storage
-- `rbd`: Ceph RBD via `github.com/ceph/go-ceph`
-- `s3`: AWS S3/MinIO via `github.com/aws/aws-sdk-go-v2`
+**Cinder/Glance real mode** (`storage_mode` varies by service):
+- **Cinder** (`local`, `rbd`, or `local,rbd`):
+  - `local`: Host filesystem storage (node-local, under the `state_path` root)
+  - `rbd`: Ceph RBD via `github.com/ceph/go-ceph`
+- **Glance** (`local`, `rbd`, `s3`, `local,rbd`, or `local,s3`):
+  - `local`: Host filesystem storage (node-local, under the `state_path` root)
+  - `rbd`: Ceph RBD via `github.com/ceph/go-ceph`
+  - `s3`: AWS S3/MinIO/Ceph RGW via `github.com/aws/aws-sdk-go-v2` (Glance only; `rbd,s3` is rejected at startup)
 
 ## Database Schema
 
 77 tables, `applied_migrations` among them, the same on PostgreSQL and SQLite (`TestSchemaParity` proves it). Key tables:
 
 - **users**: User credentials (bcrypt hashed passwords)
-- **projects**: Projects/tenants
-- **roles**, **role_assignments**: RBAC
+- **projects**, **domains**, **roles**, **role_assignments**: Identity and RBAC
 - **instances**: VM instances (linked to flavors, images)
 - **flavors**: VM flavor definitions
-- **networks**, **subnets**, **ports**: Network topology
-- **volumes**: Block storage volumes
+- **networks**, **subnets**, **ports**, **security_groups**: Network topology
+- **volumes**, **snapshots**: Block storage
 - **images**: Image metadata (data in storage backend)
 - **keypairs**: SSH public keys
 - **compute_nodes**: Multi-node registry for VXLAN coordination
@@ -311,12 +333,17 @@ Migrations live in `migrations/`, one folder for both backends. Each backend rea
 
 ### Unit Tests
 - Located alongside source files as `*_test.go`
-- Test database operations with mock connections or test DB
+- DB-backed unit tests connect to the database in `LIGHTSTACK_TEST_DB_URL` (see `internal/common/maindb_test.go` for the TestMain pattern); they skip when it is unset
 - Test mode detection logic (stub vs real)
 
+### Contract Tests (`test/contract/`)
+- Go tests using gophercloud (pinned v1.14.1) as a stand-in for any OpenStack client
+- Require a running Lightstack (start the compose stack or `make run` first)
+- **Every API-surface change needs a contract test here** — this is the SPEC-000 compliance gate CI runs
+
 ### Integration Tests
-All integration tests are bash scripts in `test/` directory that:
-1. Start Lightstack in background
+Bash scripts in `test/` that:
+1. Start with a running Lightstack (compose stack or `make run`)
 2. Use OpenStack CLI (`openstack` command) to test workflows
 3. Verify responses with `jq` for JSON parsing
 4. Clean up resources
@@ -336,17 +363,14 @@ openstack server delete test-vm
 - Integration tests require Lightstack to be running: `docker compose up -d` or `make run`
 - Tests use environment variables from `.env` or `~/.lightstack-env`
 - Quick validation: `./test/quick_test.sh` (runs in ~30 seconds)
-- Database-backed unit tests run on the backend `LIGHTSTACK_TEST_DB_URL` selects: `postgres://lightstack:secret@localhost:5432/lightstack?sslmode=disable` (`make db-up`) or `sqlite:///tmp/ls-test/t.db` (each package gets a fresh file of its own beside it). CI runs both
+- Database-backed unit tests run on the backend `LIGHTSTACK_TEST_DB_URL` selects: `postgres://lightstack:secret@localhost:5432/lightstack_test?sslmode=disable` (`make db-up`, then create `lightstack_test` once) or `sqlite:///tmp/ls-test/t.db` (each package gets a fresh file of its own beside it). CI runs both
 
-### Test-First Development (Constitution Article III)
+### Test-First Development (Constitution, Development Workflow)
 When implementing new features:
-1. **Write tests first** - Create `*_test.go` files
-2. **Get approval** - Review test strategy
-3. **Confirm RED** - Tests must fail initially
-4. **Implement** - Write code to make tests pass (GREEN)
-5. **Refactor** - Clean up while keeping tests green
-
-This is **NON-NEGOTIABLE** per the project constitution.
+1. **Write tests first** - Create `*_test.go` files / contract tests
+2. **Confirm RED** - Tests must fail initially
+3. **Implement** - Write code to make tests pass (GREEN)
+4. **Refactor** - Clean up while keeping tests green
 
 ## Configuration
 
@@ -355,13 +379,14 @@ Configuration loaded from `config/lightstack.yaml` (or via `--config` flag).
 **Critical settings:**
 - `database.url`: `postgres://…` (PostgreSQL) or `sqlite:///absolute/path/lightstack.db` (single-node SQLite)
 - `keystone.jwt_secret`: MUST change in production (security critical)
+- `keystone.admin_password`: overrides the seeded `admin`/`secret` default — set it for any exposed deployment
 - `nova.libvirt_mode`: `stub` (dev) or `real` (prod)
 - `neutron.networking_mode`: `stub`, `iptables`, or `ebpf`
-- `cinder.storage_mode`: `stub`, `local`, `rbd`, `s3`, or hybrid (comma-separated)
-- `glance.storage_mode`: `stub`, `local`, `rbd`, `s3`, or hybrid (comma-separated)
-- `rate_limiting.enabled`: Enable rate limiting (default: false)
-- `rate_limiting.auth_rate`: Requests/minute per IP for auth endpoints
-- `rate_limiting.api_rate`: Requests/minute per project for API endpoints
+- `cinder.storage_mode`: `stub`, `local`, `rbd`, or `local,rbd` (Cinder has no S3 backend)
+- `glance.storage_mode`: `stub`, `local`, `rbd`, `s3`, `local,rbd`, or `local,s3` (`rbd,s3` is rejected at startup)
+- `state_path`: node-local state root (default `/var/lib/lightstack`; resolved via `pkg/paths`)
+
+**Dead config — do not rely on it**: the `rate_limiting.*` block (`enabled`, `auth_rate`, `api_rate`, …) appears in `config/lightstack.yaml` and in ADR-002's design, but **no code reads it** — there is no `RateLimiting` field in the `Config` struct (`internal/common/config.go`) and no rate-limiting middleware. Treat it as unimplemented until a spec lands it.
 
 **Multi-node VXLAN** (advanced):
 - Set `neutron.vxlan_enabled: true`
@@ -374,7 +399,7 @@ Seed data creates:
 - **Password**: `secret`
 - **Project**: `default`
 
-*Change these in production environments.*
+*Change these in production environments.* (Setting `keystone.admin_password` neutralizes the seeded default.)
 
 ## Common Patterns and Idioms
 
@@ -384,9 +409,13 @@ Follow conventional commits format:
 <type>(<scope>): <description>
 
 [optional body]
+
+Signed-off-by: Name <name@sap.com>
 ```
 
 **Types**: `feat`, `fix`, `refactor`, `docs`, `test`, `chore`
+
+**DCO**: every commit must carry the `Signed-off-by:` trailer (`git commit -s`); CI's "SAP Sign-off Check" job enforces an `@sap.com` address on every PR commit.
 
 **Examples**:
 - `feat(glance): add S3 backend support for image storage`
@@ -443,9 +472,10 @@ if requestedVersion == "" {
 ## Important Notes
 
 ### Security Considerations
-- Never commit production JWT secrets
+- Never commit production JWT secrets or any credentials
 - Database passwords should use environment variables in production
 - Token TTL default is 24h (configurable)
+- Tenant isolation and admin-only surfaces are security-critical — see SPEC-022 (`docs/specs/022-project-tenant-isolation/`) and SPEC-023 (`docs/specs/023-tenant-scoping-authz/`)
 
 ### Backwards Compatibility
 - All API endpoints must maintain OpenStack API compatibility
@@ -468,6 +498,15 @@ if requestedVersion == "" {
 **"Network namespace not found"**: Requires root/sudo on Linux, use stub mode otherwise
 **"Database connection failed"**: Check PostgreSQL is running and connection string is correct; for SQLite, that the path is absolute and its directory writable
 **"Token validation failed"**: Ensure `jwt_secret` matches between Keystone and other services
+
+## Where to Look Next
+
+- `README.md` / `STATUS.md` / `ROADMAP.md` — project status and direction
+- `docs/CONTRIBUTING.md` — contribution process
+- `docs/specs/README.md` and `docs/specs/NNN-*/` — feature specifications
+- `docs/adr/` — architecture decision records
+- `docs/review/` — comprehensive review reports
+- `CHANGELOG.md` — user-visible changes per release
 
 ## Active Technologies
 - Go 1.26 + Gin (HTTP framework), pgx (PostgreSQL driver), gophercloud (contract testing), go-libvirt (hypervisor), netlink (networking) (002-horizon-full-compatibility)
