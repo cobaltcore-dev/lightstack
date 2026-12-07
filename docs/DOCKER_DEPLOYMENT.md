@@ -78,7 +78,7 @@ cd lightstack
 ```yaml
 services:
   postgres:
-    image: postgres:18.3-alpine
+    image: postgres:18.7-alpine
     container_name: lightstack-postgres
     environment:
       POSTGRES_DB: lightstack
@@ -158,7 +158,7 @@ docker compose ps
 ```
 NAME           IMAGE                COMMAND                  SERVICE    STATUS
 lightstack            lightstack       "/bin/sh -c '/app/o3…"   lightstack        Up (healthy)
-lightstack-postgres   postgres:18.3-alpine   "docker-entrypoint.s…"   postgres   Up (healthy)
+lightstack-postgres   postgres:18.7-alpine   "docker-entrypoint.s…"   postgres   Up (healthy)
 ```
 
 ```bash
