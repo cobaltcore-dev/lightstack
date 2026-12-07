@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Volume-transfer auth keys** are compared in constant time.
 
 ### 🐛 Correctness
+- **Stub server stop/start persists**: guest-state reconciliation runs only in real mode, so periodic cleanup cannot undo accepted stub-mode lifecycle actions using the fake hypervisor's old state.
 - **Empty identity collections remain arrays**: filtered Keystone lists now return `[]` instead of `null`, allowing the OpenStack SDK to report missing resources rather than raising a client exception during fallback lookup.
 - **Servers survive owner deletion**: the detail listing and rebuild response omit a deleted owner's user_id instead of answering 500. Server views also tolerate NULL power state, lock state and flavor fields.
 - **Guest metadata survives owner deletion**: meta_data.json remains readable and OpenStack and EC2 public-key endpoints report no keys after the owner's keypairs have been removed.

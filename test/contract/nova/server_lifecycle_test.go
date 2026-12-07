@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gophercloud/gophercloud"
 	"github.com/gophercloud/gophercloud/openstack/compute/v2/servers"
@@ -230,6 +231,14 @@ func TestNovaServerLifecycle_Contract(t *testing.T) {
 	defer func() {
 		_ = servers.Delete(client, server.ID).ExtractErr()
 	}()
+	waitStatus := func(want string) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			current, err := servers.Get(client, server.ID).Extract()
+			return err == nil && current.Status == want
+		}, 10*time.Second, 100*time.Millisecond, "server must reach %s", want)
+	}
+	waitStatus("ACTIVE")
 
 	// 2. Stop using raw HTTP
 	stopBody := `{"os-stop": null}`
@@ -241,6 +250,14 @@ func TestNovaServerLifecycle_Contract(t *testing.T) {
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
 	resp.Body.Close()
+	require.Equal(t, http.StatusAccepted, resp.StatusCode)
+	waitStatus("SHUTOFF")
+	// The documented reconciliation interval is 30s. The accepted stop must
+	// survive a full interval, including when the stub hypervisor retains ACTIVE.
+	require.Never(t, func() bool {
+		current, err := servers.Get(client, server.ID).Extract()
+		return err != nil || current.Status != "SHUTOFF"
+	}, 33*time.Second, 500*time.Millisecond, "reconciliation must preserve the accepted stop")
 
 	// 3. Start using raw HTTP
 	startBody := `{"os-start": null}`
@@ -251,6 +268,8 @@ func TestNovaServerLifecycle_Contract(t *testing.T) {
 	resp2, err := http.DefaultClient.Do(req2)
 	require.NoError(t, err)
 	resp2.Body.Close()
+	require.Equal(t, http.StatusAccepted, resp2.StatusCode)
+	waitStatus("ACTIVE")
 
 	// 4. Reboot
 	rebootBody := `{"reboot": {"type": "SOFT"}}`
@@ -261,6 +280,8 @@ func TestNovaServerLifecycle_Contract(t *testing.T) {
 	resp3, err := http.DefaultClient.Do(req3)
 	require.NoError(t, err)
 	resp3.Body.Close()
+	require.Equal(t, http.StatusAccepted, resp3.StatusCode)
+	waitStatus("ACTIVE")
 
 	// 5. Verify final state
 	finalServer, err := servers.Get(client, server.ID).Extract()

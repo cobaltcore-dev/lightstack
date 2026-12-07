@@ -405,7 +405,7 @@ func main() {
 	// Runs in EVERY mode, not just real: it owns two sweeps, and only one of them is
 	// hypervisor-dependent. Action-history retention applies to any deployment that
 	// records actions, which is all of them (SPEC-025 FR-042a). The state sweep
-	// short-circuits on its own when there is no hypervisor to compare against.
+	// short-circuits in stub mode or when there is no hypervisor to compare against.
 	stateCtx, stopStateReconciler := context.WithCancel(ctx)
 	stateReconciler := nova.NewStateReconciler(novaService, cfg.Nova.StateReconcileInterval).
 		WithActionRetention(cfg.Nova.InstanceActionRetention)

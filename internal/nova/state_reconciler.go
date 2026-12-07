@@ -116,7 +116,9 @@ func (r *StateReconciler) sweepAll(ctx context.Context) {
 // Errors are logged and the loop continues: a transient database or hypervisor blip
 // must not kill the goroutine that keeps the record honest.
 func (r *StateReconciler) sweep(ctx context.Context) {
-	if r.svc == nil || r.svc.vmManager == nil {
+	// Stub actions record their transitions in the database without changing the
+	// fake hypervisor. Only real guest state can supply a drift verdict.
+	if r.svc == nil || r.svc.libvirtMode != "real" || r.svc.vmManager == nil {
 		return
 	}
 
