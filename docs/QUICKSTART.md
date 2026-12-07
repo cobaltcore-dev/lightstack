@@ -123,8 +123,8 @@ docker compose -f deployments/docker-compose.yml down -v       # wipe data too
 
 ## Path B — Docker Compose with the Horizon dashboard
 
-Adds the OpenStack Horizon web UI (Flamingo 2025.2). This compose file **requires** a JWT
-secret before it will start; the admin password is the shipped `secret`:
+Adds the OpenStack Horizon web UI (Flamingo 2025.2). This compose file requires a JWT
+secret and bootstrap admin password before it will start:
 
 ```bash
 cd lightstack
@@ -136,8 +136,7 @@ Open **http://localhost/dashboard** and log in with:
 
 - **Domain:** `Default`
 - **User:** `admin`
-- **Password:** `secret` (the shipped default — change `keystone.admin_password` before
-exposing the deployment)
+- **Password:** the `LIGHTSTACK_ADMIN_PASSWORD` set before starting the stack
 
 Creating networks, volumes and instances from the dashboard works (verified in stub
 and real mode). Known open gaps are tracked in

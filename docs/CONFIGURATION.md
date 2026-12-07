@@ -396,10 +396,10 @@ seeded `admin` account. An empty or well-known `admin_password` (including `secr
 is refused at startup; set it in the file or through `LIGHTSTACK_ADMIN_PASSWORD`.
 The Helm chart also requires it at install time.
 
-Nothing in the **binary** refuses the shipped defaults: a config that carries
-`change-me-in-production` / `secret` starts (with a `WARN` on stderr for the exact JWT
-placeholder). Set both yourself before exposing the deployment; the Helm chart's required
-values are the only install-time gate.
+The binary refuses empty or known default JWT secrets and bootstrap admin passwords.
+Use `LIGHTSTACK_JWT_SECRET` and `LIGHTSTACK_ADMIN_PASSWORD` or configure both explicitly.
+Isolated development stacks opt out with `LIGHTSTACK_ALLOW_INSECURE_DEFAULT_SECRET=1`;
+the Horizon stack and Helm chart require real secrets.
 
 `admin_user` is a **first-boot identity**, not a managed one:
 - If `admin_user` names an account that **already exists**, that account is granted
@@ -664,10 +664,9 @@ The configured password is a **first-boot seed** (SPEC-007): applied only while 
 account still carries the default; rotate afterwards via the Identity API
 (`openstack user password set`), not by changing config.
 
-**Nothing refuses the shipped defaults.** `config/lightstack.yaml` carries
-`admin_password: secret` and `jwt_secret: change-me-in-production`, and the binary starts with
-them — the JWT placeholder only produces a `WARN` on stderr. Change both before the deployment
-is reachable by anyone you do not trust.
+**Startup refuses public defaults.** Set a real JWT secret and bootstrap admin password
+before starting the server. Only isolated test stacks use
+`LIGHTSTACK_ALLOW_INSECURE_DEFAULT_SECRET=1` to run the canned configuration.
 
 ### Database Security
 
