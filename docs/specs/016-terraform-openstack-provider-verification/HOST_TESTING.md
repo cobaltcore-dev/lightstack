@@ -105,7 +105,7 @@ spec:
     spec:
       containers:
         - name: postgres
-          image: postgres:18.4-alpine
+          image: postgres:18.7-alpine
           env:
             - { name: POSTGRES_DB, value: lightstack }
             - { name: POSTGRES_USER, value: lightstack }

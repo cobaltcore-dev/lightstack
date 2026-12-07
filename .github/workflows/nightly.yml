@@ -29,7 +29,7 @@ jobs:
     # The full CLI and Terraform suites share one native server setup.
     services:
       postgres:
-        image: postgres:18.4-alpine
+        image: postgres:18.7-alpine
         env:
           POSTGRES_USER: lightstack
           POSTGRES_PASSWORD: secret
@@ -76,7 +76,7 @@ jobs:
           sed '/^state_path:/d' config/lightstack.yaml > "$RUNNER_TEMP/lightstack.yaml"
           printf '\nstate_path: "%s"\n' "$RUNNER_TEMP/lightstack-state" >> "$RUNNER_TEMP/lightstack.yaml"
           LIGHTSTACK_DB_URL="postgres://lightstack:secret@localhost:5432/lightstack_test?sslmode=disable" \
-          LIGHTSTACK_JWT_SECRET="ci-secret" LIGHTSTACK_ENDPOINT_HOST="localhost" \
+          LIGHTSTACK_ALLOW_INSECURE_DEFAULT_SECRET="1" LIGHTSTACK_JWT_SECRET="ci-secret" LIGHTSTACK_ENDPOINT_HOST="localhost" \
           nohup ./bin/lightstack --config "$RUNNER_TEMP/lightstack.yaml" --migrations migrations > /tmp/lightstack.log 2>&1 &
 
       - name: Wait for lightstack to be ready
@@ -97,11 +97,15 @@ jobs:
 
           echo "✅ All Lightstack services are ready"
 
+      - name: Read pinned Terraform version
+        if: matrix.suite == 'terraform'
+        run: echo "LIGHTSTACK_TF_VERSION_PIN=$(cat test/terraform/.terraform-version)" >> "$GITHUB_ENV"
+
       - name: Set up Terraform
         if: matrix.suite == 'terraform'
         uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
         with:
-          terraform_version: "1.13.4"
+          terraform_version: "${{ env.LIGHTSTACK_TF_VERSION_PIN }}"
           terraform_wrapper: false
 
       - name: Install pinned OpenStack CLI

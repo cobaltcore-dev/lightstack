@@ -17,7 +17,7 @@ version: "3.8"
 
 services:
   postgres:
-    image: postgres:18.4-alpine
+    image: postgres:18.7-alpine
     container_name: lightstack-binary-test-postgres
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-lightstack}
@@ -58,6 +58,14 @@ services:
     environment:
       LIGHTSTACK_DB_URL: "postgres://${POSTGRES_USER:-lightstack}:${POSTGRES_PASSWORD:-secret}@postgres:5432/${POSTGRES_DB:-lightstack}?sslmode=disable"
       LIGHTSTACK_JWT_SECRET: "${LIGHTSTACK_JWT_SECRET:-change-me-in-production}"
+      # The binary refuses the well-known default secret above unless this is
+      # set (review S2). This is a stub-mode test stack — no real guests, tokens
+      # never leave the host — so the escape hatch is acceptable here. NEVER set
+      # it where real guests or foreign clients reach the services: pass a real
+      # LIGHTSTACK_JWT_SECRET instead. Defaults ON for dev but is overridable:
+      # when you pass a real LIGHTSTACK_JWT_SECRET, set this to false/0 to
+      # re-arm the guard. See deployments/docker-compose.yml.
+      LIGHTSTACK_ALLOW_INSECURE_DEFAULT_SECRET: "${LIGHTSTACK_ALLOW_INSECURE_DEFAULT_SECRET:-true}"
       LIGHTSTACK_ENDPOINT_HOST: "localhost" # service catalog URLs reachable from the host
       # Stub-mode stack, no real guests: safe to trust the instance header
       # from the Docker bridge. Never set this where real guests run.

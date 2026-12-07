@@ -27,6 +27,16 @@ jobs:
       - name: Build binary
         run: make build
 
+      # Compile the native path and exercise its handle/error contracts. The quincy
+      # tag selects the API supported by the oldest native client libraries we build with.
+      - name: Build and test native Ceph support
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends librados-dev librbd-dev
+          go build -tags ceph,quincy ./...
+          go vet -tags ceph,quincy ./...
+          go test -race -count=1 -tags ceph,quincy ./pkg/storage
+
       - name: Numbered migrations are immutable
         # SPEC-032 FR-025: the baseline and every release migration are frozen once on main; a schema
         # change goes into a fragment (migrations/next/).
@@ -87,7 +97,7 @@ jobs:
     # SPEC-007 WS-2) run instead of skipping. Tests connect via LIGHTSTACK_TEST_DB_URL.
     services:
       postgres:
-        image: postgres:18.3-alpine
+        image: postgres:18.7-alpine
         env:
           POSTGRES_USER: lightstack
           POSTGRES_PASSWORD: secret
@@ -132,8 +142,11 @@ jobs:
         env:
           LIGHTSTACK_TEST_DB_URL: postgres://lightstack:secret@localhost:5432/lightstack_test?sslmode=disable
 
+      # Package binaries share this PostgreSQL database. Failure-injection table locks
+      # and fixture cleanup must not interfere with another package's deadlines/reads.
+      # Goroutine concurrency inside each test and the race detector remain enabled.
       - name: Run unit tests with race detector
-        run: go test -race -coverprofile=coverage.txt -covermode=atomic $(go list ./... | grep -v '/test/contract' | grep -v '^github.com/cobaltcore-dev/lightstack/internal/database$')
+        run: go test -race -p 1 -coverprofile=coverage.txt -covermode=atomic $(go list ./... | grep -v '/test/contract' | grep -v '^github.com/cobaltcore-dev/lightstack/internal/database$')
         env:
           LIGHTSTACK_TEST_DB_URL: postgres://lightstack:secret@localhost:5432/lightstack_test?sslmode=disable
 
@@ -266,6 +279,7 @@ jobs:
           nohup ./bin/lightstack --config "$RUNNER_TEMP/ls/lightstack.yaml" --migrations migrations \
             > "$RUNNER_TEMP/ls/lightstack.log" 2>&1 &
         env:
+          LIGHTSTACK_ALLOW_INSECURE_DEFAULT_SECRET: "1"
           LIGHTSTACK_JWT_SECRET: ci-contract-tests-only
           LIGHTSTACK_ENDPOINT_HOST: localhost
           # Tests name the instance they ask the metadata service about (see the Compose file).
@@ -411,7 +425,7 @@ jobs:
     # docker), so the suite always exercises exactly what the build job made.
     services:
       postgres:
-        image: postgres:18.4-alpine
+        image: postgres:18.7-alpine
         env:
           POSTGRES_USER: lightstack
           POSTGRES_PASSWORD: secret
@@ -449,7 +463,7 @@ jobs:
           sed '/^state_path:/d' config/lightstack.yaml > "$RUNNER_TEMP/lightstack.yaml"
           printf '\nstate_path: "%s"\n' "$RUNNER_TEMP/lightstack-state" >> "$RUNNER_TEMP/lightstack.yaml"
           LIGHTSTACK_DB_URL="postgres://lightstack:secret@localhost:5432/lightstack_test?sslmode=disable" \
-          LIGHTSTACK_JWT_SECRET="ci-secret" LIGHTSTACK_ENDPOINT_HOST="localhost" \
+          LIGHTSTACK_ALLOW_INSECURE_DEFAULT_SECRET="1" LIGHTSTACK_JWT_SECRET="ci-secret" LIGHTSTACK_ENDPOINT_HOST="localhost" \
           nohup ./bin/lightstack --config "$RUNNER_TEMP/lightstack.yaml" --migrations migrations > /tmp/lightstack.log 2>&1 &
 
       - name: Wait for lightstack to be ready
@@ -511,7 +525,6 @@ jobs:
     name: Helm Charts
     runs-on: ubuntu-latest
     timeout-minutes: 10
-
     steps:
       - name: Checkout code
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
