@@ -413,8 +413,9 @@ docker compose -f docker-compose-horizon.yml down -v
 
 ### Changing the admin password
 
-The stack seeds `admin` with the shipped `secret` password, and nothing refuses it. Two ways
-to change it:
+Set `LIGHTSTACK_ADMIN_PASSWORD` to a strong password before first start; the server
+refuses the shipped `secret` password unless the development escape hatch is enabled.
+Two ways to change the bootstrap admin password:
 
 ```bash
 # 1. Through the Identity API (takes effect immediately, no restart)
@@ -426,9 +427,11 @@ openstack user password set --password '<new password>'
 #    applied only while the account still carries the default.
 ```
 
-The container runs the image's `/app/config/lightstack.yaml`; to mount your own, add a
-volume to the `lightstack` service pointing at it (and nothing else is needed — the binary
-reads no per-key admin-password environment variable).
+The container reads `LIGHTSTACK_ADMIN_PASSWORD` or the image's
+`/app/config/lightstack.yaml`. To use a config file, mount your own copy into the
+`lightstack` service and set `keystone.admin_password` there. After an operator changes
+the password through Identity, restarting with a different bootstrap password does not
+replace it.
 
 ### Viewing Logs
 

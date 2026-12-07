@@ -93,17 +93,14 @@ jobs:
       - name: Install image normalization tools
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-utils
       - name: Run unit tests with race detector
-        run: |
-          go list ./... > "$RUNNER_TEMP/packages.txt"
-          mapfile -t packages < <(grep -v '/test/contract' "$RUNNER_TEMP/packages.txt")
-          go test -race -count=1 "${packages[@]}"
+        run: make test
         env:
+          GOFLAGS: -race
           LIGHTSTACK_TEST_DB_URL: postgres://lightstack:secret@localhost:5432/lightstack_test?sslmode=disable
       - name: Run unit tests on SQLite
-        run: |
-          mapfile -t packages < <(grep -v '/test/contract' "$RUNNER_TEMP/packages.txt")
-          go test -race -count=1 "${packages[@]}"
+        run: make test
         env:
+          GOFLAGS: -race
           LIGHTSTACK_TEST_DB_URL: sqlite://${{ runner.temp }}/ls-test/t.db
 
   build:
