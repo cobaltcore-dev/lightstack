@@ -45,6 +45,103 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Keypair name races** map the unique-constraint violation to the same 409 as the pre-check.
 - **Request bodies bounded**: glance upload/stage enforce the 10 GiB cap with bounded memory; staging accepts OpenStack's PUT method; imported SSH public keys are capped at 64 KiB.
 
+### ⚡ Real-Mode Single Node (SPEC-009)
+- **Per-instance qcow2 overlay** over a raw base image, node-local data under `/var/lib/lightstack`
+- **Startup + periodic network reconciler**: re-spawns DHCP (dnsmasq) and re-creates bridges from the DB so VM networking survives control-plane restarts
+- **Metadata / cloud-init reachability**: `user_data` delivery via the EC2 metadata service
+- **North-south networking**: reuse of router NAT for external connectivity
+- **Block storage**: synchronous attach, volume-from-image, boot-from-volume (migration `060`: `volumes.source_image_id`)
+
+### 🖥️ Real noVNC Console (SPEC-021)
+- Real-mode VNC console proxy with **revocable one-time tokens** (`console_auth_tokens` table, migration `065`)
+- `lightstack console-tokens list|purge` subcommand for inspecting and revoking tokens
+- Console sockets kept out of libvirt's domain directories; token retention reconciler
+
+### 🧹 Teardown & Cleanup (SPEC-010)
+- `lightstack cleanup [--dry-run]` subcommand: reclaim all host state (bridges, TAPs, dnsmasq, iptables, legacy namespaces)
+
+### 🩺 Health Probes (SPEC-013)
+- Kubernetes readiness (gates on DB reachability + all listeners bound) and dependency-free liveness endpoints
+- `lightstack healthcheck [--ready|--live]` subcommand for local diagnosis / exec probes
+
+### 🗄️ Ceph RGW / S3 Backend (SPEC-014)
+- **Glance backend via Ceph RGW (S3)**: custom `http.Client` with CA-pool and connect/first-byte timeouts; image data streams, no total cap
+- **Tenant object storage**: OpenStack EC2-credentials API (reuses `credentials` table, migration `062` adds `access_key`) and public self-validating `POST /v3/s3tokens` (server-side SigV4/SigV2 verification)
+- Nova lazy fetch-on-boot via `storage.EnsureLocalBase` (+ checksum-on-upload, node-local base reclaim)
+
+### 🆕 Placement Service
+- Seventh listener on `:8778` (stub: version discovery + empty resource-provider listings), listed in the service catalog (migration `071`). Required for Horizon compatibility.
+
+### 🔐 Tenant Scoping & Authorization (SPEC-023, cloud-storage#549)
+- Admin override (`admin_or_owner` semantics, creation excluded) applied across compute server operations; `?all_tenants` is admin-only opt-in, silently ignored otherwise
+- Domain-scoped auth requests refused with `400` (project-scoped and unscoped are the only supported scopes)
+- `os-simple-tenant-usage` cross-tenant leak closed; query filters honoured on six identity collections
+
+### 🌐 Neutron API Fidelity & Real-Mode Networking (SPEC-024, cloud-storage#546)
+- L2 isolation moved to **one Linux bridge per network in the root namespace** (no per-project namespaces; libvirt must reach the devices)
+- External networks as a third visibility disjunct (migration `066`: `networks.external`), pre-existing gateways grandfathered
+- TAP devices attached in the root namespace; stub attach no longer trusts a process-local map; Neutron error envelope made OpenStack-compatible on every route
+
+### 🖥️ Nova Client-Discovery & Compute-Answer Defects (SPEC-025 + follow-ups)
+- Discovery self-links unified through `common.BaseURL` (five services had bypassed it)
+- `fault` object on failed boots (migration `067`), `instance_actions` time index (migration `068`), `state_reconcile_interval` and `instance_action_retention` settings
+- Self-heal of a missing libvirt guest from stored state
+- **Block-storage quota enforcement** on all eight call sites (three `INSERT INTO volumes` outside the shared provisioning routine, plus snapshots/backups/extend); `gigabytes` now counts volume **and** snapshot size
+
+### 🔁 Project Lifecycle & Isolation (SPEC-022, cloud-storage#545)
+- `groups.domain_id` normalised to `UUID NOT NULL REFERENCES domains(id)` (migration `072`, stops on ambiguity)
+
+### 📦 Rename to lightstack (SPEC-026)
+- Product renamed across ~6,749 occurrences / 482 files; module path `github.com/cobaltcore-dev/lightstack`; iptables chain prefixes `LS-SG-`/`LS-NSI-`; 77 `LIGHTSTACK_` env vars
+
+### 🏗️ Database Pool Injection (SPEC-027, ADR-001)
+- Process-wide database handle removed: every database-using constructor takes the `*pgxpool.Pool` first; `database.WithTx(ctx, pool, fn)`; tests inject their own pool
+
+### 🗄️ SQLite as a Second Database Backend (SPEC-028, ADR-003)
+- `database.url`'s scheme picks the backend at startup: `postgres://…` (unchanged) or one embedded
+  `sqlite:///absolute/path` file for a single node (`modernc.org/sqlite`, pure Go; WAL,
+  `synchronous=FULL`, foreign keys on, `IMMEDIATE` transactions)
+- One `internal/database` contract over pgx and SQLite; the identical **76 tables** on both
+  (`TestSchemaParity`); migration `074` (`volumes`/`snapshots.reserved_by`)
+- Transactions never span storage, libvirt, network or HTTP work: volume and snapshot creates
+  reserve their row, build the backing outside, then finalise; Nova rechecks the binding quota
+  under an advisory lock
+
+### 📦 Single-Node Packaging (SPEC-029)
+- Helm chart runs SQLite from a node-local hostPath (`<hostStoragePath>/db`), no PVC;
+  `deployments/docker-compose-sqlite.yml` starts the same shape with two containers
+
+### 💾 SQLite Backup & Restore (SPEC-030)
+- `lightstack-migrate backup [<file>]` copies a live SQLite database consistently (default
+  `<state_path>/backups/lightstack-<time>.db`); `lightstack-migrate check` verifies a copy;
+  both refuse a PostgreSQL URL — use `pg_dump` there
+
+### 🌐 Real-Mode DNS, libvirt and Readiness (SPEC-031)
+- The binary dials `virtqemud-sock` where the modular daemons run and `libvirt-sock` otherwise;
+  readiness waits for libvirt; host-networked pods resolve in-cluster Service names for cluster DNS
+
+### 🔥 Per-Port Security-Group Firewall & the Network Node (SPEC-033)
+- Every port is firewalled on the node it is bound to (`binding:host_id`) by its own chains,
+  `ls-i`/`ls-o`/`ls-s`, in `iptables` and `ebpf` mode alike
+- One `qrouter-<id>` namespace per router and one `qdhcp-<network>` per network, all on one
+  **network node** (`neutron.network_node`, `LIGHTSTACK_NEUTRON_NETWORK_NODE`); per-network CT zone,
+  security-group revision numbers, subnet allocation pools, port forwarding
+- Migration `084` (`subnet_allocation_pools`, `ports.binding_host_id`, `networks.ct_zone`,
+  `security_groups.revision_number`/`stateful`, one floating IP of a network per fixed IP) and
+  `085` (repeatable group names, one `default` per project)
+
+### 🧠 Service Catalog Cache Removed (SPEC-034)
+- `BuildServiceCatalog` reads `services` ⋈ `endpoints` on every token issue and validation; the
+  catalog cache and Keystone's cache parameters are gone, so an endpoint change shows in the next
+  token. The bundled Compose stacks no longer start Redis
+
+### 🔧 Maintenance
+- **One SQL placeholder helper** (`common.SQLArgs`) and marker paging fixed on six listings
+- **Volume transfer awaiting-transfer state** (migration `073`)
+- **Keystone**: nullable project columns read as nullable; placement listed in the service catalog
+- Migrations `062`–`085` covered above: S3 credentials, console tokens, network layout, per-port firewall, SQLite reservations
+- **Security**: Go 1.27.3 and `x/net` 0.60.0 for the 2026-10-08 advisories; libvirt reconnect and reboot-type fixes; instances without a domain handled
+
 ### 🚀 Release Engineering
 - **Version stamping** (review R1, `docs/review/comprehensive-review-report-2026-10-12.md`):
   `main.Version` now exists and is injected via `-ldflags "-X main.Version=..."` by
@@ -657,17 +754,23 @@ This is the first production-ready release of lightstack, featuring complete Ope
 
 ---
 
-## [Unreleased]
+## Historical notes (superseded)
 
-### Planned for v2.0
+> **Historical, not a current roadmap.** This block preserves the original v1.0.0-era
+> "planned for v2.0" list. Several entries have since shipped: Placement is served as a
+> stub on `:8778`, multi-node VXLAN networking exists, floating IPs and router L3
+> forwarding work, and external networks are supported. See the [Unreleased](#unreleased)
+> section and [ROADMAP.md](ROADMAP.md) for current status.
 
-- Multi-node support with VXLAN overlay networks
-- Floating IPs and external network access
-- Router L3 forwarding (NAT, static routes)
-- eBPF-based security groups (kernel-space filtering)
+### Original v2.0 plan (superseded)
+
+- Multi-node support with VXLAN overlay networks — **shipped**
+- Floating IPs and external network access — **shipped**
+- Router L3 forwarding (NAT, static routes) — **shipped**
+- eBPF-based security groups (kernel-space filtering) — experimental; see [docs/EBPF_STATUS.md](docs/EBPF_STATUS.md)
 - Live migration support
 - High availability (multi-node control plane)
-- Placement API (resource scheduling)
+- Placement API (resource scheduling) — **shipped as a stub**
 - Heat orchestration templates
 
 ---

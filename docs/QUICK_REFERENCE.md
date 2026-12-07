@@ -42,6 +42,11 @@ docker compose -f docker-compose-horizon.yml logs --tail 100 # Last 100 lines
 docker exec -it lightstack /bin/sh                    # lightstack container
 docker exec -it lightstack-horizon /bin/bash          # Horizon container
 docker exec -it lightstack-postgres psql -U lightstack       # Database
+
+# Lightstack CLI subcommands (binary on the host, or /app/lightstack in the container)
+lightstack healthcheck --ready                        # Health probe (--live for liveness)
+lightstack cleanup --dry-run                          # Preview cleanup of orphaned state
+lightstack console-tokens list                        # noVNC console tokens (also: purge)
 ```
 
 ## Service Ports
@@ -54,8 +59,9 @@ docker exec -it lightstack-postgres psql -U lightstack       # Database
 | Neutron | 9696 | http://localhost:9696/ |
 | Cinder | 8776 | http://localhost:8776/ |
 | Glance | 9292 | http://localhost:9292/ |
+| Placement (stub) | 8778 | in-process only — not published by the compose stacks |
 | Metadata | 8775 | http://localhost:8775/ |
-| noVNC | 6080 | http://localhost:6080/ |
+| noVNC console | — | not in the compose stacks; the proxy is chart/real-mode only (`console-tokens` manages its tokens) |
 | PostgreSQL | 5432 | localhost:5432 |
 
 ## OpenStack CLI Setup
@@ -169,7 +175,8 @@ cat backup-20260313.sql | docker exec -i lightstack-postgres psql -U lightstack 
 ## Production Checklist
 
 - [ ] Change postgres password
-- [ ] Generate secure JWT secret
+- [ ] Generate secure JWT secret (`LIGHTSTACK_JWT_SECRET`)
+- [ ] Change the seeded admin password (`keystone.admin_password`)
 - [ ] Generate secure Horizon SECRET_KEY
 - [ ] Enable HTTPS
 - [ ] Configure ALLOWED_HOSTS
