@@ -109,7 +109,7 @@ func TestAllocatorDefaultPoolSkipsTheGateway(t *testing.T) {
 	}
 	sort.Strings(got)
 	if want := []string{"10.87.3.1", "10.87.3.2", "10.87.3.4", "10.87.3.5", "10.87.3.6"}; !equalIDs(got, want) {
-		t.Errorf("a subnet from before 084 allocated %v; want its default pool %v, the gateway left out", got, want)
+		t.Errorf("a subnet without stored pools allocated %v; want its default pool %v, the gateway left out", got, want)
 	}
 }
 

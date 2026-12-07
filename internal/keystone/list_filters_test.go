@@ -1,6 +1,7 @@
 package keystone
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -9,7 +10,67 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 )
+
+// A real user with no assignments or groups must expose empty arrays to SDK
+// fallback lookups, including when the caller reads its own memberships.
+func TestEmptyUserMembershipsAreArrays(t *testing.T) {
+	requireDB(t)
+	userID := uuid.NewString()
+	if _, err := testPool.Exec(t.Context(),
+		`INSERT INTO users (id, name, password_hash, domain_id, enabled, created_at, updated_at)
+		 VALUES ($1, $2, $3, (SELECT id FROM domains WHERE name = 'Default'), true, now(), now())`,
+		userID, "empty-membership-"+userID, seededSecretHash); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := testPool.Exec(context.Background(), "DELETE FROM users WHERE id = $1", userID); err != nil {
+			t.Error(err)
+		}
+	})
+	groupID := uuid.NewString()
+	if _, err := testPool.Exec(t.Context(),
+		`INSERT INTO groups (id, name, domain_id)
+		 VALUES ($1, $2, (SELECT id FROM domains WHERE name = 'Default'))`,
+		groupID, "empty-membership-"+groupID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := testPool.Exec(context.Background(), "DELETE FROM groups WHERE id = $1", groupID); err != nil {
+			t.Error(err)
+		}
+	})
+	r := newIdentityTestRouter()
+	for _, roles := range []string{"admin", "member"} {
+		for _, key := range []string{"projects", "groups"} {
+			t.Run(roles+"/"+key, func(t *testing.T) {
+				code, body := doReq(r, http.MethodGet, "/v3/users/"+userID+"/"+key,
+					map[string]string{"X-Test-Roles": roles, "X-Test-User": userID})
+				if code != http.StatusOK {
+					t.Fatalf("code=%d body=%s; want 200", code, body)
+				}
+				if n := countIn(t, body, key); n != 0 {
+					t.Fatalf("got %d %s; want an empty array", n, key)
+				}
+			})
+		}
+	}
+	for _, tc := range []struct{ name, path, key string }{
+		{"group users", "/v3/groups/" + groupID + "/users", "users"},
+		{"project user roles", "/v3/projects/00000000-0000-0000-0000-000000000002" + "/users/" + userID + "/roles", "roles"},
+	} {
+		t.Run("admin/"+tc.name, func(t *testing.T) {
+			code, body := doReq(r, http.MethodGet, tc.path, map[string]string{"X-Test-Roles": "admin"})
+			if code != http.StatusOK {
+				t.Fatalf("code=%d body=%s; want 200", code, body)
+			}
+			if n := countIn(t, body, tc.key); n != 0 {
+				t.Fatalf("got %d %s; want an empty array", n, tc.key)
+			}
+		})
+	}
+}
 
 // SPEC-023 US5: contracts F1–F4. Six identity collections discarded every query
 // parameter and returned the whole collection, which is indistinguishable from a
@@ -78,7 +139,7 @@ func TestListFilterNoMatchIsEmpty(t *testing.T) {
 		{"/v3/endpoints?interface=no-such-interface", "endpoints"},
 		// Not a UUID, on a uuid column: the value reached the column, Postgres
 		// refused the cast (22P02), and these answered 500. groups.domain_id
-		// joined them when migration 072 made it a uuid.
+		// joined them when it became a uuid.
 		{"/v3/users?domain_id=no-such-domain", "users"},
 		{"/v3/projects?domain_id=no-such-domain", "projects"},
 		{"/v3/groups?domain_id=no-such-domain", "groups"},

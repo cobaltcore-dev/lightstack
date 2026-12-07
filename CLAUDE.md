@@ -80,8 +80,8 @@ openstack token issue
 ### Building and Running
 
 ```bash
-# Build the main binary (version-stamped from git describe)
-make build                    # Outputs to bin/lightstack
+# Build both version-stamped binaries
+make build                    # Outputs bin/lightstack and bin/lightstack-migrate
 
 # Check the build version
 ./bin/lightstack --version
@@ -126,6 +126,10 @@ make migrate                  # lightstack-migrate up; golang-migrate's migrate 
 
 # Stop PostgreSQL
 make db-down                  # Stops and removes container
+
+# Schema changes (SPEC-032): fragments in migrations/next/, frozen per release
+make migration-fragment TICKET=596 NAME=add-volume-note   # empty up/down fragment pair
+make migrations-freeze RELEASE=v0.8.0                     # on main, when cutting a release
 ```
 
 ### Code Quality
@@ -291,7 +295,7 @@ Requires Linux with appropriate dependencies.
 
 ## Database Schema
 
-76 tables, the same on PostgreSQL and SQLite (`TestSchemaParity` proves it). Key tables:
+77 tables, `applied_migrations` among them, the same on PostgreSQL and SQLite (`TestSchemaParity` proves it). Key tables:
 
 - **users**: User credentials (bcrypt hashed passwords)
 - **projects**: Projects/tenants
@@ -304,7 +308,7 @@ Requires Linux with appropriate dependencies.
 - **keypairs**: SSH public keys
 - **compute_nodes**: Multi-node registry for VXLAN coordination
 
-Migrations live in `migrations/`, one folder for both backends: each reads it through a view where `.postgres`/`.sqlite` files are that backend's own and replace the plain file of their number, and SQLite starts at a generated baseline (073). The server applies them at startup; `lightstack-migrate` and `make migrate` by hand. An edited migration never reaches a database that already ran it — golang-migrate records only the version — so a deployed schema changes through a new version. Rules and conventions: `migrations/README.md`.
+Migrations live in `migrations/`, one folder for both backends. Each backend reads it through a view in which `.postgres`/`.sqlite` files are that backend's own and replace the plain file of their number. Both backends start at a generated baseline, `001` (SPEC-032 squashed the 85 earlier migrations into it; they survive only as the generators' input in `internal/database/testdata/pre-squash/`). After it comes one release migration per release, `NNN_v<semver>`. A schema change is a **fragment** in `migrations/next/` (`make migration-fragment`), never a hand-numbered file. The view assembles the fragments into the open release migration, and `make migrations-freeze` freezes them when a release is cut. Numbered files are immutable once on `main`, and CI enforces it. Every migration records its checksum in `applied_migrations`. A database that applied an earlier state of its version, or that predates the squash, is refused with the way out: recreate it. The server applies migrations at startup; `lightstack-migrate` and `make migrate` apply them by hand. Rules and conventions: `migrations/README.md`.
 
 ## Testing Guidelines
 
@@ -513,6 +517,8 @@ if requestedVersion == "" {
 - the operator's SQLite database file and a sibling `backups/` directory under the node storage root (`state_path` / `realMode.hostStoragePath`, default `/var/lib/lightstack`). **No schema change, no migration, no persisted data owned by the chart.** PostgreSQL is untouched except the backend-neutral ceiling check. (030-sqlite-backup-restore)
 - Go 1.27.3 (`go.mod`; the constitution requires 1.26+). Helm 3.12+ chart templates (Go `text/template` + Sprig), JSON Schema draft-07. Markdown. + `digitalocean/go-libvirt` at the pinned `v0.0.0-20260609165003-6254771e63a8` (`socket.Dialer`, `ConnectToURI`, `Disconnected()`); `golang.org/x/sync/singleflight` (already required, now direct); `gin`; `internal/health`; helm-unittest. **No new module.** (031-realmode-dns-libvirt-fixes)
 - nothing new. No database schema change, no migration. Node-local ownership only: `<state_path>/console-sockets` (as today) and `<state_path>/instances/<id>` (now ensured before every launch). (031-realmode-dns-libvirt-fixes)
+- Go 1.27.3 (`go.mod`), Bash (CI steps, the immutability check and its test), Markdown. + golang-migrate v4.19.1 (the `iofs` source over the per-backend view, the PostgreSQL driver over lib/pq, the SQLite driver), `jackc/pgx/v5` v5.10.0 (the state check; schema introspection in the tests), `modernc.org/sqlite` v1.60.1, `crypto/sha256` (stdlib). **No new modules.** (032-migration-squash-per-release)
+- PostgreSQL 18 and SQLite from the one `migrations/` folder, both starting at a generated `001` baseline. A new table `applied_migrations (version, checksum, applied_at)` is created by the baseline on both. On SQLite, four `project_id` columns become NOT NULL (FR-005). No other schema or data change, as FR-004 proves. (032-migration-squash-per-release)
 - Go 1.27.3 (`go.mod`). Markdown. + `gin`; `internal/database` over pgx/pgxpool and `modernc.org/sqlite`; `google/uuid`. In real mode: `iptables`/`ip6tables` and their `-restore` from Alpine's `iptables` package, `ip`/`ip netns` from iproute2, BusyBox `modprobe` for `br_netfilter`; the chart mounts the host's `/run/netns` (bidirectional) and `/lib/modules`. `gophercloud` v1.14.1 for contract tests. **No new module.** (033-sg-port-membership)
 - PostgreSQL or SQLite, chosen by `database.url`. Migration 084 (pair): `subnet_allocation_pools`, `subnets.pools_stored`, `ports.binding_host_id`, `networks.ct_zone`, `security_groups.revision_number` and `stateful`, one floating IP of a network per fixed IP (a unique index), the seeded `default`'s member rules. `server_security_groups` is retired, not dropped. Migration 085 (pair): group names may repeat, one `default` per project (a partial unique index), and an index on `security_groups (project_id, name)`; its SQLite file runs with foreign keys off. New setting `neutron.network_node` (033-sg-port-membership)
 - 034-drop-catalog-cache: the service catalog is no longer cached — `BuildServiceCatalog` reads `services` ⋈ `endpoints` on every token issue and validation, and Keystone holds no cache (`NewAuthService`, `keystone.NewService` and `BuildServiceCatalog` lose their cache parameter). Redis stays for flavors, images and networks. **No new module** (miniredis only in the RED step), no schema change, no migration, no API change.

@@ -432,10 +432,6 @@ func (svc *Service) ListAuthProjects(c *gin.Context) {
 		return
 	}
 
-	if projects == nil {
-		projects = []gin.H{}
-	}
-
 	c.JSON(http.StatusOK, gin.H{"projects": projects})
 }
 
@@ -704,10 +700,10 @@ func (svc *Service) CreateProject(c *gin.Context) {
 		projectID, req.Project.Name, req.Project.Description, domainID, enabled, now, now,
 	)
 	if err != nil {
-		// projects.name is UNIQUE (migration 001), and the violation used to surface as
-		// a generic 500. Report the collision for what it is, the way CreateUser
-		// already does for users_name_key. Detected by SQLSTATE rather than by matching
-		// the error text (FR-004).
+		// projects.name is UNIQUE, and the violation used to surface as a generic 500.
+		// Report the collision for what it is, the way CreateUser already does for
+		// users_name_key. Detected by SQLSTATE rather than by matching the error text
+		// (FR-004).
 		if database.IsUniqueViolation(err) {
 			common.SendError(c, common.NewConflictError("project with name '"+req.Project.Name+"' already exists"))
 			return
@@ -1196,10 +1192,6 @@ func (svc *Service) ListUserProjectRoles(c *gin.Context) {
 		return
 	}
 
-	if roles == nil {
-		roles = []gin.H{}
-	}
-
 	c.JSON(http.StatusOK, gin.H{"roles": roles})
 }
 
@@ -1334,10 +1326,6 @@ func (svc *Service) ListRoleAssignments(c *gin.Context) {
 		log.Error().Err(err).Msg("rows iteration error")
 		common.SendError(c, common.NewInternalServerError("failed to read results"))
 		return
-	}
-
-	if assignments == nil {
-		assignments = []gin.H{}
 	}
 
 	c.JSON(http.StatusOK, gin.H{"role_assignments": assignments})
