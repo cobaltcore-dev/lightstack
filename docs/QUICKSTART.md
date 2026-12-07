@@ -129,6 +129,7 @@ secret and bootstrap admin password before it will start:
 ```bash
 cd lightstack
 export LIGHTSTACK_JWT_SECRET="$(openssl rand -base64 32)"
+export LIGHTSTACK_ADMIN_PASSWORD="$(openssl rand -base64 24)"
 docker compose -f deployments/docker-compose-horizon.yml up -d
 ```
 
