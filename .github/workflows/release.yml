@@ -64,7 +64,7 @@ jobs:
     # than what protected the branch the tag was cut from. -race likewise.
     services:
       postgres:
-        image: postgres:18.3-alpine
+        image: postgres:18.7-alpine
         env:
           POSTGRES_USER: lightstack
           POSTGRES_PASSWORD: secret
