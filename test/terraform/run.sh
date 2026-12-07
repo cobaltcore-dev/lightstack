@@ -35,12 +35,11 @@
 
 set -euo pipefail
 
-readonly TF_VERSION_PIN="1.13.4"
-
 # Match the CLI harness: OS_AUTH_URL selects the target, not an inherited cloud.
 unset OS_CLOUD
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly TF_VERSION_PIN="$(<"$SCRIPT_DIR/.terraform-version")"
 MODULE_DIR="$SCRIPT_DIR/compat"
 
 # Defaults for the local stub deployment; standard OS_* vars override.
