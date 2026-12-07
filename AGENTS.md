@@ -42,14 +42,14 @@ macOS) and **real mode** (libvirt, netlink, Ceph RBD, S3 — Linux only), select
 | `docs/review/` | Comprehensive review reports (fix loops run until CLEAN) |
 | `charts/lightstack/`, `charts/horizon/` | Helm charts |
 | `deployments/` | Docker compose stacks, horizon config, systemd units |
-| `migrations/` | Numbered `NNN_name.up.sql` / `.down.sql` migrations, plus `.postgres`/`.sqlite` variants; one folder read through a per-backend view (see `migrations/README.md`) |
+| `migrations/` | Backend-specific 001 baselines and immutable release migrations; pending changes are timestamped fragments in `migrations/next/` (see `migrations/README.md`) |
 | `.specify/` | Spec-kit scripts and templates, plus `.specify/memory/constitution.md` (the governing constitution, six principles), that back the spec workflow |
 | `.claude/` | Claude Code commands/memory — `.claude/memory/constitution.md` is the generic spec-kit boilerplate, **not** the governing document |
 
 ## Ground truth commands
 
 ```bash
-make build          # Build bin/lightstack
+make build          # Build bin/lightstack and bin/lightstack-migrate
 make lint           # golangci-lint (pinned via tools/ module)
 make test           # Unit tests (excludes test/contract)
 make test-contract  # gophercloud contract tests — needs a RUNNING server
@@ -57,22 +57,23 @@ make test-contract  # gophercloud contract tests — needs a RUNNING server
 make chart-test     # Helm lint + template + unittest (needs helm + helm-unittest; make install-tools)
 ```
 
-DB-backed unit tests need an existing scratch database they may **migrate**: the
-harness connects to the database named in `LIGHTSTACK_TEST_DB_URL` and applies all
-migrations — it does **not** create the database (see `internal/common/maindb_test.go`),
-so never point it at anything shared:
+DB-backed tests use `LIGHTSTACK_TEST_DB_URL`. PostgreSQL needs an existing, disposable
+database the harness may migrate; SQLite creates a fresh file per package. Never use a
+production database. `make test` runs the scratch-database migration suite first, then
+the remaining packages in parallel.
 
 ```bash
-make db-up   # start dev PostgreSQL in Docker
-# create the scratch database once (the harness migrates it but does not create it)
+make db-up
+# Create the disposable PostgreSQL database once.
 docker exec lightstack-postgres psql -U lightstack -c 'CREATE DATABASE lightstack_test'
 LIGHTSTACK_TEST_DB_URL=postgres://lightstack:secret@localhost:5432/lightstack_test make test
-make migrate # apply migrations: go run ./cmd/lightstack-migrate up; DB_URL picks the
-             #   backend (postgres://… or sqlite:///absolute/path). golang-migrate's own
-             #   CLI cannot read the folder
+# Or run on fresh SQLite files:
+LIGHTSTACK_TEST_DB_URL=sqlite:///tmp/lightstack-tests/test.db make test
+make migrate # apply the backend-specific migration view; DB_URL selects the database
 ```
 
-Without `LIGHTSTACK_TEST_DB_URL`, DB-backed unit tests skip rather than fail.
+Without `LIGHTSTACK_TEST_DB_URL`, DB-backed unit tests skip. A configured database that
+cannot be opened or migrated fails the run (`internal/database/dbtest`).
 
 ## Hard rules
 
@@ -99,7 +100,9 @@ Without `LIGHTSTACK_TEST_DB_URL`, DB-backed unit tests skip rather than fail.
 - **Expect review-fix loops**: comprehensive reviews (`docs/review/`) produce findings that are
   fixed and re-reviewed until the report is CLEAN. Budget for iteration.
 - **Changelog entries** for user-visible changes (`CHANGELOG.md`).
-- **Never edit an applied migration's meaning** — add a new numbered migration instead.
+- **Never edit an applied migration's meaning** — add timestamped fragments with
+  `make migration-fragment`; freeze them into one migration per release with
+  `make migrations-freeze`. Numbered migrations on main are immutable.
 - Prefer the shared helpers over re-implementations: `common.BaseURL`, `common.HasRole`,
   `nova.targetInstance`, `database.WithTx`. The recurring review finding is "the right shared
   thing exists and one caller bypasses it."

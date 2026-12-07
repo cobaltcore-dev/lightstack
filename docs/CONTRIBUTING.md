@@ -64,7 +64,7 @@ Your git identity must be configured to the sap.com address (`git config user.em
 ### Prerequisites
 
 **Required:**
-- Go 1.27.x — use the exact version pinned in [`go.mod`](../go.mod)
+- Go 1.27.3 or newer — the minimum version is declared in [`go.mod`](../go.mod)
 - PostgreSQL 18 or higher
 - Docker (for `make db-up` and the container-based test stacks)
 - Git
@@ -103,8 +103,8 @@ make install-tools
 ### 2. Start PostgreSQL
 
 ```bash
-# Dockerized PostgreSQL 18.7 (container name: lightstack-postgres). The compose
-# stacks use postgres:18.7-alpine; pass POSTGRES_VERSION=18.7-alpine to match.
+# Start a disposable development PostgreSQL (container name: lightstack-postgres).
+# POSTGRES_VERSION overrides its image tag; the default is the PostgreSQL 18 series.
 make db-up
 
 # Stop it again with
@@ -119,12 +119,15 @@ make db-down
 make migrate
 ```
 
-`make migrate` runs `go run ./cmd/lightstack-migrate up`, not golang-migrate's `migrate`
-CLI: one `migrations/` folder serves both backends, read through a per-backend view, and
-`migrate` rejects the two files that share a version (`duplicate migration file: 073_…`).
-`DB_URL` (passed through as `LIGHTSTACK_DB_URL`) selects the backend — `postgres://…` or
-`sqlite:///absolute/path/lightstack.db`.
-The server also applies pending migrations at startup.
+`make migrate` runs `go run ./cmd/lightstack-migrate up`. The migration loader builds a
+backend-specific view of the 001 baseline and release migrations, including open
+fragments under `migrations/next/`. `DB_URL` selects PostgreSQL or SQLite. The server also
+applies pending migrations at startup. Use the standalone tool for status and operator
+migration commands; golang-migrate's CLI does not assemble this repository's view.
+
+Schema changes start with `make migration-fragment` and are frozen once per release with
+`make migrations-freeze`. Numbered files on main are immutable; see
+[the migration rules](../migrations/README.md).
 
 ### 4. Build and Run
 
@@ -293,20 +296,10 @@ go clean -testcache && go test ./test/contract/... -timeout 10m
 `make test-contract` wraps the same suite (with a 5-minute timeout) and checks
 the server is up first.
 
-**Known environmental failures — the baseline.** Five contract tests seed
-their fixtures through `docker exec lightstack-postgres psql`:
-
-- `TestNeutronGetAgent_Contract`
-- `TestNeutronAddL3AgentToRouter_Contract`
-- `TestTrunkBasicCRUD`
-- `TestTrunkSubports`
-- `TestCinderUnmanageVolume_Contract`
-
-They need a running container named `lightstack-postgres` — which the compose
-stack and `make db-up` both provide. On a bare host (PostgreSQL running
-natively, no such container) these five fail identically on every run. That is
-the known environmental baseline, not a product regression: compare your run
-against it before investigating a failure.
+Every contract test must pass. CI runs the PostgreSQL command under pipefail and fails
+on any failing test. Fixture access uses `LIGHTSTACK_DB_URL`; point it at the same
+throwaway database the test server uses. Configure the environment rather than treating
+fixture or authentication failures as a passing baseline.
 
 See [`test/contract/README.md`](../test/contract/README.md) for how to write
 contract tests, and [`docs/testing/CONTRACT_TEST_RESULTS.md`](testing/CONTRACT_TEST_RESULTS.md)
@@ -411,7 +404,7 @@ openstack image delete test-image
 
 - [ ] Every commit is signed off (`Signed-off-by: Name <name@sap.com>`)
 - [ ] Unit tests pass (`make test`, DB-backed tests included via `LIGHTSTACK_TEST_DB_URL`)
-- [ ] Contract tests pass against the known baseline (see [Testing](#testing))
+- [ ] Every contract test passes (see [Testing](#testing))
 - [ ] Helm chart tests pass (`make chart-test`) if charts were touched
 - [ ] Code is formatted (`make fmt`)
 - [ ] Linter passes (`make lint`)

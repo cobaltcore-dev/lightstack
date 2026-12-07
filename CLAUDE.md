@@ -333,7 +333,7 @@ Migrations live in `migrations/`, one folder for both backends. Each backend rea
 
 ### Unit Tests
 - Located alongside source files as `*_test.go`
-- DB-backed unit tests connect to the database in `LIGHTSTACK_TEST_DB_URL` (see `internal/common/maindb_test.go` for the TestMain pattern); they skip when it is unset
+- DB-backed unit tests connect to the database in `LIGHTSTACK_TEST_DB_URL` (see `internal/database/dbtest` for the TestMain pattern); they skip when it is unset
 - Test mode detection logic (stub vs real)
 
 ### Contract Tests (`test/contract/`)

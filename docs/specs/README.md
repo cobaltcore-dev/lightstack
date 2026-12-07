@@ -60,7 +60,8 @@ Statuses: `draft`, `accepted`, `implemented`, `superseded`, `archived` (see
 | 030 | [SQLite Backup and Restore](./030-sqlite-backup-restore/spec.md) | Back up, integrity-check and restore a SQLite deployment | implemented | Merged in PR #112 (commit `5a06268`); CLI/operator surface, no `test/contract/` pin |
 | 031 | [OpenStack CLI and Terraform Conformance](./031-cli-conformance-test-environment/spec.md) | A conformance harness for the OpenStack CLI and Terraform (issue #105) | implemented | Merged in PR #107 (commit `49a175c`); renumbered from 028 as the rules below required; harness lives in `test/cli/` and `test/terraform/` |
 | 031 | [Real-Mode DNS, libvirt Socket and Capabilities](./031-realmode-dns-libvirt-fixes/spec.md) | Cluster DNS under host networking, the libvirt socket choice, a capabilities read never retried | implemented | Merged in PR #116 (commit `a811d0a`). `test/contract/nova/no_hypervisor_test.go` cites FR-019 (gated by `LIGHTSTACK_CONTRACT_NO_HYPERVISOR=1`) |
-| 033 | [Security-Group Membership Reaches the Ports](./033-sg-port-membership/spec.md) | Server group membership is materialised on ports; a network node, router/DHCP namespaces and a per-port firewall | implemented | Merged; commits `8672d46`, `111ac20`. The best-pinned spec in the repository (15 contract files); migrations 084/085 |
+| 032 | [Migration Squash and One Migration per Release](./032-migration-squash-per-release/spec.md) | Backend-specific baseline, timestamped release fragments and checksum-based stale database refusal | implemented | Merged in PR #117 (commit `f7e65f6`); migration round-trip, equivalence and state tests in `internal/database` |
+| 033 | [Security-Group Membership Reaches the Ports](./033-sg-port-membership/spec.md) | Server group membership is materialised on ports; a network node, router/DHCP namespaces and a per-port firewall | implemented | Merged; commits `8672d46`, `111ac20`. The best-pinned spec in the repository (15 contract files); its schema is in the 001 baseline |
 | 034 | [Stop Caching the Service Catalog](./034-drop-catalog-cache/spec.md) | Remove the service-catalog cache instead of invalidating it | implemented | Merged in PR #119 (commit `2e0927d`); the API shape is unchanged and the freshness contract is pinned in `internal/keystone`, not `test/contract/` |
 
 ### Numbering anomalies
@@ -76,15 +77,11 @@ Statuses: `draft`, `accepted`, `implemented`, `superseded`, `archived` (see
   (commit `a811d0a`) minted 031 from `main` in the same window. Both stay as-is. Contract
   tests disambiguate themselves by naming the directory: SPEC-031 citations in
   `test/contract/nova/` mean the real-mode spec.
-- **Missing `032`.** SPEC-032 (`032-migration-squash-per-release`) is on open PR #117 and
-  has not landed. `main` must not mint 032 while it is open; when it lands it keeps the
-  number, and the next new spec takes 035.
 
 ### In-flight numbers
 
-- **#117** claims **032** for the migration squash. Landing it does not require a renumber.
-- **#101** conflicts in `CLAUDE.md`/`docs/CONTRIBUTING.md`; its Terraform
-  compatibility hedges must win over any stronger "unchanged"/"zero-modification" claim.
+- **#101** updates the operator guides independently of this contribution/agent structure;
+  preserve its Terraform compatibility qualifications when reconciling the guides.
 - **#103**'s secret guard (not current behavior on `main`) will require the
   contract-test startup instruction in `docs/CONTRIBUTING.md` to use `make run`/env
   vars, and CLAUDE.md's credential section to mention `LIGHTSTACK_JWT_SECRET` /
@@ -96,7 +93,7 @@ Statuses: `draft`, `accepted`, `implemented`, `superseded`, `archived` (see
   number and never reuses or renumbers an existing one, even if earlier numbers are
   missing or duplicated (see anomalies above — they stay as-is for history).
 - The **next number to mint is 035**. 028, 029, 030, 031 (twice), 033 and 034 are taken;
-  032 is claimed by open PR #117 and is therefore not free.
+  032 is implemented by the merged migration squash.
 - A number is **not frozen** by an open PR other than the one that has claimed it:
   #107's spec was renamed to 031 when it landed after #108/#109, as these rules require.
   A later-merged PR renumbers its spec; it does not hold a number hostage indefinitely.
