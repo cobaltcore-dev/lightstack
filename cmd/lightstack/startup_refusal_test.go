@@ -230,8 +230,9 @@ func TestUnsupportedLibvirtURIRefused(t *testing.T) {
 		}
 		t.Run(ep.name, func(t *testing.T) {
 			watch := filepath.Join(t.TempDir(), "watch")
-			// Real mode allows a state_path of 50 characters at most; t.TempDir's are longer.
-			state, err := os.MkdirTemp("", "ls")
+			// Real mode allows a state_path of 50 characters at most. On macOS, even
+			// the default temporary root can exceed that, so use a short root explicitly.
+			state, err := os.MkdirTemp("/tmp", "ls")
 			if err != nil {
 				t.Fatal(err)
 			}
