@@ -48,7 +48,7 @@ manifest/<service>.json ──────────────────�
 `baseline/known_failures.txt` is the ledger of cases that **cannot pass against
 the pinned environment** — currently the stub-mode console (no guest to proxy,
 so Nova answers 501) and the OSC 7.0.0 `volume backup show <name>` client bug
-(fixed client-side in 7.3.0). One case id per line; blank lines and everything
+(fixed client-side in 7.3.0), plus three application-credential lookup cases where OSC 7.0.0 dereferences a missing resource. Those three cases independently verify the authenticated API 404 before recording the client limitation. One case id per line; blank lines and everything
 after `#` are ignored, so every entry carries its reason.
 
 Both gates read the same file:

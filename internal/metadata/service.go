@@ -224,7 +224,8 @@ func (svc *Service) GetMetaDataJSON(c *gin.Context) {
 		return
 	}
 
-	var name, hostname, projectID, userID string
+	var name, hostname, projectID string
+	var userID sql.NullString
 	var uuid string
 	var keyName sql.NullString
 	err = svc.pool.QueryRow(c.Request.Context(), `
@@ -291,14 +292,14 @@ func (svc *Service) GetMetaDataJSON(c *gin.Context) {
 
 	// Fetch the SSH key the instance was booted with. Upstream Nova keys this off
 	// instance.key_name and omits public_keys entirely when there is none, rather than
-	// injecting every key the owner happens to have. No key_name → no query: the
+	// injecting every key the owner happens to have. No owner or key_name → no query: the
 	// response keeps the empty public_keys it already defaults to.
-	if keyName.Valid && keyName.String != "" {
+	if userID.Valid && keyName.Valid && keyName.String != "" {
 		keyRows, err := svc.pool.Query(c.Request.Context(), `
 			SELECT k.name, k.public_key
 			FROM keypairs k
 			WHERE k.user_id = $1 AND k.name = $2
-		`, userID, keyName.String)
+		`, userID.String, keyName.String)
 		if err == nil {
 			defer keyRows.Close()
 			keysMap := make(map[string]string)
@@ -797,21 +798,21 @@ func (svc *Service) GetEC2MetaData(c *gin.Context) {
 // key and locks the user out, whereas an error lets the caller fail so cloud-init
 // retries.
 func (svc *Service) publicKeysForInstance(ctx context.Context, instanceID string) ([]struct{ name, key string }, error) {
-	var userID string
+	var userID sql.NullString
 	var keyName sql.NullString
 	if err := svc.pool.QueryRow(ctx,
 		`SELECT user_id, key_name FROM instances WHERE id = $1`, instanceID).Scan(&userID, &keyName); err != nil {
 		return nil, err
 	}
-	// Booted without a keypair: no keys to serve (upstream omits public_keys entirely).
-	if !keyName.Valid || keyName.String == "" {
+	// An owner deletion cascades its keypairs; no owner or boot key means no keys to serve.
+	if !userID.Valid || !keyName.Valid || keyName.String == "" {
 		return nil, nil
 	}
 	rows, err := svc.pool.Query(ctx, `
 		SELECT name, public_key
 		FROM keypairs
 		WHERE user_id = $1 AND name = $2
-		ORDER BY name`, userID, keyName.String)
+		ORDER BY name`, userID.String, keyName.String)
 	if err != nil {
 		return nil, err
 	}

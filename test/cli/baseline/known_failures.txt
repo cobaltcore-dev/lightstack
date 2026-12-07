@@ -26,3 +26,11 @@ compute.console.url.show
 # in OSC 7.3.0; delete this entry when constraints.txt is raised (the suite
 # probe already self-heals into an assertion of the real backup shape).
 volume.backup.show.byname
+
+# OSC 7.0.0 does not set ignore_missing=False for application credential
+# lookup. It dereferences None after a 404 instead of reporting NotFound.
+# These cases verify the same credential's authenticated API 404 before
+# recording this client bug, and become normal assertions when the client is fixed.
+keystone.applicationcredential.show.neg
+keystone.applicationcredential.delete
+keystone.applicationcredential.delete.neg

@@ -14,10 +14,10 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: 'stable'
           cache-dependency-path: |
@@ -26,6 +26,29 @@ jobs:
 
       - name: Build binary
         run: make build
+
+      - name: Numbered migrations are immutable
+        # SPEC-032 FR-025: the baseline and every release migration are frozen once on main; a schema
+        # change goes into a fragment (migrations/next/).
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git fetch --depth=1 origin "$GITHUB_BASE_REF"
+            base=FETCH_HEAD
+          elif [ -n "$BEFORE" ] && [ "$BEFORE" != 0000000000000000000000000000000000000000 ]; then
+            git fetch --depth=1 origin "$BEFORE"
+            base=$BEFORE
+          else
+            echo "No earlier commit to compare with"
+            exit 0
+          fi
+          scripts/check-migrations-immutable.sh "$base"
+
+      - name: Test the migration and deploy scripts
+        run: |
+          bash test/migrations_immutable_test.sh
+          bash test/deploy_single_node_test.sh
 
       - name: Check binary size
         run: |
@@ -48,7 +71,7 @@ jobs:
         run: python3 -m unittest discover -s test/terraform -p 'test_*.py' -v
 
       - name: Upload binary artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: lightstack-binary
           path: bin/lightstack
@@ -88,10 +111,10 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: 'stable'
           cache-dependency-path: |
@@ -101,8 +124,16 @@ jobs:
       - name: Install qemu-img for image normalization tests
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-utils
 
+      # internal/database creates and drops dozens of scratch databases. Running it in
+      # parallel stretched other packages past their deadlines (including a 900 ms Nova wait).
+      # Run it alone first to avoid competing for the same PostgreSQL server's resources.
+      - name: Run migration tests with race detector
+        run: go test -race -coverprofile=coverage-db.txt -covermode=atomic ./internal/database/...
+        env:
+          LIGHTSTACK_TEST_DB_URL: postgres://lightstack:secret@localhost:5432/lightstack_test?sslmode=disable
+
       - name: Run unit tests with race detector
-        run: go test -race -coverprofile=coverage.txt -covermode=atomic $(go list ./... | grep -v '/test/contract')
+        run: go test -race -coverprofile=coverage.txt -covermode=atomic $(go list ./... | grep -v '/test/contract' | grep -v '^github.com/cobaltcore-dev/lightstack/internal/database$')
         env:
           LIGHTSTACK_TEST_DB_URL: postgres://lightstack:secret@localhost:5432/lightstack_test?sslmode=disable
 
@@ -114,9 +145,11 @@ jobs:
           LIGHTSTACK_TEST_DB_URL: sqlite://${{ runner.temp }}/ls-test/t.db
 
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v7
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
-          files: ./coverage.txt
+          files: |
+            ./coverage.txt
+            ./coverage-db.txt
           flags: unittests
           name: codecov-lightstack
 
@@ -128,10 +161,10 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: 'stable'
           cache-dependency-path: |
@@ -163,8 +196,8 @@ jobs:
           echo "✅ All Lightstack services are ready"
 
       - name: Run contract tests
-        continue-on-error: true
-        id: contract_tests
+        # Explicit bash enables pipefail: tee must not hide a failed Go test run.
+        shell: bash
         run: |
           cd test/contract && go test -v ./... -count=1 -timeout=10m 2>&1 | tee /tmp/contract_test_output.txt
         env:
@@ -176,49 +209,6 @@ jobs:
           OS_PROJECT_NAME: "default"
           OS_USER_DOMAIN_NAME: "Default"
           OS_PROJECT_DOMAIN_NAME: "Default"
-
-      - name: Check contract test results
-        run: |
-          # Parse test results
-          PASSED=$(grep -c "PASS:" /tmp/contract_test_output.txt || true)
-          FAILED=$(grep -c "FAIL:" /tmp/contract_test_output.txt || true)
-          SKIPPED=$(grep -c "SKIP:" /tmp/contract_test_output.txt || true)
-          TOTAL=$((PASSED + FAILED + SKIPPED))
-
-          if [ $TOTAL -eq 0 ]; then
-            echo "⚠️  Unable to parse test results, using run/fail counts"
-            PASSED=$(grep -c "^--- PASS:" /tmp/contract_test_output.txt || true)
-            FAILED=$(grep -c "^--- FAIL:" /tmp/contract_test_output.txt || true)
-            SKIPPED=$(grep -c "^--- SKIP:" /tmp/contract_test_output.txt || true)
-            TOTAL=$((PASSED + FAILED + SKIPPED))
-          fi
-
-          echo "📊 Contract Test Results:"
-          echo "   Total: $TOTAL"
-          echo "   Passed: $PASSED"
-          echo "   Failed: $FAILED"
-          echo "   Skipped: $SKIPPED"
-
-          if [ $TOTAL -eq 0 ]; then
-            echo "❌ No tests were executed"
-            exit 1
-          fi
-
-          # Calculate pass rate
-          PASS_RATE=$((PASSED * 100 / TOTAL))
-          echo "   Pass Rate: ${PASS_RATE}%"
-
-          # Target: 90% pass rate (258/286 tests)
-          # Acceptable: 85%+ (allows for minor regressions)
-          if [ $PASS_RATE -ge 85 ]; then
-            echo "✅ Contract tests meet quality threshold (${PASS_RATE}% >= 85%)"
-            echo "ℹ️  Current milestone: 90% achieved (258/286)"
-            echo "ℹ️  See CONTRACT_TEST_RESULTS.md for details"
-          else
-            echo "❌ Contract tests below quality threshold (${PASS_RATE}% < 85%)"
-            echo "ℹ️  This indicates a regression from the 90% milestone"
-            exit 1
-          fi
 
       - name: Cleanup
         if: always()
@@ -239,7 +229,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       # The `runner` context is not available in a job-level `env`, so name the database
       # here: read by the server and by the contract tests' fixture seeding (contract.Seed).
@@ -247,7 +237,7 @@ jobs:
         run: echo "LIGHTSTACK_DB_URL=sqlite://$RUNNER_TEMP/ls/db/lightstack.db" >> "$GITHUB_ENV"
 
       - name: Set up Go
-        uses: actions/setup-go@v6
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version: 'stable'
           cache-dependency-path: |
@@ -303,7 +293,7 @@ jobs:
 
       - name: Upload server log
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: sqlite-contract-lightstack-log
           path: ${{ runner.temp }}/ls/lightstack.log
@@ -317,7 +307,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Start lightstack services
         run: |
@@ -363,7 +353,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Start lightstack + Postgres + real Ceph RGW (ceph/demo)
         run: |
@@ -436,10 +426,10 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Download lightstack binary
-        uses: actions/download-artifact@v5
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5.0.0
         with:
           name: lightstack-binary
           path: bin/
@@ -508,7 +498,7 @@ jobs:
 
       - name: Upload CLI conformance results
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cli-conformance-results
           path: test/cli/results/
@@ -521,29 +511,18 @@ jobs:
     name: Helm Charts
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    env:
-      # Pinned, and installed into a plugin directory of our own: the runner image
-      # preinstalls Helm v4, which `make chart-test` cannot use (helm-unittest 1.x
-      # targets Helm 3). Downloading instead of piping keeps the default `bash -e`
-      # from swallowing a failed download.
-      HELM_VERSION: v3.22.1
-      HELM_UNITTEST_VERSION: v1.2.1
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      # Same mechanism as `make install-tools`: the official get-helm-3 script plus the
-      # helm-unittest plugin, which `make chart-test` hard-requires.
+      # Use the same verified installer and pinned versions as local chart tests.
       - name: Install pinned Helm and helm-unittest
         run: |
           export HELM_PLUGINS="$RUNNER_TEMP/helm-plugins"
           echo "HELM_PLUGINS=$HELM_PLUGINS" >> "$GITHUB_ENV"
-          curl -fsSL -o "$RUNNER_TEMP/get-helm-3" \
-            https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3
-          bash "$RUNNER_TEMP/get-helm-3" --version "$HELM_VERSION"
-          helm plugin install https://github.com/helm-unittest/helm-unittest --version "$HELM_UNITTEST_VERSION"
-          helm version --short
+          make install-helm
+          echo "$GITHUB_WORKSPACE/.tools/bin" >> "$GITHUB_PATH"
 
       # Lints + renders + unit-tests both product charts: charts/lightstack, then
       # charts/horizon. Needs no cluster and no running Lightstack.
@@ -557,7 +536,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
 
@@ -615,9 +594,7 @@ jobs:
           fi
 
           if [ "${{ needs.contract-tests.result }}" != "success" ]; then
-            echo "⚠️  Contract tests did not pass quality gate"
-            echo "ℹ️  Expected: 90% pass rate (258/286 tests)"
-            echo "ℹ️  See CONTRACT_TEST_RESULTS.md for known gaps"
+            echo "❌ PostgreSQL contract tests failed"
             exit 1
           fi
 

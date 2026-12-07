@@ -304,7 +304,7 @@ func TestQuotaSetDetail(t *testing.T) {
 	// share that one `_get_usages`, so `?user_id=` does not reach a different answer.
 	//
 	// Counting at project scope is not an option here regardless: `keypairs` has no project_id
-	// (migration 001) and neither has `users`, so there is nothing to scope by.
+	// column and neither has `users`, so there is nothing to scope by.
 	code, kpBody := doReq(r, http.MethodPost, "/v2.1/os-keypairs",
 		`{"keypair":{"name":"spec020-detail-probe"}}`, testAuthHdr(projectID, seededUserID))
 	if code != http.StatusOK && code != http.StatusCreated {
@@ -500,13 +500,34 @@ func TestUpdateQuotaSet_AuthzBeforeBodyBinding(t *testing.T) {
 //
 // GetQuotaSet counted these resources for real while GetLimits returned 0 for all
 // three, so the Overview widget and the quota-set view disagreed about usage — the same
-// class of drift FR-003 fixed for the limit values themselves (FR-004). The seeded
-// project has a `default` security group from migration 002, so totalSecurityGroupsUsed
-// is non-zero on a stock database and a regression back to the literal 0 is caught.
+// class of drift FR-003 fixed for the limit values themselves (FR-004). The test owns
+// its project and security group so concurrent package tests cannot change the count.
 func TestLimitsUsageCountersAreReal(t *testing.T) {
 	requireDB(t)
+	ctx := t.Context()
+	projectName := "quota-usage-" + uuid.NewString()
+	var project string
+	if err := testPool.QueryRow(ctx,
+		`INSERT INTO projects (name, description) VALUES ($1, 'nova quota usage fixture') RETURNING id::text`,
+		projectName,
+	).Scan(&project); err != nil {
+		t.Fatalf("create quota usage project: %v", err)
+	}
+	t.Cleanup(func() {
+		bg := context.Background()
+		_, _ = testPool.Exec(bg, `DELETE FROM security_groups WHERE project_id = $1`, project)
+		_, _ = testPool.Exec(bg, `DELETE FROM projects WHERE id = $1`, project)
+	})
+	groupID := uuid.NewString()
+	if _, err := testPool.Exec(ctx,
+		`INSERT INTO security_groups (id, name, project_id, description) VALUES ($1, $2, $3, 'quota usage fixture')`,
+		groupID, "quota-usage-"+groupID, project,
+	); err != nil {
+		t.Fatalf("create quota usage security group: %v", err)
+	}
+
 	r := newNovaTestRouter()
-	hdr := testAuthHdr(seededProjectID, seededUserID)
+	hdr := testAuthHdr(project, seededUserID)
 
 	_, limBody := doReq(r, http.MethodGet, "/v2.1/limits", "", hdr)
 	abs := absoluteLimits(t, limBody)
@@ -519,17 +540,16 @@ func TestLimitsUsageCountersAreReal(t *testing.T) {
 		}
 	}
 
-	// The seeded project always has the `default` security group (migration 002), so
-	// this counter cannot legitimately be 0 — which is what the hardcoded literal gave.
-	if got := numOf(t, abs, "totalSecurityGroupsUsed"); got < 1 {
-		t.Errorf("totalSecurityGroupsUsed=%v; want >=1 (migration 002 seeds a default "+
-			"security group — 0 means the counter is hardcoded again)", got)
+	// This isolated project has exactly one security group. Exact counts catch a zero
+	// hardcode while remaining stable when other test packages mutate their fixtures.
+	if got := numOf(t, abs, "totalSecurityGroupsUsed"); got != 1 {
+		t.Errorf("totalSecurityGroupsUsed=%v; want 1", got)
 	}
 
 	// And it must agree with what the quota-set view counts for the same resource.
-	_, qsBody := doReq(r, http.MethodGet, "/v2.1/os-quota-sets/"+seededProjectID, "", hdr)
+	_, qsBody := doReq(r, http.MethodGet, "/v2.1/os-quota-sets/"+project, "", hdr)
 	qs := quotaSetBody(t, qsBody)
-	if lim, used := numOf(t, abs, "totalSecurityGroupsUsed"), numOf(t, qs, "security_groups_used"); lim != used {
+	if lim, used := numOf(t, abs, "totalSecurityGroupsUsed"), numOf(t, qs, "security_groups_used"); used != 1 || lim != used {
 		t.Errorf("security-group usage disagrees: limits=%v quota_set=%v (FR-004)", lim, used)
 	}
 }
