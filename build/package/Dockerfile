@@ -27,7 +27,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} \
     go build -ldflags="-w -s" -o lightstack-migrate ./cmd/lightstack-migrate
 
 # Runtime stage - automatically uses target platform
-FROM alpine:3.24
+FROM alpine:3.25
 
 # Install runtime dependencies.
 # qemu-img: per-instance qcow2 overlay staging (WS-0); cdrkit: genisoimage for
