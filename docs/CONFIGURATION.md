@@ -38,14 +38,12 @@ Lightstack can be configured through:
 
 ### Location
 
-**Default locations** (checked in order):
-1. `./lightstack.yaml` (current directory)
-2. `/etc/lightstack/lightstack.yaml` (system-wide)
-3. `~/.lightstack/lightstack.yaml` (user-specific)
+The binary reads exactly one configuration file: the one named by `--config`, which defaults to
+`config/lightstack.yaml` relative to the working directory. There is no search path — it is not
+looked up in `/etc` or the home directory:
 
-**Specify custom location:**
 ```bash
-lightstack --config /path/to/custom.yaml
+lightstack --config /path/to/lightstack.yaml
 ```
 
 ### Complete Example
@@ -61,17 +59,20 @@ state_path: /var/lib/lightstack
 # Database connection
 database:
   url: "postgres://lightstack:secret@localhost/lightstack?sslmode=disable"
-  max_connections: 20
-  max_idle: 5
-  conn_max_lifetime: 1h
+  max_connections: 50        # binary default 20; shipped config sets 50
+  min_connections: 2         # default 2
+  max_conn_lifetime: 1h      # default 1h
+  max_conn_idle_time: 10m    # binary default 15m; shipped config sets 10m
+  health_check_period: 30s   # binary default 1m; shipped config sets 30s
 
 # Keystone (Identity Service)
 keystone:
   port: 35357
-  jwt_secret: "change-me-in-production"
+  jwt_secret: "change-me-in-production"   # shipped default: CHANGE before exposing
   token_ttl: 24h
   admin_user: admin
-  admin_password: secret
+  admin_password: secret                  # shipped default: CHANGE before exposing
+  rgw_compat_tenant_ids: false            # Ceph RGW (Swift) tenant-id compatibility
 
 # Compute node configuration
 compute:
@@ -86,6 +87,10 @@ nova:
   libvirt_uri: "qemu:///system"
   default_flavor: m1.small
   libvirt_mode: stub         # "stub" or "real"
+  console_proxy_base_url: "" # noVNC proxy origin (scheme://host:port, no path)
+  console_token_ttl: 10m     # how long an issued console link stays usable
+  console_reconcile_interval: 30s  # expired console-token reaping
+  shutdown_timeout: 30s      # guest shutdown grace before a forced power-off
 
 # Neutron (Network Service)
 neutron:
@@ -114,10 +119,16 @@ glance:
   port: 9292
   ceph_pool: images
   ceph_conf: /etc/ceph/ceph.conf
-  storage_mode: local        # "stub", "local", "rbd", "s3", etc.
+  storage_mode: local        # "stub", "local", "s3", "local,s3"; "rbd"/"local,rbd" are
+                             # accepted but RBD operations are unimplemented placeholders
   s3_bucket: ""              # S3 bucket name (for S3 storage)
   s3_region: us-east-1       # S3 region
   s3_endpoint: ""            # Custom S3 endpoint (MinIO, Ceph RGW)
+
+# Metadata service (EC2-style, no auth)
+metadata:
+  bind_address: "0.0.0.0:8775"
+  trust_instance_header: false  # test stacks only — never where real guests reach it
 
 # Logging
 logging:
@@ -135,7 +146,7 @@ logging:
 > are silently ignored. Everything else (admin password, service modes, VXLAN, cache,
 > logging, ports, …) takes effect **only from the YAML config file** passed via `--config`.
 
-The binary honors exactly these environment variables:
+The binary honors exactly **17** environment variables:
 
 | Variable | Overrides / controls | Where it is read |
 |----------|----------------------|------------------|
@@ -297,6 +308,9 @@ database:
   health_check_period: 1m    # how often the pool checks connection health (default 1m)
 ```
 
+The shipped `config/lightstack.yaml` sets `max_connections: 50`, `min_connections: 2`,
+`max_conn_lifetime: 1h`, `max_conn_idle_time: 10m` and `health_check_period: 30s`.
+
 ### SQLite
 
 ```yaml
@@ -379,6 +393,11 @@ other than `admin` provisions that user with the admin role and **disables** the
 seeded `admin` account. When `admin_password` is unset entirely, Lightstack boots with the
 default credential and logs a `WARN` — the Helm chart is responsible for requiring a
 password at install time.
+
+Nothing in the **binary** refuses the shipped defaults: a config that carries
+`change-me-in-production` / `secret` starts (with a `WARN` on stderr for the exact JWT
+placeholder). Set both yourself before exposing the deployment; the Helm chart's required
+values are the only install-time gate.
 
 `admin_user` is a **first-boot identity**, not a managed one:
 - If `admin_user` names an account that **already exists**, that account is granted
@@ -488,8 +507,8 @@ Lightstack. Without a retention age the table would only grow. Records belonging
 that still exists are never reclaimed, whatever their age. A non-positive value is
 clamped to the default, since `0` would mean reclaiming everything immediately.
 
-All three are **config-file only**. The binary honours exactly four environment variables
-(see [Environment Variables](#environment-variables)), so these must arrive through the
+All three are **config-file only**. The binary honours only the environment variables listed in
+[Environment Variables](#environment-variables), none of which names them, so these must arrive through the
 `lightstack.yaml` you pass to `--config` — in Helm, through the rendered Secret. The chart
 exposes them as `nova.stateReconcileInterval`, `nova.shutdownTimeout` and
 `nova.instanceActionRetention`.
@@ -564,9 +583,9 @@ glance:
 **storage_mode options:**
 - `stub` - Mock storage (no actual images)
 - `local` - Local filesystem
-- `rbd` - Ceph RBD
-- `s3` - S3-compatible storage
-- `local,rbd` - Hybrid (local + Ceph)
+- `rbd` - Ceph RBD — **accepted but unimplemented placeholder**: no RBD operations exist for Glance
+- `s3` - S3-compatible storage (Ceph RGW, MinIO, AWS)
+- `local,rbd` - Hybrid (local + Ceph; the RBD half is an unimplemented placeholder)
 - `local,s3` - Hybrid (local + S3)
 
 > `rbd,s3` is **not supported** for Glance and is rejected at startup: the Glance RBD
@@ -584,7 +603,7 @@ glance:
 
 **Environment variables for S3 credentials** (read implicitly by the AWS SDK's
 standard config chain — they are not `LIGHTSTACK_`-prefixed and are not part of
-the thirteen Lightstack configuration variables):
+the 17 Lightstack configuration variables):
 ```bash
 export AWS_ACCESS_KEY_ID="your-access-key"
 export AWS_SECRET_ACCESS_KEY="your-secret-key"
@@ -641,6 +660,11 @@ The configured password is a **first-boot seed** (SPEC-007): applied only while 
 account still carries the default; rotate afterwards via the Identity API
 (`openstack user password set`), not by changing config.
 
+**Nothing refuses the shipped defaults.** `config/lightstack.yaml` carries
+`admin_password: secret` and `jwt_secret: change-me-in-production`, and the binary starts with
+them — the JWT placeholder only produces a `WARN` on stderr. Change both before the deployment
+is reachable by anyone you do not trust.
+
 ### Database Security
 
 ```yaml
@@ -690,19 +714,18 @@ glance:
 - Fast I/O (SSD recommended)
 - Regular backups
 
-### Ceph RBD Storage
+### Ceph RBD Storage (Cinder)
 
 ```yaml
 cinder:
   storage_mode: rbd
   ceph_pool: volumes
   ceph_conf: /etc/ceph/ceph.conf
-
-glance:
-  storage_mode: rbd
-  ceph_pool: images
-  ceph_conf: /etc/ceph/ceph.conf
 ```
+
+> **Glance has no working RBD backend.** `glance.storage_mode: rbd` (and `local,rbd`) is
+> an accepted-but-unimplemented placeholder. For shared image storage on Ceph, use the
+> S3 API via Ceph RGW instead (`storage_mode: s3`, `s3_endpoint` pointed at your RGW).
 
 **Prerequisites:**
 ```bash
@@ -748,11 +771,11 @@ glance:
 
 ```yaml
 glance:
-  storage_mode: local,rbd  # Try local first, fallback to Ceph
+  storage_mode: local,s3  # Try local first, fallback to S3 (e.g. Ceph RGW)
 ```
 
 **Use cases:**
-- Fast local cache + reliable Ceph backup
+- Fast local cache + reliable object-storage backup
 - Gradual migration between storage backends
 - Cost optimization (local SSD + slower network storage)
 
@@ -877,8 +900,9 @@ compute:
 ```yaml
 database:
   max_connections: 50          # Increase for high load
-  max_idle: 10
-  conn_max_lifetime: 30m       # Shorter for frequent schema changes
+  min_connections: 2
+  max_conn_lifetime: 30m       # Shorter for frequent schema changes
+  max_conn_idle_time: 10m
 ```
 
 **DHCP lease time:**
@@ -889,12 +913,13 @@ neutron:
 
 ### Resource Limits
 
-**Default quotas** (set in database):
+**Default quotas** (stored row-per-resource in the `quotas` table, migration `007`):
 ```sql
-UPDATE projects SET quota_instances = 100 WHERE name = 'production';
-UPDATE projects SET quota_cores = 200 WHERE name = 'production';
-UPDATE projects SET quota_ram = 204800 WHERE name = 'production';
+UPDATE quotas SET hard_limit = 100 WHERE project_id = '<uuid>' AND resource = 'instances';
+UPDATE quotas SET hard_limit = 200 WHERE project_id = '<uuid>' AND resource = 'cores';
+UPDATE quotas SET hard_limit = 204800 WHERE project_id = '<uuid>' AND resource = 'ram';
 ```
+(Prefer the API: `openstack quota set <project> --instances 100 --cores 200 --ram 204800`.)
 
 ### Multi-Tenant Isolation
 
@@ -910,13 +935,19 @@ neutron:
 
 ## Rate Limiting Configuration
 
-Lightstack supports two-tier rate limiting to protect against brute-force attacks and resource exhaustion.
-See [ADR-002](adr/ADR-002-rate-limiting-architecture.md) for architectural details.
+> ⚠️ **Not yet implemented.** Rate limiting is designed in
+> [ADR-002](adr/ADR-002-rate-limiting-architecture.md) (Accepted), but no middleware code
+> exists yet: the `rate_limiting` block below is **dead config** and currently has **no
+> effect**. Treat this section as a description of the planned behaviour.
+
+Two-tier rate limiting is planned to protect against brute-force attacks and resource
+exhaustion. See [ADR-002](adr/ADR-002-rate-limiting-architecture.md) for architectural
+details.
 
 ### Configuration
 
 ```yaml
-# Rate limiting (v0.7.0+)
+# Rate limiting (planned — not yet implemented, see ADR-002)
 rate_limiting:
   enabled: false              # Set to true to enable rate limiting
   auth_rate: 20               # Requests per minute per IP (unauthenticated endpoints)
@@ -937,7 +968,7 @@ rate_limiting:
 | `max_entries` | int | `10000` | Max concurrent tracked IPs/projects |
 | `overflow_policy` | string | `allow` | Behavior when max_entries exceeded |
 
-### How It Works
+### How It Works (planned)
 
 1. **Unauthenticated requests** (e.g., `POST /v3/auth/tokens`): Limited by the client's address,
    meaning the TCP peer. Forwarding headers such as `X-Forwarded-For` are not believed: every
@@ -960,9 +991,9 @@ rate_limiting:
   api_rate: 200
 ```
 
-### Monitoring
+### Monitoring (planned)
 
-When rate limiting triggers, Lightstack logs at WARN level:
+Once implemented, rate limiting will log at WARN level when it triggers:
 ```json
 {"level":"warn","project_id":"abc123","rate":"100/m","msg":"rate limit exceeded"}
 ```
@@ -973,12 +1004,12 @@ When rate limiting triggers, Lightstack logs at WARN level:
 
 ### Validate Configuration
 
-```bash
-# Check config syntax
-lightstack --config /path/to/lightstack.yaml --validate
+The server takes only two flags: `--config` (path to the config file) and `--migrations` (path
+to the migrations directory). There is no `--validate` or `--dry-run` flag — configuration
+errors are reported at startup. (The `cleanup` subcommand separately accepts `--dry-run`.)
 
-# Dry-run (validate without starting)
-lightstack --config /path/to/lightstack.yaml --dry-run
+```bash
+lightstack --config /path/to/lightstack.yaml
 ```
 
 ### Common Issues
@@ -1031,15 +1062,26 @@ logging:
 
 ### Production Setup (Single-Node)
 
+The config file performs **no environment-variable interpolation** — a literal `${VAR}` in
+the YAML is used verbatim. Secrets reach the process two ways only: the environment overrides
+`LIGHTSTACK_DB_URL` and `LIGHTSTACK_JWT_SECRET`, or the file itself (substitute the value
+before the file reaches the host). `keystone.admin_password` has **no** environment override,
+so it must be written into the file.
+
+```bash
+export LIGHTSTACK_DB_URL="postgres://lightstack:${DB_PASSWORD}@db.internal:5432/lightstack?sslmode=require"
+export LIGHTSTACK_JWT_SECRET="$(openssl rand -base64 32)"
+```
+
 ```yaml
 database:
-  url: "postgres://lightstack:${DB_PASSWORD}@db.internal:5432/lightstack?sslmode=require"
+  # The URL comes from LIGHTSTACK_DB_URL above; the file performs no ${...} expansion.
   max_connections: 50
 
 keystone:
-  jwt_secret: "${JWT_SECRET}"  # From environment
+  # jwt_secret comes from LIGHTSTACK_JWT_SECRET above.
   token_ttl: 24h
-  admin_password: "${ADMIN_PASSWORD}"
+  admin_password: "CHANGE_ME_before_deploying"   # replace before the file is deployed
 
 nova:
   libvirt_mode: real
@@ -1054,8 +1096,9 @@ cinder:
   ceph_pool: volumes
 
 glance:
-  storage_mode: rbd
-  ceph_pool: images
+  storage_mode: s3            # Glance RBD is unimplemented — use S3/Ceph RGW
+  s3_bucket: images
+  s3_endpoint: "https://rgw.example.com"
 
 logging:
   level: info
@@ -1064,16 +1107,24 @@ logging:
 
 ### Production Setup (Multi-Node)
 
+```bash
+# Secrets via the environment; the file performs no ${...} expansion:
+export LIGHTSTACK_DB_URL="postgres://lightstack:${DB_PASSWORD}@db.internal:5432/lightstack?sslmode=require"
+export LIGHTSTACK_JWT_SECRET="$(openssl rand -base64 32)"
+export LIGHTSTACK_NEUTRON_NETWORK_NODE="node-a"   # required with VXLAN
+```
+
 ```yaml
 database:
-  url: "postgres://lightstack:${DB_PASSWORD}@db.internal:5432/lightstack?sslmode=require"
+  max_connections: 50
 
 compute:
   tunnel_ip: auto
   vxlan_port: 4789
 
 keystone:
-  jwt_secret: "${JWT_SECRET}"
+  # jwt_secret comes from LIGHTSTACK_JWT_SECRET above.
+  admin_password: "CHANGE_ME_before_deploying"   # replace before the file is deployed
 
 nova:
   libvirt_mode: real
@@ -1088,7 +1139,8 @@ cinder:
   storage_mode: rbd
 
 glance:
-  storage_mode: rbd
+  storage_mode: s3        # shared image storage via Ceph RGW (Glance RBD is unimplemented)
+  s3_bucket: images
 
 logging:
   level: info

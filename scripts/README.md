@@ -54,7 +54,7 @@ The script will ask you to configure:
 4. **Gateway** - Network gateway (auto-detected)
 5. **DNS Servers** - DNS server addresses (default: 8.8.8.8,8.8.4.4)
 6. **PostgreSQL Password** - Database password (auto-generated if not provided)
-7. **Storage Paths** - Paths for volumes, images, instances (defaults provided)
+7. **State Root** - Node-local state root for volumes, images, instances (default: /var/lib/lightstack)
 8. **Horizon Deployment** - Deploy Horizon dashboard? (default: Yes)
 
 **Example Session**:
@@ -226,9 +226,29 @@ netplan apply
 
 ---
 
-## Future Scripts
+## deploy-turnkey.sh
 
-Planned deployment scripts:
+**Purpose**: One-command turnkey deployment of Lightstack + Horizon + KVM on a dedicated host
+
+Deploys all 5 core services in real KVM mode, the Horizon dashboard (Flamingo 2025.2) with noVNC,
+PostgreSQL 18, and a `br-ext` network bridge for VM external connectivity. Configuration comes
+entirely from the environment (`LIGHTSTACK_HOST_IP`, `LIGHTSTACK_NETWORK_IFACE`,
+`LIGHTSTACK_GATEWAY`, …) — there are no host-specific defaults.
+
+**Warning**: this is a development/lab deployment, not a hardened production one. It rewrites
+`/etc/netplan` and moves the host IP onto the new `br-ext` bridge — run it only on a host you
+intend to dedicate to Lightstack. On failure it rolls back what it changed.
+
+```bash
+sudo LIGHTSTACK_HOST_IP=10.2.199.101 LIGHTSTACK_NETWORK_IFACE=ens19 LIGHTSTACK_GATEWAY=10.2.199.254 \
+    ./scripts/deploy-turnkey.sh
+```
+
+---
+
+## Script Ideas (not implemented)
+
+Ideas under consideration — these scripts do **not** exist yet:
 
 - `deploy-multi-node.sh` - Multi-node cluster deployment
 - `deploy-ha-cluster.sh` - High availability cluster setup
@@ -238,4 +258,4 @@ Planned deployment scripts:
 
 ---
 
-**Last Updated**: March 17, 2026
+**Last Updated**: October 12, 2026
