@@ -109,15 +109,16 @@ cat horizon-config/local_settings
 - Database: PostgreSQL on port 5432
 - Lightstack Mode: Stub (no real VMs, suitable for testing)
 - Horizon: Flamingo (2025.2) on port 80
-- Credentials: admin / `secret` (the shipped `keystone.admin_password`)
+- Credentials: admin / the LIGHTSTACK_ADMIN_PASSWORD you set below
 
 ### Step 3: Start All Services
 
-The compose file **requires** a JWT secret — it refuses to start without it. The admin
-password is the shipped `secret`:
+The Horizon compose file requires both a JWT secret and a bootstrap admin password:
 
 ```bash
+# Both secrets are required — the stack renders no insecure defaults
 export LIGHTSTACK_JWT_SECRET="$(openssl rand -base64 32)"
+export LIGHTSTACK_ADMIN_PASSWORD="$(openssl rand -base64 24)"
 docker compose -f docker-compose-horizon.yml up -d
 ```
 
@@ -155,7 +156,7 @@ http://localhost/dashboard
 **Login Credentials**:
 - Domain: `Default`
 - User Name: `admin`
-- Password: `secret` (the shipped default — see [Changing the admin password](#changing-the-admin-password))
+- Password: the `LIGHTSTACK_ADMIN_PASSWORD` you exported in Step 3
 
 🎉 **You're done!** You now have a fully functional OpenStack environment with web UI.
 
@@ -202,8 +203,8 @@ export POSTGRES_USER=lightstack
 # JWT secret for lightstack authentication (required by docker-compose-horizon.yml)
 export LIGHTSTACK_JWT_SECRET=your-secure-jwt-secret-here
 
-# Admin password: not an environment variable. The shipped config seeds `secret`;
-# set keystone.admin_password in a mounted config file, or rotate it via the API.
+# Bootstrap admin password (required by the Horizon stack)
+export LIGHTSTACK_ADMIN_PASSWORD=your-secure-admin-password-here
 
 # Horizon configuration
 export HORIZON_SECRET_KEY=your-horizon-secret-key
@@ -412,8 +413,9 @@ docker compose -f docker-compose-horizon.yml down -v
 
 ### Changing the admin password
 
-The stack seeds `admin` with the shipped `secret` password, and nothing refuses it. Two ways
-to change it:
+Set `LIGHTSTACK_ADMIN_PASSWORD` to a strong password before first start; the server
+refuses the shipped `secret` password unless the development escape hatch is enabled.
+Two ways to change the bootstrap admin password:
 
 ```bash
 # 1. Through the Identity API (takes effect immediately, no restart)
@@ -425,9 +427,11 @@ openstack user password set --password '<new password>'
 #    applied only while the account still carries the default.
 ```
 
-The container runs the image's `/app/config/lightstack.yaml`; to mount your own, add a
-volume to the `lightstack` service pointing at it (and nothing else is needed — the binary
-reads no per-key admin-password environment variable).
+The container reads `LIGHTSTACK_ADMIN_PASSWORD` or the image's
+`/app/config/lightstack.yaml`. To use a config file, mount your own copy into the
+`lightstack` service and set `keystone.admin_password` there. After an operator changes
+the password through Identity, restarting with a different bootstrap password does not
+replace it.
 
 ### Viewing Logs
 
@@ -580,7 +584,7 @@ curl -s http://localhost:9292/ | jq
 ### 3. Horizon Dashboard
 
 1. Open http://localhost/dashboard
-2. Login with admin / `secret` (the shipped `keystone.admin_password`)
+2. Login with admin / the LIGHTSTACK_ADMIN_PASSWORD you set when starting the stack
 3. Check "Overview" page loads
 4. Verify "Compute > Instances" shows empty list
 5. Click "Launch Instance" to test wizard

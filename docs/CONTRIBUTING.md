@@ -274,12 +274,14 @@ LIGHTSTACK_TEST_DB_URL="postgres://lightstack:secret@localhost:5432/lightstack_t
 ### Contract Tests
 
 Contract tests (`test/contract/`) verify OpenStack API compatibility through
-the real gophercloud client libraries. They need a running Lightstack:
+the real gophercloud client libraries. They need a running Lightstack. The server rejects empty or public-default JWT/admin
+secrets; set real values or opt into the canned configuration only for local tests:
 
 ```bash
 # 1. Build and start the server (make db-up + make run also work)
 make build
-./bin/lightstack --config config/lightstack.yaml &
+# The canned configuration is for an isolated local test server.
+LIGHTSTACK_ALLOW_INSECURE_DEFAULT_SECRET=1 ./bin/lightstack --config config/lightstack.yaml &
 
 # 2. Point the OpenStack environment at it
 export OS_AUTH_URL=http://localhost:35357/v3

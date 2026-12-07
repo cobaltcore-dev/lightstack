@@ -48,7 +48,7 @@ metadata:
 
 ### Secret
 
-Sensitive values (database password, JWT secret) belong in a Secret, not a ConfigMap.
+Sensitive values (database password, JWT secret, admin password) belong in a Secret, not a ConfigMap.
 
 ```yaml
 apiVersion: v1
@@ -59,6 +59,7 @@ metadata:
 type: Opaque
 stringData:
   jwt-secret: "replace-with-a-random-256-bit-value"
+  admin-password: "replace-with-a-random-admin-password"
   db-password: "replace-with-your-db-password"
 ```
 
@@ -93,10 +94,7 @@ data:
       # No jwt_secret: here — LIGHTSTACK_JWT_SECRET supplies it
       token_ttl: 24h
       admin_user: admin
-      # Substitute a real value before applying (or wire a Secret + env into
-      # your own rendering) — the well-known default must not reach a real
-      # deployment.
-      admin_password: "CHANGE_ME_before_applying"
+      admin_password: "replace-with-a-random-admin-password"
 
     compute:
       node_id: auto

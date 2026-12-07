@@ -72,8 +72,11 @@ openstack token issue
 ### Building and Running
 
 ```bash
-# Build the main binary
+# Build both version-stamped binaries
 make build                    # Outputs bin/lightstack and bin/lightstack-migrate
+
+# Check the build version
+./bin/lightstack --version
 
 # Run with configuration
 make run                      # Builds and starts with config/lightstack.yaml

@@ -238,7 +238,7 @@ http://localhost/dashboard
 **Login Credentials**:
 - Domain: `Default`
 - User Name: `admin`
-- Password: `secret` — the shipped `keystone.admin_password`; change it before exposing the deployment
+- Password: the `LIGHTSTACK_ADMIN_PASSWORD` you exported before starting the stack
 
 ### Option 2: Development/Testing Setup
 
@@ -338,7 +338,7 @@ docker exec lightstack-horizon curl -s http://lightstack:35357/v3 | jq
 ### 2. Login Test
 
 1. Navigate to `http://localhost/dashboard`
-2. Enter credentials (Domain: Default, User: admin, Password: the admin password configured for your Lightstack)
+2. Enter credentials (Domain: Default, User: admin, Password: the `LIGHTSTACK_ADMIN_PASSWORD` you exported before starting the stack)
 3. Verify successful login to Overview page
 
 ### 3. Feature Testing
@@ -457,7 +457,7 @@ docker exec lightstack-horizon ping -c 3 lightstack
    ```bash
    export OS_AUTH_URL=http://localhost:35357/v3
    export OS_USERNAME=admin
-   export OS_PASSWORD=secret   # shipped default; change keystone.admin_password to rotate
+   export OS_PASSWORD="${LIGHTSTACK_ADMIN_PASSWORD:?set LIGHTSTACK_ADMIN_PASSWORD}"
    export OS_PROJECT_NAME=default
    export OS_USER_DOMAIN_NAME=Default
    export OS_PROJECT_DOMAIN_NAME=Default

@@ -2,11 +2,50 @@ package nova
 
 import (
 	"context"
+	"net/http"
 	"testing"
 	"time"
 
 	"github.com/cobaltcore-dev/lightstack/internal/common"
 )
+
+func TestStateReconcilerPreservesStubLifecycleActions(t *testing.T) {
+	requireDB(t)
+	for _, tc := range []struct {
+		name, action, wantStatus string
+		wantPower                int
+	}{
+		{"stop", "os-stop", "SHUTOFF", 4},
+		{"start", "os-start", "ACTIVE", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, router, mgr := newLifecycleService(t)
+			svc.libvirtMode = "stub"
+			id, domain := seedLifecycleInstance(t, mgr, "stub-reconcile-"+tc.name)
+			if tc.action == "os-start" {
+				if err := mgr.StopVM(t.Context(), domain, 0); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := testPool.Exec(t.Context(),
+					`UPDATE instances SET status = 'SHUTOFF', power_state = 4 WHERE id = $1`, id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			code, body := doReq(router, http.MethodPost, "/v2.1/servers/"+id+"/action",
+				`{"`+tc.action+`":null}`, lifecycleHdr())
+			if code != http.StatusAccepted {
+				t.Fatalf("%s returned %d: %s", tc.action, code, body)
+			}
+			// Stub actions update the database, while the fake hypervisor retains its
+			// original state. A real-mode drift sweep must not undo the accepted action.
+			NewStateReconciler(svc, time.Minute).sweepAll(t.Context())
+			if status, power := readInstanceState(t, id); status != tc.wantStatus || power != tc.wantPower {
+				t.Errorf("after stub %s and reconciliation: %s/%d; want %s/%d",
+					tc.name, status, power, tc.wantStatus, tc.wantPower)
+			}
+		})
+	}
+}
 
 // SPEC-025 T036 (FR-024, FR-024b): drift the product did not cause must be corrected.
 //

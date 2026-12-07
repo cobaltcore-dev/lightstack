@@ -123,12 +123,13 @@ docker compose -f deployments/docker-compose.yml down -v       # wipe data too
 
 ## Path B — Docker Compose with the Horizon dashboard
 
-Adds the OpenStack Horizon web UI (Flamingo 2025.2). This compose file **requires** a JWT
-secret before it will start; the admin password is the shipped `secret`:
+Adds the OpenStack Horizon web UI (Flamingo 2025.2). This compose file requires a JWT
+secret and bootstrap admin password before it will start:
 
 ```bash
 cd lightstack
 export LIGHTSTACK_JWT_SECRET="$(openssl rand -base64 32)"
+export LIGHTSTACK_ADMIN_PASSWORD="$(openssl rand -base64 24)"
 docker compose -f deployments/docker-compose-horizon.yml up -d
 ```
 
@@ -136,8 +137,7 @@ Open **http://localhost/dashboard** and log in with:
 
 - **Domain:** `Default`
 - **User:** `admin`
-- **Password:** `secret` (the shipped default — change `keystone.admin_password` before
-exposing the deployment)
+- **Password:** the `LIGHTSTACK_ADMIN_PASSWORD` set before starting the stack
 
 Creating networks, volumes and instances from the dashboard works (verified in stub
 and real mode). Known open gaps are tracked in
@@ -224,26 +224,17 @@ script reference: [scripts/README.md](../scripts/README.md).
 
 ---
 
-## Default credentials
+## Credentials
 
-All install paths seed the same admin identity (`admin`, project `default`, domain
-`Default`):
+The Horizon stack and standalone server require a configured JWT secret and bootstrap
+admin password. Set `LIGHTSTACK_JWT_SECRET` and `LIGHTSTACK_ADMIN_PASSWORD` before startup;
+the deployment scripts generate them and record credentials in `/root/.lightstack-env`.
+Helm requires `secrets.jwtSecret` and `secrets.adminPassword`.
 
-- **Paths A, B and E (Docker stacks, single-node script):** `admin` / `secret` — the public
-  dev default from the shipped `config/lightstack.yaml`. Nothing refuses it: the stack
-  starts and serves with it, so change `keystone.admin_password` before exposing it.
-  The single-node script generates the JWT secret (and a PostgreSQL password when none is
-  entered); the admin password it writes to `/root/.lightstack-env` is `secret`.
-- **Path D (Helm):** `admin` / `secrets.adminPassword` — a required chart value; the chart
-  refuses to render without it.
-
-> **⚠️ Change the password and the JWT secret before exposing a deployment.** Anyone who
-> knows the JWT secret can forge admin tokens; the shipped config carries
-> `change-me-in-production`, and the binary only warns about it. In Docker, set
-> `LIGHTSTACK_JWT_SECRET` in your environment or in `deployments/.env` (Compose V2
-> resolves `.env` from the compose file's directory): `cp .env.example deployments/.env`.
-> In the Helm chart, set `secrets.jwtSecret` and `secrets.adminPassword` (both required,
-> no defaults).
+The plain Docker development stack explicitly opts into the public `admin` / `secret`
+default with `LIGHTSTACK_ALLOW_INSECURE_DEFAULT_SECRET=1`. The server rejects those defaults
+without that test-only setting. Compose reads `deployments/.env`; the sample is
+`cp .env.example deployments/.env`, with real secrets substituted before an exposed deploy.
 
 ## Troubleshooting quick hits
 

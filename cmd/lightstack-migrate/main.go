@@ -30,15 +30,14 @@ func main() {
 	// failure and never returns a non-nil error here in practice.
 	_ = flag.CommandLine.Parse(os.Args[2:])
 
-	// freeze works on the migrations folder alone — no configuration, no database — so a maintainer
-	// cuts a release from a plain checkout (SPEC-032 FR-023).
+	// Freeze assembles the migration folder without loading configuration or opening a database.
 	if command == "freeze" {
 		handleFreeze(*migrationsPath)
 		return
 	}
 
-	// Load configuration
-	cfg, err := common.LoadConfig(*configPath)
+	// The migration tool loads database and logging configuration without the server secret guard.
+	cfg, err := common.LoadConfigForMigration(*configPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Failed to load config: %v\n", err)
 		os.Exit(1)

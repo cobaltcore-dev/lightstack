@@ -60,7 +60,8 @@ make chart-test     # Helm lint + template + unittest (needs helm + helm-unittes
 DB-backed tests use `LIGHTSTACK_TEST_DB_URL`. PostgreSQL needs an existing, disposable
 database the harness may migrate; SQLite creates a fresh file per package. Never use a
 production database. `make test` runs the scratch-database migration suite first, then
-the remaining packages in parallel.
+the remaining packages serially on PostgreSQL because they share tables. SQLite packages run
+in parallel with separate files.
 
 ```bash
 make db-up
@@ -74,6 +75,10 @@ make migrate # apply the backend-specific migration view; DB_URL selects the dat
 
 Without `LIGHTSTACK_TEST_DB_URL`, DB-backed unit tests skip. A configured database that
 cannot be opened or migrated fails the run (`internal/database/dbtest`).
+
+The server refuses empty or known-default JWT/admin secrets. Real deployments set
+`LIGHTSTACK_JWT_SECRET` and `LIGHTSTACK_ADMIN_PASSWORD`; isolated test stacks and `make run`
+explicitly opt into the canned configuration with `LIGHTSTACK_ALLOW_INSECURE_DEFAULT_SECRET=1`.
 
 ## Hard rules
 

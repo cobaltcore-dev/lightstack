@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### 🐛 Correctness
 - **Native Ceph builds and failure handling**: the Ceph build tag compiles; unavailable RBD clients reject snapshot and size operations, health checks query the connected cluster, native calls use bounded client timeouts, and closing a client cannot leave destroyed handles available to later operations.
+- **Stub server stop/start persists**: guest-state reconciliation runs only in real mode, so periodic cleanup cannot undo accepted stub-mode lifecycle actions using the fake hypervisor's old state.
 - **Empty identity collections remain arrays**: filtered Keystone lists now return `[]` instead of `null`, allowing the OpenStack SDK to report missing resources rather than raising a client exception during fallback lookup.
 - **Servers survive owner deletion**: the detail listing and rebuild response omit a deleted owner's user_id instead of answering 500. Server views also tolerate NULL power state, lock state and flavor fields.
 - **Guest metadata survives owner deletion**: meta_data.json remains readable and OpenStack and EC2 public-key endpoints report no keys after the owner's keypairs have been removed.
@@ -142,6 +143,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Keystone**: nullable project columns read as nullable; placement listed in the service catalog
 - Migrations `062`–`085` covered above: S3 credentials, console tokens, network layout, per-port firewall, SQLite reservations
 - **Security**: Go 1.27.3 and `x/net` 0.60.0 for the 2026-10-08 advisories; libvirt reconnect and reboot-type fixes; instances without a domain handled
+
+### 🚀 Release Engineering
+- **Version stamping** (review R1, `docs/review/comprehensive-review-report-2026-10-12.md`):
+  `main.Version` now exists and is injected via `-ldflags "-X main.Version=..."` by
+  the Makefile, the Dockerfile (`VERSION` build-arg) and the release workflow;
+  `lightstack --version` prints it and it is logged at startup. Previously the
+  ldflags injection targeted a nonexistent variable and was silently ignored —
+  every shipped binary was unidentifiable.
+- **Release pipeline** (`.github/workflows/release.yml`, review R3): pushing a `v*`
+  tag runs the test gate, builds linux/amd64 + linux/arm64 binaries (CGO-free) with
+  checksums and a `--version` round-trip check, pushes the multi-arch image to
+  `ghcr.io` (tagged with the bare version — `0.7.0` — matching the chart's
+  `appVersion` and the `image.tag` default), creates a draft GitHub Release and
+  publishes the Helm chart as an OCI artifact with `appVersion` pinned to the
+  release version. The charts are linted, rendered and unit-tested (`make
+  chart-test`, the same gate CI runs on PRs) before `helm push` — a published
+  chart cannot be unpublished.
+- **`lightstack --version` reports the stamp**: every subcommand answers
+  `-version`/`--version` with the same string before loading any configuration,
+  so the binary in the field is identifiable without its deployment metadata.
+- **Chart version** 0.3.0 → 0.4.0 (appVersion 0.7.0, matching the target release).
+
+### ⚠️ Breaking Changes
+- **The bootstrap admin password must be set.** `keystone.admin_password` may no
+  longer be empty or a well-known default (`secret` included). The deploy scripts
+  generate one; an existing configuration file has no such key and must gain one
+  (or `LIGHTSTACK_ADMIN_PASSWORD` in the service environment) before the service
+  will start. See [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
+
+### 🔒 Security
+- **Refuse well-known/empty JWT secrets at startup** (review S2): the defaults
+  shipped in `config/lightstack.yaml` and `.env.example` are public, and with
+  stateless tokens knowing one is enough to mint an admin token. `LoadConfig` now
+  refuses them — case-insensitively and ignoring surrounding whitespace, so the
+  uppercase spelling in `deployments/README-KVM.md` is caught too (that example
+  now generates a per-deployment secret instead). It also refuses a well-known
+  or empty `keystone.admin_password` — unconditionally: the seed data creates an
+  enabled `admin` account with bcrypt(`secret`) in every deployment, so a config
+  that omits the field boots with the public credential live. A
+  `LIGHTSTACK_ADMIN_PASSWORD` environment override (mirroring
+  `LIGHTSTACK_JWT_SECRET`) lets `docker run` inject the real password without
+  mounting a config.
+  `LIGHTSTACK_ALLOW_INSECURE_DEFAULT_SECRET=1` is the documented
+  escape hatch for isolated dev/test stacks (the plain docker-compose dev stacks
+  and `make run` opt in explicitly; the Horizon stack now requires a real
+  `LIGHTSTACK_ADMIN_PASSWORD` alongside its JWT secret, and the Helm chart
+  already fails fast on both). `lightstack-migrate` and the operational CLI
+  subcommands (`cleanup`, `console-tokens`, `migrate`) are exempt — they never
+  sign or validate a token, and the image entrypoint and the documented
+  Kubernetes init container run migrations against the canned config before any
+  secret is wired in.
+  Consequently a bare `docker run` of the image now requires `LIGHTSTACK_JWT_SECRET`
+  (fail-closed by design; see the comment above the Dockerfile `CMD`).
+- **Horizon default role**: `OPENSTACK_KEYSTONE_DEFAULT_ROLE` is `member` (not
+  `_member_`, which matches nothing in the seeded admin/member/reader roles); the
+  bundled `local_settings` say so in a comment.
 
 ---
 
