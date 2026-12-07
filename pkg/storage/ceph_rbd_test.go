@@ -5,6 +5,7 @@ package storage
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -171,4 +172,35 @@ func TestRBDConcurrentCloseAndReads(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+func TestRBDClosingClientRejectsNewCallsWithoutWaiting(t *testing.T) {
+	for _, canceled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("canceled=%t", canceled), func(t *testing.T) {
+			c := &CephClient{mode: "rbd"}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if canceled {
+				cancel()
+			}
+			// Hold the lifecycle write lock as initialization or Close would.
+			c.mu.Lock()
+			result := make(chan error, 1)
+			go func() { _, err := c.GetVolumeSize(ctx, "volume"); result <- err }()
+			select {
+			case err := <-result:
+				c.mu.Unlock()
+				if err == nil {
+					t.Fatal("operation succeeded while native handles were unavailable")
+				}
+				if canceled && !errors.Is(err, context.Canceled) {
+					t.Fatalf("error=%v; want context.Canceled", err)
+				}
+			case <-time.After(500 * time.Millisecond):
+				c.mu.Unlock()
+				<-result
+				t.Fatal("operation waited behind the lifecycle writer instead of failing promptly")
+			}
+		})
+	}
 }

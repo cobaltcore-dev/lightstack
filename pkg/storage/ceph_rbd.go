@@ -31,20 +31,34 @@ func (c *CephClient) radosIOContext() (*rados.IOContext, bool) {
 	return ioctx, ok && ioctx != nil
 }
 
-// acquireRBDContext holds a read lock until the caller releases its native operation.
-// Close takes the write lock, so it cannot destroy handles that are still in use.
-func (c *CephClient) acquireRBDContext(ctx context.Context) (*rados.IOContext, func(), error) {
-	c.mu.RLock()
+// acquireRBDReadLock rejects calls during initialization or shutdown without waiting
+// behind a lifecycle writer. Cancellation is checked before attempting the lock.
+func (c *CephClient) acquireRBDReadLock(ctx context.Context) (func(), error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !c.mu.TryRLock() {
+		return nil, fmt.Errorf("Ceph client is closing or initializing")
+	}
 	if err := ctx.Err(); err != nil {
 		c.mu.RUnlock()
+		return nil, err
+	}
+	return c.mu.RUnlock, nil
+}
+
+// acquireRBDContext keeps the native IO context alive through the caller's operation.
+func (c *CephClient) acquireRBDContext(ctx context.Context) (*rados.IOContext, func(), error) {
+	release, err := c.acquireRBDReadLock(ctx)
+	if err != nil {
 		return nil, nil, err
 	}
 	ioctx, ok := c.radosIOContext()
 	if !ok {
-		c.mu.RUnlock()
+		release()
 		return nil, nil, fmt.Errorf("Ceph connection not initialized")
 	}
-	return ioctx, c.mu.RUnlock, nil
+	return ioctx, release, nil
 }
 
 // configureCephTimeouts bounds synchronous native calls; returning from a Go timeout
@@ -274,11 +288,11 @@ func (c *CephClient) GetVolumeSizeRBD(ctx context.Context, volumeID string) (int
 
 // HealthRBD checks if Ceph cluster is accessible (build tag: ceph)
 func (c *CephClient) HealthRBD(ctx context.Context) error {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	if err := ctx.Err(); err != nil {
+	release, err := c.acquireRBDReadLock(ctx)
+	if err != nil {
 		return err
 	}
+	defer release()
 	conn, ok := c.radosConn()
 	if !ok {
 		return fmt.Errorf("Ceph connection not initialized")
