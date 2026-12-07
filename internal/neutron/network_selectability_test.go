@@ -255,7 +255,10 @@ func TestSubnetReferenceIntegrity(t *testing.T) {
 	r := newNeutronTestRouter()
 	hdr := map[string]string{"X-Test-Project": seededProjectID, "X-Test-Roles": "admin"}
 
-	_, netBody := doReq(r, http.MethodGet, "/v2.0/networks", hdr)
+	netCode, netBody := doReq(r, http.MethodGet, "/v2.0/networks", hdr)
+	if netCode != http.StatusOK {
+		t.Fatalf("networks: code=%d body=%s", netCode, netBody)
+	}
 	var nets struct {
 		Networks []struct {
 			ID      string   `json:"id"`
@@ -266,7 +269,10 @@ func TestSubnetReferenceIntegrity(t *testing.T) {
 		t.Fatalf("parse networks: %v", err)
 	}
 
-	_, subBody := doReq(r, http.MethodGet, "/v2.0/subnets", hdr)
+	subCode, subBody := doReq(r, http.MethodGet, "/v2.0/subnets", hdr)
+	if subCode != http.StatusOK {
+		t.Fatalf("subnets: code=%d body=%s", subCode, subBody)
+	}
 	var subs struct {
 		Subnets []struct {
 			ID string `json:"id"`
@@ -280,13 +286,26 @@ func TestSubnetReferenceIntegrity(t *testing.T) {
 		listable[s.ID] = true
 	}
 
+	// Other packages may delete their fixtures between these two requests. Assert
+	// this test's stable network, and require its subnet reference to be present.
+	foundNetwork, foundSubnet := false, false
 	for _, n := range nets.Networks {
+		if n.ID != netID {
+			continue
+		}
+		foundNetwork = true
 		for _, id := range n.Subnets {
+			if id == subnetID {
+				foundSubnet = true
+			}
 			if !listable[id] {
 				t.Errorf("network %s references subnet %s, which GET /v2.0/subnets does not return "+
 					"for the same caller — Horizon renders that as a null row", n.ID, id)
 			}
 		}
+	}
+	if !foundNetwork || !foundSubnet {
+		t.Fatalf("fixture network/subnet reference missing: network=%t subnet=%t", foundNetwork, foundSubnet)
 	}
 }
 

@@ -7,6 +7,8 @@ VERSION?=$(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
 LDFLAGS=-ldflags "-X main.Version=$(VERSION)"
 TOOLS_BIN_DIR=$(CURDIR)/.tools/bin
 GOLANGCI_LINT=$(TOOLS_BIN_DIR)/golangci-lint
+# PostgreSQL package binaries share their test database; SQLite has one file per package.
+TEST_PACKAGE_FLAGS=$(if $(filter postgres://% postgresql://%,$(LIGHTSTACK_TEST_DB_URL)),-p 1,)
 export PATH := $(TOOLS_BIN_DIR):$(PATH)
 HELM_VERSION := v3.22.1
 HELM_UNITTEST_VERSION := v1.2.1
@@ -58,7 +60,7 @@ install-deps:
 test:
 	@echo "Running unit tests (excludes test/contract — use 'make test-contract' for those)..."
 	go test -count=1 -v ./internal/database/...
-	go test -count=1 -v $$(go list ./... | grep -v '/test/contract' | grep -v '/internal/database$$')
+	go test -count=1 -v $(TEST_PACKAGE_FLAGS) $$(go list ./... | grep -v '/test/contract' | grep -v '/internal/database$$')
 
 # Run contract tests (requires Lightstack to be running)
 test-contract:
