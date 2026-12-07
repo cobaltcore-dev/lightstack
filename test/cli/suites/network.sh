@@ -742,7 +742,7 @@ if [[ -n "$IFPORT" ]]; then
     # removing the interface takes its port with it
     osc port list --network "$NID"
     assert_rc 0
-    assert_jq 'length' 0
+    assert_jq "[.[] | select(.ID == \"$IFPORT\")] | length" 0
 fi
 OSC_QUIET=1 osc router delete "$R"
 OSC_QUIET=1 osc subnet delete "$S"

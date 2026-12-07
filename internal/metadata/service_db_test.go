@@ -40,7 +40,7 @@ func requireDB(t *testing.T) {
 	}
 }
 
-// Seeded scope from migration 002_seed_data.
+// Seeded scope from the baseline (`001`).
 const (
 	seededProjectID = "00000000-0000-0000-0000-000000000002"
 	seededUserID    = "00000000-0000-0000-0000-000000000001"
@@ -221,4 +221,61 @@ func TestEC2PublicKeys_NoKeyName_DB(t *testing.T) {
 	if code != http.StatusNotFound {
 		t.Errorf("public-keys/0/openssh-key without key_name: code=%d want 404", code)
 	}
+}
+
+// Deleting the owner leaves the instance and its boot key name, but cascades the keypair.
+// Metadata must still be readable and both public-key paths must report no keys.
+func TestMetadataSurvivesOwnerDeletion_DB(t *testing.T) {
+	requireDB(t)
+	ctx := t.Context()
+	userID := uuid.NewString()
+	if _, err := testPool.Exec(ctx,
+		`INSERT INTO users (id, name, password_hash, domain_id)
+		 VALUES ($1, $2, 'unused', (SELECT id FROM domains WHERE name = 'Default'))`,
+		userID, "md-owner-"+userID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := testPool.Exec(context.Background(), "DELETE FROM users WHERE id = $1", userID); err != nil {
+			t.Error(err)
+		}
+	})
+	bootName, _ := seedKeypair(t, "md-deleted-owner")
+	instID := seedInstance(t, &bootName)
+	if _, err := testPool.Exec(ctx, "UPDATE keypairs SET user_id = $1 WHERE name = $2", userID, bootName); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := testPool.Exec(ctx, "UPDATE instances SET user_id = $1 WHERE id = $2", userID, instID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := testPool.Exec(ctx, "DELETE FROM users WHERE id = $1", userID); err != nil {
+		t.Fatal(err)
+	}
+	r := newMetadataTestRouter()
+	t.Run("OpenStack", func(t *testing.T) {
+		code, body := metaGet(r, "/openstack/latest/meta_data.json", instID)
+		if code != http.StatusOK {
+			t.Fatalf("meta_data.json: code=%d body=%s; want 200", code, body)
+		}
+		var md struct {
+			UUID       string            `json:"uuid"`
+			PublicKeys map[string]string `json:"public_keys"`
+		}
+		if err := json.Unmarshal([]byte(body), &md); err != nil {
+			t.Fatal(err)
+		}
+		if md.UUID != instID || md.PublicKeys == nil || len(md.PublicKeys) != 0 {
+			t.Fatalf("metadata=%s; want the instance id and empty public_keys object", body)
+		}
+	})
+	t.Run("EC2", func(t *testing.T) {
+		code, body := metaGet(r, "/2009-04-04/meta-data/public-keys/", instID)
+		if code != http.StatusOK || body != "" {
+			t.Errorf("public-keys: code=%d body=%s; want empty 200", code, body)
+		}
+		code, body = metaGet(r, "/2009-04-04/meta-data/public-keys/0/openssh-key", instID)
+		if code != http.StatusNotFound {
+			t.Errorf("openssh-key: code=%d body=%s; want 404", code, body)
+		}
+	})
 }

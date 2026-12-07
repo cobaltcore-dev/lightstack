@@ -130,7 +130,7 @@ func TestZoneIsTakenUnderItsLockAndNotRetried(t *testing.T) {
 
 	t.Run("an older network's zone", func(t *testing.T) {
 		_, svc := newNeutronTestRouterWithService()
-		network := seedNetwork(t, "spec033-zone-lock-old-"+uuid.NewString()[:6]) // no zone, as before migration 084
+		network := seedNetwork(t, "spec033-zone-lock-old-"+uuid.NewString()[:6]) // no zone
 		subnet := seedSubnet(t, network, "spec033-zone-lock-old", "10.86.0.0/24", nil, 4, false)
 		port, _ := seedPortWithIP(t, network, subnet)
 		mustExec(t, "UPDATE ports SET binding_host_id = $1 WHERE id = $2", svc.nodes.Name, port)

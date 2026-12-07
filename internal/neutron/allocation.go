@@ -21,8 +21,9 @@ import (
 // (SPEC-033 round 2: FR-030–FR-032a, FR-053; research R30).
 //
 // A subnet whose pools_stored is true has its pools in subnet_allocation_pools, none meaning none, as
-// upstream's "allocation_pools": []. Any other subnet — every one from before migration 084 — has
-// upstream's default pool, computed from its CIDR and gateway (FR-032a).
+// upstream's "allocation_pools": []. Any other subnet — one whose pools were never stored, the
+// auto-allocated topology's among them — has upstream's default pool, computed from its CIDR and
+// gateway (FR-032a).
 
 // ipRange is one allocation pool, both ends included.
 type ipRange struct{ first, last netip.Addr }

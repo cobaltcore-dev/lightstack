@@ -81,34 +81,14 @@ IM_GLANCE_API_BASE="$(_im_glance_api_base)" || IM_GLANCE_API_BASE=""
 # message, so CLI stderr alone cannot establish these two server responses.
 _im_assert_api_status() {
     local expected="$1" method="$2" path="$3"
-    local saved_rc="$OSC_RC" saved_out="$OSC_OUT" saved_err="$OSC_ERR"
-    local saved_cmd="$LAST_CMD" saved_ms="$LAST_CMD_MS"
-    local token body_file status curl_rc=0 response
-
     if [[ -z "$IM_GLANCE_API_BASE" ]]; then
         t_fail "could not resolve the public Glance endpoint from the Keystone catalog"
         return
     fi
-    osc token issue -f value -c id
-    if (( OSC_RC != 0 )); then
-        t_fail "could not obtain a token for raw Glance status check: $(_snip "$OSC_ERR")"
-        OSC_RC="$saved_rc" OSC_OUT="$saved_out" OSC_ERR="$saved_err"
-        LAST_CMD="$saved_cmd" LAST_CMD_MS="$saved_ms"
-        return
+    api_request "$method" "$IM_GLANCE_API_BASE$path" || { t_fail "$API_ERROR"; return; }
+    if [[ "$API_STATUS" != "$expected" ]]; then
+        t_fail "raw Glance $method $path returned HTTP $API_STATUS, expected $expected; body: $(_snip "$API_BODY")"
     fi
-    token="$OSC_OUT"
-    body_file="$IM_TMP_DIR/api-response.json"
-    status="$(curl -sS -o "$body_file" -w '%{http_code}' -X "$method" \
-        -H "X-Auth-Token: $token" "$IM_GLANCE_API_BASE$path" 2>"$IM_TMP_DIR/curl.stderr")" || curl_rc=$?
-    response="$(cat "$body_file" 2>/dev/null || true)"
-    if (( curl_rc != 0 )); then
-        t_fail "raw Glance request failed: $(<"$IM_TMP_DIR/curl.stderr")"
-    elif [[ "$status" != "$expected" ]]; then
-        t_fail "raw Glance $method $path returned HTTP $status, expected $expected; body: $(_snip "$response")"
-    fi
-
-    OSC_RC="$saved_rc" OSC_OUT="$saved_out" OSC_ERR="$saved_err"
-    LAST_CMD="$saved_cmd" LAST_CMD_MS="$saved_ms"
 }
 
 # --- image.create -----------------------------------------------------------

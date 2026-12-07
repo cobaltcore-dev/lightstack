@@ -3,6 +3,7 @@ package neutron
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"sync"
 	"testing"
@@ -69,6 +70,24 @@ func failOnceTaking(t *testing.T, network, subnet, address string) func() error 
 	}
 }
 
+// freeExternalAddress returns an address from the rig's external allocation pool
+// that nothing holds and that is not avoid. The move target must differ from the
+// gateway's current address: the allocator can hand out any address in the pool,
+// including a hard-coded one, and asking to "move" a gateway to where it already
+// is makes the test observe two holders instead of the one it asserts.
+func freeExternalAddress(t *testing.T, rig *unitRig, avoid string) string {
+	t.Helper()
+	for i := 10; i <= 99; i++ {
+		address := fmt.Sprintf("%s.%d", rig.externalPrefix, i)
+		if address == avoid || holdersOf(t, rig.external, address) != 0 {
+			continue
+		}
+		return address
+	}
+	t.Fatalf("no free address in %s.10-.99", rig.externalPrefix)
+	return ""
+}
+
 func subnetOf(t *testing.T, network string) string {
 	t.Helper()
 	var id string
@@ -105,7 +124,7 @@ func TestUndoAndRestoreLeaveAnAddressTakenMeanwhile(t *testing.T) {
 		if err := testPool.QueryRow(context.Background(), "SELECT fixed_ips FROM ports WHERE id = $1", ports[0].id).Scan(&fixed); err != nil || len(fixed) != 1 {
 			t.Fatalf("the gateway port's addresses %+v (%v); want one", fixed, err)
 		}
-		old, moved := fixed[0].IPAddress, rig.externalPrefix+".77"
+		old, moved := fixed[0].IPAddress, freeExternalAddress(t, rig, fixed[0].IPAddress)
 		fail := failOnceTaking(t, rig.external, fixed[0].SubnetID, old)
 		rig.routers.hook = func(holderCall[networking.RouterState]) error { return fail() }
 		if code, body := doJSONReq(rig.r, http.MethodPut, "/v2.0/routers/"+routerID,
