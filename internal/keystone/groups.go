@@ -35,7 +35,7 @@ func (svc *Service) ListGroups(c *gin.Context) {
 	}
 	defer rows.Close()
 
-	var groups []gin.H
+	groups := []gin.H{}
 	for rows.Next() {
 		var id, name, domainID, description string
 		var createdAt time.Time
@@ -57,10 +57,6 @@ func (svc *Service) ListGroups(c *gin.Context) {
 		log.Error().Err(err).Msg("rows iteration error")
 		common.SendError(c, common.NewInternalServerError("failed to read results"))
 		return
-	}
-
-	if groups == nil {
-		groups = []gin.H{}
 	}
 
 	c.JSON(200, gin.H{"groups": groups})
@@ -316,7 +312,7 @@ func (svc *Service) ListGroupUsers(c *gin.Context) {
 	}
 	defer rows.Close()
 
-	var users []gin.H
+	users := []gin.H{}
 	for rows.Next() {
 		var id, name, domainID string
 		var enabled bool
@@ -337,10 +333,6 @@ func (svc *Service) ListGroupUsers(c *gin.Context) {
 		log.Error().Err(err).Msg("rows iteration error")
 		common.SendError(c, common.NewInternalServerError("failed to read results"))
 		return
-	}
-
-	if users == nil {
-		users = []gin.H{}
 	}
 
 	c.JSON(200, gin.H{"users": users})

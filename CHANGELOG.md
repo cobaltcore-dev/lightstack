@@ -30,6 +30,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Volume-transfer auth keys** are compared in constant time.
 
 ### 🐛 Correctness
+- **Empty identity collections remain arrays**: filtered Keystone lists now return `[]` instead of `null`, allowing the OpenStack SDK to report missing resources rather than raising a client exception during fallback lookup.
+- **Servers survive owner deletion**: the detail listing and rebuild response omit a deleted owner's user_id instead of answering 500. Server views also tolerate NULL power state, lock state and flavor fields.
+- **Guest metadata survives owner deletion**: meta_data.json remains readable and OpenStack and EC2 public-key endpoints report no keys after the owner's keypairs have been removed.
 - **Real mode on modular-libvirt hosts** (cloud-storage#630): the binary dials `virtqemud-sock` where it exists and `libvirt-sock` otherwise, and a non-default `realMode.libvirtSocketPath` is the socket it dials; the console socket directory's preparation is retried until libvirt answers, and real-mode readiness waits for it; with libvirt unreachable a create ends `ERROR` with a fault instead of a fake `ACTIVE`; an unsupported `libvirt_uri` stops startup; host-networked pods resolve in-cluster Service names, so a name only the node's own resolver answers (an `/etc/hosts` entry, a zone only it serves) must now be reachable through the cluster DNS. See [CONFIGURATION](docs/CONFIGURATION.md) (`libvirt_uri`) and the [chart README](charts/lightstack/README.md) (`realMode.hostNetwork`, `realMode.libvirtSocketPath`).
 - **A server create must name its boot source**: a create with neither `imageRef` nor `block_device_mapping_v2` is refused with `400` "Missing imageRef attribute", as upstream does, instead of ending `ERROR`.
 - **Failed background actions say so**: a shelve libvirt cannot perform ends `ERROR` instead of reading `SHELVED`, and suspend, resume and shelve log the cause.

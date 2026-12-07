@@ -1,6 +1,7 @@
 package nova
 
 import (
+	"context"
 	"net/http"
 	"slices"
 	"sort"
@@ -84,14 +85,37 @@ func groupName(t *testing.T, id string) string {
 	return name
 }
 
+// newSpec033Project keeps the port and security-group read-back fixtures private to
+// each test. The unit packages share one PostgreSQL database, so using the seeded
+// project lets a concurrent Neutron test's node-bound port affect Nova's group apply.
+func newSpec033Project(t *testing.T) string {
+	t.Helper()
+	id := uuid.NewString()
+	createTestProject(t, id, "spec033-report-"+id[:8])
+	t.Cleanup(func() {
+		ctx := context.Background()
+		if _, err := testPool.Exec(ctx, "DELETE FROM instances WHERE project_id = $1", id); err != nil {
+			t.Errorf("delete SPEC-033 report instances: %v", err)
+		}
+		if _, err := testPool.Exec(ctx, "DELETE FROM security_groups WHERE project_id = $1", id); err != nil {
+			t.Errorf("delete SPEC-033 report security groups: %v", err)
+		}
+		if _, err := testPool.Exec(ctx, "DELETE FROM projects WHERE id = $1", id); err != nil {
+			t.Errorf("delete SPEC-033 report project: %v", err)
+		}
+	})
+	return id
+}
+
 func TestServerReport_OnePortOneGroup(t *testing.T) {
 	requireDB(t)
+	project := newSpec033Project(t)
 	r, _, network := newNovaWithNetwork(t)
-	web := createTestGroup(t, seededProjectID, "spec033-web-"+uuid.NewString()[:6])
-	server, netID := spec033Server(t, r, seededProjectID)
-	allocateTestPort(t, network, netID, seededProjectID, server, []string{web})
+	web := createTestGroup(t, project, "spec033-web-"+uuid.NewString()[:6])
+	server, netID := spec033Server(t, r, project)
+	allocateTestPort(t, network, netID, project, server, []string{web})
 
-	names, present := reportOf(t, r, seededProjectID, server)
+	names, present := reportOf(t, r, project, server)
 	if !present || !slices.Equal(names, wantNames(groupName(t, web))) {
 		t.Fatalf("security_groups=%v (present=%v); want only the port's group %q", names, present, groupName(t, web))
 	}
@@ -99,16 +123,17 @@ func TestServerReport_OnePortOneGroup(t *testing.T) {
 
 func TestServerReport_OnePortTwoGroups(t *testing.T) {
 	requireDB(t)
+	project := newSpec033Project(t)
 	r, _, network := newNovaWithNetwork(t)
-	def, err := neutron.EnsureDefaultSecurityGroup(t.Context(), testPool, seededProjectID)
+	def, err := neutron.EnsureDefaultSecurityGroup(t.Context(), testPool, project)
 	if err != nil {
 		t.Fatal(err)
 	}
-	web := createTestGroup(t, seededProjectID, "spec033-web-"+uuid.NewString()[:6])
-	server, netID := spec033Server(t, r, seededProjectID)
-	allocateTestPort(t, network, netID, seededProjectID, server, []string{def, web})
+	web := createTestGroup(t, project, "spec033-web-"+uuid.NewString()[:6])
+	server, netID := spec033Server(t, r, project)
+	allocateTestPort(t, network, netID, project, server, []string{def, web})
 
-	names, _ := reportOf(t, r, seededProjectID, server)
+	names, _ := reportOf(t, r, project, server)
 	if !slices.Equal(names, wantNames("default", groupName(t, web))) {
 		t.Fatalf("security_groups=%v; want default and %s", names, groupName(t, web))
 	}
@@ -116,12 +141,13 @@ func TestServerReport_OnePortTwoGroups(t *testing.T) {
 
 func TestServerReport_TwoPortsEachInDefault(t *testing.T) {
 	requireDB(t)
+	project := newSpec033Project(t)
 	r, _, network := newNovaWithNetwork(t)
-	server, netID := spec033Server(t, r, seededProjectID)
-	allocateTestPort(t, network, netID, seededProjectID, server, nil)
-	allocateTestPort(t, network, netID, seededProjectID, server, nil)
+	server, netID := spec033Server(t, r, project)
+	allocateTestPort(t, network, netID, project, server, nil)
+	allocateTestPort(t, network, netID, project, server, nil)
 
-	names, _ := reportOf(t, r, seededProjectID, server)
+	names, _ := reportOf(t, r, project, server)
 	if !slices.Equal(names, []string{"default", "default"}) {
 		t.Fatalf("security_groups=%v; want default twice, one entry per port and group", names)
 	}
@@ -129,29 +155,31 @@ func TestServerReport_TwoPortsEachInDefault(t *testing.T) {
 
 func TestServerReport_NoPortOmitsTheKey(t *testing.T) {
 	requireDB(t)
+	project := newSpec033Project(t)
 	r, _, _ := newNovaWithNetwork(t)
-	server, _ := spec033Server(t, r, seededProjectID)
+	server, _ := spec033Server(t, r, project)
 
-	if names, present := reportOf(t, r, seededProjectID, server); present {
+	if names, present := reportOf(t, r, project, server); present {
 		t.Fatalf("show: security_groups=%v; want the key absent for a server with no port", names)
 	}
-	if names, listed := detailReports(t, r, seededProjectID)[server]; !listed || names != nil {
+	if names, listed := detailReports(t, r, project)[server]; !listed || names != nil {
 		t.Fatalf("detail: security_groups=%v (listed=%v); want the server listed without the key", names, listed)
 	}
 }
 
 func TestServerReport_PortWithoutGroupOmitsTheKey(t *testing.T) {
 	requireDB(t)
+	project := newSpec033Project(t)
 	r, _, network := newNovaWithNetwork(t)
-	server, netID := spec033Server(t, r, seededProjectID)
-	port := allocateTestPort(t, network, netID, seededProjectID, server, nil)
+	server, netID := spec033Server(t, r, project)
+	port := allocateTestPort(t, network, netID, project, server, nil)
 	if err := database.WithTx(t.Context(), testPool, func(tx database.Tx) error {
 		return neutron.SetPortSecurityGroups(t.Context(), tx, port, nil)
 	}); err != nil {
 		t.Fatal(err)
 	}
 
-	if names, present := reportOf(t, r, seededProjectID, server); present {
+	if names, present := reportOf(t, r, project, server); present {
 		t.Fatalf("security_groups=%v; want the key absent when no port carries a group", names)
 	}
 }
@@ -160,9 +188,10 @@ func TestServerReport_PortWithoutGroupOmitsTheKey(t *testing.T) {
 // recorded none for the server. Such a server reports no group, which is what its ports carry.
 func TestServerReport_EarlierReleaseReportsNoGroup(t *testing.T) {
 	requireDB(t)
+	project := newSpec033Project(t)
 	r, _, network := newNovaWithNetwork(t)
-	server, netID := spec033Server(t, r, seededProjectID)
-	port := allocateTestPort(t, network, netID, seededProjectID, server, nil)
+	server, netID := spec033Server(t, r, project)
+	port := allocateTestPort(t, network, netID, project, server, nil)
 	if _, err := testPool.Exec(t.Context(), "DELETE FROM port_security_groups WHERE port_id = $1", port); err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +199,7 @@ func TestServerReport_EarlierReleaseReportsNoGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if names, present := reportOf(t, r, seededProjectID, server); present {
+	if names, present := reportOf(t, r, project, server); present {
 		t.Fatalf("security_groups=%v; want the key absent, never an invented default", names)
 	}
 }
@@ -178,12 +207,13 @@ func TestServerReport_EarlierReleaseReportsNoGroup(t *testing.T) {
 // A group with an empty name is reported by its id, upstream's fallback.
 func TestServerReport_EmptyNameIsReportedByID(t *testing.T) {
 	requireDB(t)
+	project := newSpec033Project(t)
 	r, _, network := newNovaWithNetwork(t)
-	nameless := createTestGroup(t, seededProjectID, "")
-	server, netID := spec033Server(t, r, seededProjectID)
-	allocateTestPort(t, network, netID, seededProjectID, server, []string{nameless})
+	nameless := createTestGroup(t, project, "")
+	server, netID := spec033Server(t, r, project)
+	allocateTestPort(t, network, netID, project, server, []string{nameless})
 
-	names, _ := reportOf(t, r, seededProjectID, server)
+	names, _ := reportOf(t, r, project, server)
 	if !slices.Equal(names, []string{nameless}) {
 		t.Fatalf("security_groups=%v; want the nameless group by its id %s", names, nameless)
 	}
@@ -194,11 +224,12 @@ func TestServerReport_EmptyNameIsReportedByID(t *testing.T) {
 // the old OrphanDropped test, whose orphan lived in server_security_groups, which nothing reads now.
 func TestServerReport_DeletedGroupIsNotReported(t *testing.T) {
 	requireDB(t)
+	project := newSpec033Project(t)
 	r, _, network := newNovaWithNetwork(t)
-	web := createTestGroup(t, seededProjectID, "spec033-web-"+uuid.NewString()[:6])
-	gone := createTestGroup(t, seededProjectID, "spec033-gone-"+uuid.NewString()[:6])
-	server, netID := spec033Server(t, r, seededProjectID)
-	port := allocateTestPort(t, network, netID, seededProjectID, server, []string{web, gone})
+	web := createTestGroup(t, project, "spec033-web-"+uuid.NewString()[:6])
+	gone := createTestGroup(t, project, "spec033-gone-"+uuid.NewString()[:6])
+	server, netID := spec033Server(t, r, project)
+	port := allocateTestPort(t, network, netID, project, server, []string{web, gone})
 	if err := database.WithTx(t.Context(), testPool, func(tx database.Tx) error {
 		_, err := neutron.RemovePortSecurityGroup(t.Context(), tx, port, gone)
 		return err
@@ -209,7 +240,7 @@ func TestServerReport_DeletedGroupIsNotReported(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	names, _ := reportOf(t, r, seededProjectID, server)
+	names, _ := reportOf(t, r, project, server)
 	if !slices.Equal(names, wantNames(groupName(t, web))) {
 		t.Fatalf("security_groups=%v; want only %s, not the deleted group", names, groupName(t, web))
 	}
@@ -217,18 +248,19 @@ func TestServerReport_DeletedGroupIsNotReported(t *testing.T) {
 
 func TestServerReport_DetailListsEachServersOwnPorts(t *testing.T) {
 	requireDB(t)
+	project := newSpec033Project(t)
 	r, _, network := newNovaWithNetwork(t)
-	web := createTestGroup(t, seededProjectID, "spec033-web-"+uuid.NewString()[:6])
-	db := createTestGroup(t, seededProjectID, "spec033-db-"+uuid.NewString()[:6])
+	web := createTestGroup(t, project, "spec033-web-"+uuid.NewString()[:6])
+	db := createTestGroup(t, project, "spec033-db-"+uuid.NewString()[:6])
 
-	a, netA := spec033Server(t, r, seededProjectID)
-	allocateTestPort(t, network, netA, seededProjectID, a, []string{web})
-	b, netB := spec033Server(t, r, seededProjectID)
-	allocateTestPort(t, network, netB, seededProjectID, b, []string{web, db})
-	allocateTestPort(t, network, netB, seededProjectID, b, []string{db})
-	c, _ := spec033Server(t, r, seededProjectID)
+	a, netA := spec033Server(t, r, project)
+	allocateTestPort(t, network, netA, project, a, []string{web})
+	b, netB := spec033Server(t, r, project)
+	allocateTestPort(t, network, netB, project, b, []string{web, db})
+	allocateTestPort(t, network, netB, project, b, []string{db})
+	c, _ := spec033Server(t, r, project)
 
-	got := detailReports(t, r, seededProjectID)
+	got := detailReports(t, r, project)
 	if !slices.Equal(got[a], wantNames(groupName(t, web))) {
 		t.Errorf("server a: %v; want [%s]", got[a], groupName(t, web))
 	}
@@ -245,23 +277,22 @@ func TestServerReport_DetailListsEachServersOwnPorts(t *testing.T) {
 // has no boot.
 func TestServerDetail_SecurityGroups_RoundTrip(t *testing.T) {
 	requireDB(t)
-	cleanupReadback(t)
-	defer cleanupReadback(t)
+	project := newSpec033Project(t)
 
 	r, _, network := newNovaWithNetwork(t)
-	netID, _ := createTestNetwork(t, seededProjectID)
-	code, body := createServerAs(t, r, seededProjectID, seededUserID,
-		withImage(t, seededProjectID, `{"server":{"name":"readback-sg1","flavorRef":"m1.small","security_groups":[{"name":"default"}]}}`))
+	netID, _ := createTestNetwork(t, project)
+	code, body := createServerAs(t, r, project, seededUserID,
+		withImage(t, project, `{"server":{"name":"readback-sg1","flavorRef":"m1.small","security_groups":[{"name":"default"}]}}`))
 	if code != http.StatusAccepted {
 		t.Fatalf("create: code=%d body=%s; want 202", code, body)
 	}
 	id, _ := serverBody(t, body)["id"].(string)
-	allocateTestPort(t, network, netID, seededProjectID, id, nil)
+	allocateTestPort(t, network, netID, project, id, nil)
 
-	if names, _ := reportOf(t, r, seededProjectID, id); !hasName(names, "default") {
+	if names, _ := reportOf(t, r, project, id); !hasName(names, "default") {
 		t.Errorf("show security_groups=%v; want to contain default", names)
 	}
-	if names := detailReports(t, r, seededProjectID)[id]; !hasName(names, "default") {
+	if names := detailReports(t, r, project)[id]; !hasName(names, "default") {
 		t.Errorf("detail security_groups=%v; want default", names)
 	}
 }
@@ -361,19 +392,18 @@ func TestCreateServer_EmptySecurityGroupName_400(t *testing.T) {
 
 func TestCreateServer_NamelessSecurityGroupItem_Ignored(t *testing.T) {
 	requireDB(t)
-	cleanupReadback(t)
-	defer cleanupReadback(t)
+	project := newSpec033Project(t)
 
 	r, _, network := newNovaWithNetwork(t)
-	code, body := createServerAs(t, r, seededProjectID, seededUserID,
-		withImage(t, seededProjectID, `{"server":{"name":"readback-sgnameless","flavorRef":"m1.small","security_groups":[{}]}}`))
+	code, body := createServerAs(t, r, project, seededUserID,
+		withImage(t, project, `{"server":{"name":"readback-sgnameless","flavorRef":"m1.small","security_groups":[{}]}}`))
 	if code != http.StatusAccepted {
 		t.Fatalf("create with nameless SG item: code=%d body=%s; want 202", code, body)
 	}
 	id, _ := serverBody(t, body)["id"].(string)
-	netID, _ := createTestNetwork(t, seededProjectID)
-	allocateTestPort(t, network, netID, seededProjectID, id, nil)
-	if names, _ := reportOf(t, r, seededProjectID, id); !slices.Equal(names, []string{"default"}) {
+	netID, _ := createTestNetwork(t, project)
+	allocateTestPort(t, network, netID, project, id, nil)
+	if names, _ := reportOf(t, r, project, id); !slices.Equal(names, []string{"default"}) {
 		t.Errorf("show security_groups=%v; want [default]", names)
 	}
 }
