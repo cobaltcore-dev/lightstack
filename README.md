@@ -72,7 +72,7 @@ Coverage is measured in *functional operations*, not raw routes — see [docs/bl
 
 ### Architecture
 - **Single Binary**: All services in one process
-- **PostgreSQL 18+ or SQLite**: One state store, 85 migrations and 76 tables, identical on both
+- **PostgreSQL 18+ or SQLite**: One state store, a backend-specific 001 baseline and 77 tables, identical on both
 - **Synchronous Architecture**: No RabbitMQ/message queues (10x faster)
 - **libvirt/KVM**: Real compute virtualization (stub mode for development)
 - **Storage Backends**: Ceph RBD, AWS S3, MinIO, local filesystem (hybrid failover support)
@@ -314,12 +314,7 @@ CONSOLE_TYPE = 'VNC'  # a Horizon CONSOLES key; 'novnc' is not one, and fails wi
 - Shared storage with Ceph, VXLAN multi-node networking
 - Load balancing, monitoring, backup, disaster recovery
 
-**Upgrading lightstack** ⭐ NEW:
-- Automated upgrade script: [scripts/upgrade-lightstack.sh](scripts/upgrade-lightstack.sh)
-- Safe upgrade with automatic backup and rollback
-- Supports version pinning and force rebuild
-- 2-5 minute upgrade process
-- See [scripts/README.md](scripts/README.md) for usage
+**Upgrading lightstack**: see [docs/UPGRADING.md](docs/UPGRADING.md).
 
 ## Configuration
 
@@ -363,14 +358,14 @@ lightstack/
 │   ├── neutron/                # Network service
 │   ├── cinder/                 # Block storage
 │   ├── glance/                 # Image service
-│   ├── database/               # DB models and migration runner (85 versions)
+│   ├── database/               # DB models and release-migration runner
 │   ├── middleware/             # Auth, logging, CORS, recovery
 │   └── common/                 # Shared utilities
 ├── pkg/                         # Public/reusable packages
 │   ├── hypervisor/             # libvirt abstraction (real + stub modes)
 │   ├── networking/             # netlink, VXLAN, security groups
 │   └── storage/                # Storage backends (RBD, S3, local)
-├── migrations/                  # SQL migrations (85 versions, per-backend files)
+├── migrations/                  # 001 baselines and release fragments
 ├── test/contract/              # Contract tests (97 test files, TDD-first)
 ├── test/*.sh                   # Integration tests (20+ bash scripts)
 ├── config/                     # Configuration files (YAML)
@@ -452,7 +447,7 @@ secret with it. The shipped JWT placeholder only produces a `WARN` on stderr.
 
 ### Testing & Validation
 
-- ✅ **Contract Tests**: soft gate in CI with an **85% pass-rate floor** (gophercloud SDK, OpenStack Go client). The last frozen snapshot was 223/233 (95.7%) on 2026-03-30 — historical, not current. The live conformance gate is the separate CLI conformance suite.
+- ✅ **Contract Tests**: every gophercloud contract test must pass in CI. CLI conformance independently verifies command behavior. Historical snapshots remain dated in the testing reports.
   - Historical snapshot: [CONTRACT_TESTS_FINAL.md](docs/testing/CONTRACT_TESTS_FINAL.md)
 - ✅ **TDD Methodology**: All endpoints developed test-first (RED → GREEN → REFACTOR)
 - ✅ **20+ Integration Tests**: Bash scripts with OpenStack CLI validation
@@ -592,7 +587,7 @@ Contributions welcome! See `docs/CONTRIBUTING.md` for guidelines.
 - **[eBPF Status](docs/EBPF_STATUS.md)** - eBPF security groups (experimental)
 
 ### Testing & Validation
-- **[Contract Tests](test/contract/README.md)** - soft gate with an 85% CI floor; the 2026-03-30 223/233 result is a historical snapshot
+- **[Contract Tests](test/contract/README.md)** - every test must pass in CI; the 2026-03-30 result is a historical snapshot
   - Historical snapshot: [CONTRACT_TESTS_FINAL.md](docs/testing/CONTRACT_TESTS_FINAL.md)
 - **[Integration Tests](test/)** - 20+ bash scripts for workflow validation
 - **[E2E & CI Strategy](docs/testing/E2E_CI_TESTING_STRATEGY.md)** - Comprehensive testing and automation plan
@@ -613,5 +608,5 @@ Apache License 2.0 - See [LICENSE](LICENSE)
 ---
 
 **Status**: Unreleased (post-v0.6.1) | **Coverage**: ~335 functional operations vs 330-endpoint baseline | **Horizon**: usable for resource management
-**Tests**: ✅ Contract suite is a soft gate (85% CI floor); CLI conformance is the live gate (last contract snapshot: 223/233, 2026-03-30)
+**Tests**: ✅ Contract tests and CLI conformance must both pass CI
 **Updated**: October 12, 2026

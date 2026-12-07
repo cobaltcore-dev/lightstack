@@ -52,11 +52,8 @@ func seedInstanceWithPort(t *testing.T, name, fixedIP string) string {
 		t.Fatalf("seed subnet: %v", err)
 	}
 	if _, err := testPool.Exec(ctx,
-		// user_id is set because Nova always sets it (handlers.go INSERT INTO instances), and
-		// publicKeysForInstance resolves an instance's keys THROUGH its user. Leaving it NULL built
-		// an instance in a state the product never creates, and #549's fail-closed key read then
-		// answered public-keys/ with a 500 — which the root-listing walk correctly reports as a key
-		// that is advertised but does not serve.
+		// Nova sets the booting user so metadata can resolve the boot key through its owner.
+		// Owner deletion is covered separately; this fixture models the normal boot state.
 		`INSERT INTO instances (id, name, project_id, user_id, flavor_id, status)
 		 VALUES ($1, $2, $3, (SELECT id FROM users ORDER BY created_at LIMIT 1), $4, 'ACTIVE')`,
 		instID, name, seededProjectID, flavorID); err != nil {

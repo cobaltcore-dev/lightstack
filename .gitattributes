@@ -1,0 +1,3 @@
+# The checksum of a migration covers its bytes (internal/database/migration_body.go): every
+# checkout must have the line endings the files were frozen with.
+migrations/**/*.sql text eol=lf

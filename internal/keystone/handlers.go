@@ -401,7 +401,7 @@ func (svc *Service) ListAuthProjects(c *gin.Context) {
 	}
 	defer rows.Close()
 
-	var projects []gin.H
+	projects := []gin.H{}
 	for rows.Next() {
 		var id, name string
 		// Nullable columns, read as nullable for the reason ListProjects gives; the domain is
@@ -432,10 +432,6 @@ func (svc *Service) ListAuthProjects(c *gin.Context) {
 		return
 	}
 
-	if projects == nil {
-		projects = []gin.H{}
-	}
-
 	c.JSON(http.StatusOK, gin.H{"projects": projects})
 }
 
@@ -460,7 +456,7 @@ func (svc *Service) ListUsers(c *gin.Context) {
 	}
 	defer rows.Close()
 
-	var users []gin.H
+	users := []gin.H{}
 	for rows.Next() {
 		var id, name, domainID string
 		var enabled bool
@@ -559,7 +555,7 @@ func (svc *Service) ListProjects(c *gin.Context) {
 	}
 	defer rows.Close()
 
-	var projects []gin.H
+	projects := []gin.H{}
 	for rows.Next() {
 		var id, name string
 		// description and domain_id are NULLABLE in the schema, so scanning them
@@ -704,10 +700,10 @@ func (svc *Service) CreateProject(c *gin.Context) {
 		projectID, req.Project.Name, req.Project.Description, domainID, enabled, now, now,
 	)
 	if err != nil {
-		// projects.name is UNIQUE (migration 001), and the violation used to surface as
-		// a generic 500. Report the collision for what it is, the way CreateUser
-		// already does for users_name_key. Detected by SQLSTATE rather than by matching
-		// the error text (FR-004).
+		// projects.name is UNIQUE, and the violation used to surface as a generic 500.
+		// Report the collision for what it is, the way CreateUser already does for
+		// users_name_key. Detected by SQLSTATE rather than by matching the error text
+		// (FR-004).
 		if database.IsUniqueViolation(err) {
 			common.SendError(c, common.NewConflictError("project with name '"+req.Project.Name+"' already exists"))
 			return
@@ -860,7 +856,7 @@ func (svc *Service) ListRoles(c *gin.Context) {
 	}
 	defer rows.Close()
 
-	var roles []gin.H
+	roles := []gin.H{}
 	for rows.Next() {
 		var id, name string
 		if err := rows.Scan(&id, &name); err != nil {
@@ -1177,7 +1173,7 @@ func (svc *Service) ListUserProjectRoles(c *gin.Context) {
 	}
 	defer rows.Close()
 
-	var roles []gin.H
+	roles := []gin.H{}
 	for rows.Next() {
 		var id, name string
 		if err := rows.Scan(&id, &name); err != nil {
@@ -1194,10 +1190,6 @@ func (svc *Service) ListUserProjectRoles(c *gin.Context) {
 		log.Error().Err(err).Msg("rows iteration error")
 		common.SendError(c, common.NewInternalServerError("failed to read results"))
 		return
-	}
-
-	if roles == nil {
-		roles = []gin.H{}
 	}
 
 	c.JSON(http.StatusOK, gin.H{"roles": roles})
@@ -1289,7 +1281,7 @@ func (svc *Service) ListRoleAssignments(c *gin.Context) {
 	defer rows.Close()
 
 	baseURL := common.BaseURL(c, 35357)
-	var assignments []gin.H
+	assignments := []gin.H{}
 	for rows.Next() {
 		var uid, pid, rid, rname sql.NullString
 		var uname, udomID, udomName, pname, pdomID, pdomName sql.NullString
@@ -1334,10 +1326,6 @@ func (svc *Service) ListRoleAssignments(c *gin.Context) {
 		log.Error().Err(err).Msg("rows iteration error")
 		common.SendError(c, common.NewInternalServerError("failed to read results"))
 		return
-	}
-
-	if assignments == nil {
-		assignments = []gin.H{}
 	}
 
 	c.JSON(http.StatusOK, gin.H{"role_assignments": assignments})
@@ -1715,7 +1703,7 @@ func (svc *Service) GetUserProjects(c *gin.Context) {
 	}
 	defer rows.Close()
 
-	var projects []gin.H
+	projects := []gin.H{}
 	for rows.Next() {
 		var id, name string
 		var description, domainID sql.NullString // nullable, as in ListProjects
@@ -1781,7 +1769,7 @@ func (svc *Service) GetUserGroups(c *gin.Context) {
 	}
 	defer rows.Close()
 
-	var groups []gin.H
+	groups := []gin.H{}
 	for rows.Next() {
 		var id, name, description, domainID string
 		if err := rows.Scan(&id, &name, &description, &domainID); err != nil {

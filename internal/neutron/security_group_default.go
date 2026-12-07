@@ -51,10 +51,9 @@ func listedProject(c *gin.Context) string {
 // written. No row means the group already existed — created by a concurrent caller,
 // via the API, or seeded — and it is left exactly as found: an operator who removed
 // rules from `default` keeps that decision. Concurrent first use is serialized by the
-// partial unique index that allows one `default` per project (migration 085,
-// security_groups_one_default): the second inserter blocks until the first commits,
-// then takes the "existing" branch. Other names may repeat, as upstream's do (SPEC-033
-// FR-026).
+// partial unique index that allows one `default` per project (security_groups_one_default):
+// the second inserter blocks until the first commits, then takes the "existing" branch.
+// Other names may repeat, as upstream's do (SPEC-033 FR-026).
 //
 // The rules are upstream's for a default group (SPEC-033 FR-043): egress open to
 // everything, IPv4 and IPv6, and ingress from the group's own members, IPv4 and IPv6.

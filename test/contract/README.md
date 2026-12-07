@@ -78,11 +78,8 @@ go test ./test/contract/keystone -run TestKeystoneCreateUser_Contract -v
 ### CI Integration
 
 Contract tests run in the `contract-tests` job of the main CI pipeline
-(`.github/workflows/ci.yml`), as a **soft gate**: `continue-on-error` on the test step, and
-the follow-up step requires only an **85% pass rate**, not 100%, so a handful of
-known-failing edge cases does not block a PR. The live, per-command gate is the separate
-OpenStack CLI conformance suite (`cli-conformance` job, `test/cli/`, `make cli-coverage`),
-not this package.
+(`.github/workflows/ci.yml`), as a strict gate: every test must pass, and pipefail preserves a failed test
+command's exit status. CLI conformance checks command behavior separately.
 
 ```yaml
 # .github/workflows/ci.yml — contract-tests job
@@ -99,9 +96,8 @@ not this package.
 ```
 
 The job brings up `deployments/docker-compose.yml`, waits for all five
-service ports, then runs the suite. Note: the job is currently a soft gate
-(`continue-on-error` with a pass-rate floor) — see `ci.yml` for the current
-threshold logic.
+service ports, then runs the suite. The job requires the test command to succeed under pipefail; any failed
+contract test fails CI.
 
 ## Writing Contract Tests
 
@@ -165,7 +161,7 @@ consult that matrix instead of any older per-run count in this repo. A machine-g
 CLI conformance report (`test/cli/results/`, produced by `make cli-coverage`) extends this
 coverage tracking to the `openstack` CLI surface.
 
-The contract suite is a **soft gate** with an **85% pass-rate floor**; per-command status
+The contract suite requires **every test to pass**; per-command status
 comes from the CLI conformance suite above. The last frozen contract run was **223 of 233
 tests passing (95.7%) on 2026-03-30** — a historical snapshot, not the current pass rate:
 [docs/testing/CONTRACT_TESTS_FINAL.md](../../docs/testing/CONTRACT_TESTS_FINAL.md).

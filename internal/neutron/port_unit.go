@@ -113,7 +113,7 @@ func (svc *Service) applyPorts(ctx context.Context, absent []string) error {
 }
 
 // assignMissingZones gives each network a port bound to this node is on that has no connection-tracking
-// zone, one created before migration 084, the lowest free zone (R51), under the zone lock. The update
+// zone the lowest free zone (R51), under the zone lock. The update
 // takes the network's row lock; a zone another request assigned meanwhile stands.
 func (svc *Service) assignMissingZones(ctx context.Context) error {
 	networks, err := queryStrings(ctx, svc.pool, `
