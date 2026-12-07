@@ -27,6 +27,16 @@ jobs:
       - name: Build binary
         run: make build
 
+      # Compile the native path and exercise its handle/error contracts. The quincy
+      # tag selects the API supported by the oldest native client libraries we build with.
+      - name: Build and test native Ceph support
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends librados-dev librbd-dev
+          go build -tags ceph,quincy ./...
+          go vet -tags ceph,quincy ./...
+          go test -race -count=1 -tags ceph,quincy ./pkg/storage
+
       - name: Numbered migrations are immutable
         # SPEC-032 FR-025: the baseline and every release migration are frozen once on main; a schema
         # change goes into a fragment (migrations/next/).
@@ -132,8 +142,11 @@ jobs:
         env:
           LIGHTSTACK_TEST_DB_URL: postgres://lightstack:secret@localhost:5432/lightstack_test?sslmode=disable
 
+      # Package binaries share this PostgreSQL database. Failure-injection table locks
+      # and fixture cleanup must not interfere with another package's deadlines/reads.
+      # Goroutine concurrency inside each test and the race detector remain enabled.
       - name: Run unit tests with race detector
-        run: go test -race -coverprofile=coverage.txt -covermode=atomic $(go list ./... | grep -v '/test/contract' | grep -v '^github.com/cobaltcore-dev/lightstack/internal/database$')
+        run: go test -race -p 1 -coverprofile=coverage.txt -covermode=atomic $(go list ./... | grep -v '/test/contract' | grep -v '^github.com/cobaltcore-dev/lightstack/internal/database$')
         env:
           LIGHTSTACK_TEST_DB_URL: postgres://lightstack:secret@localhost:5432/lightstack_test?sslmode=disable
 
