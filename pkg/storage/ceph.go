@@ -19,7 +19,7 @@ type CephClient struct {
 	pool        string
 	confFile    string
 	timeout     time.Duration
-	mu          sync.Mutex
+	mu          sync.RWMutex
 	stubVolumes map[string]*stubVolume // For stub mode
 	localPath   string                 // For local mode
 	conn        any                    //nolint:unused // Ceph RADOS connection — used by the ceph build tag

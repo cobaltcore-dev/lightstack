@@ -27,6 +27,16 @@ jobs:
       - name: Build binary
         run: make build
 
+      # Compile the native path and exercise its handle/error contracts. The quincy
+      # tag selects the API supported by the oldest native client libraries we build with.
+      - name: Build and test native Ceph support
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends librados-dev librbd-dev
+          go build -tags ceph,quincy ./...
+          go vet -tags ceph,quincy ./...
+          go test -race -count=1 -tags ceph,quincy ./pkg/storage
+
       - name: Numbered migrations are immutable
         # SPEC-032 FR-025: the baseline and every release migration are frozen once on main; a schema
         # change goes into a fragment (migrations/next/).
