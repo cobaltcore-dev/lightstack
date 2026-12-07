@@ -97,11 +97,15 @@ jobs:
 
           echo "✅ All Lightstack services are ready"
 
+      - name: Read pinned Terraform version
+        if: matrix.suite == 'terraform'
+        run: echo "LIGHTSTACK_TF_VERSION_PIN=$(cat test/terraform/.terraform-version)" >> "$GITHUB_ENV"
+
       - name: Set up Terraform
         if: matrix.suite == 'terraform'
         uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
         with:
-          terraform_version: "1.13.4"
+          terraform_version: "${{ env.LIGHTSTACK_TF_VERSION_PIN }}"
           terraform_wrapper: false
 
       - name: Install pinned OpenStack CLI
