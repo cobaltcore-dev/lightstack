@@ -240,7 +240,7 @@ A throwaway Postgres for the DB-backed unit tests (matches the CI service, DB `l
 
 ```bash
 podman rm -f ls-test-pg 2>/dev/null || true
-podman run -d --name ls-test-pg -e POSTGRES_USER=lightstack -e POSTGRES_PASSWORD=secret -e POSTGRES_DB=lightstack_test -p 5432:5432 postgres:18.4-alpine
+podman run -d --name ls-test-pg -e POSTGRES_USER=lightstack -e POSTGRES_PASSWORD=secret -e POSTGRES_DB=lightstack_test -p 5432:5432 postgres:18.7-alpine
 sleep 4
 LIGHTSTACK_TEST_DB_URL="postgres://lightstack:secret@localhost:5432/lightstack_test?sslmode=disable" go test -race -coverprofile=coverage-db.txt -covermode=atomic ./internal/database/...
 LIGHTSTACK_TEST_DB_URL="postgres://lightstack:secret@localhost:5432/lightstack_test?sslmode=disable" go test -race -coverprofile=coverage.txt -covermode=atomic $(go list ./... | grep -v '/test/contract' | grep -v '/internal/database$')
