@@ -1765,7 +1765,7 @@ func (svc *Service) ListServersDetail(c *gin.Context) {
 		SELECT i.id, i.name, i.status, i.power_state, i.project_id, i.user_id::text,
 		       i.flavor_id::text, i.image_id::text, i.created_at, i.updated_at, i.launched_at,
 		       i.key_name, i.locked,
-		       f.vcpus, f.ram_mb, f.disk_gb, f.name as flavor_name
+		       f.vcpus, f.ram_mb, f.disk_gb
 		FROM instances i
 		LEFT JOIN flavors f ON i.flavor_id = f.id
 		%s
@@ -1788,8 +1788,8 @@ func (svc *Service) ListServersDetail(c *gin.Context) {
 		// is nullable and its LEFT JOIN then yields no row; power_state and locked carry defaults
 		// but no NOT NULL. Reading any of them into a plain type failed the whole page with 500,
 		// so one such row — which may belong to another tenant's history — hid every other server
-		// (PR #124 CI: a sibling package's fixture seeded such a row in the shared test database).
-		var userID, flavorID, imageID, keyName, flavorName sql.NullString
+		// (a sibling package's fixture seeded such a row in the shared test database).
+		var userID, flavorID, imageID, keyName sql.NullString
 		var powerState, vcpus, ramMB, diskGB sql.NullInt32
 		var createdAt, updatedAt time.Time
 		var launchedAt sql.NullTime
@@ -1797,7 +1797,7 @@ func (svc *Service) ListServersDetail(c *gin.Context) {
 
 		if err := rows.Scan(&id, &name, &status, &powerState, &rowProjectID, &userID,
 			&flavorID, &imageID, &createdAt, &updatedAt, &launchedAt, &keyName,
-			&locked, &vcpus, &ramMB, &diskGB, &flavorName); err != nil {
+			&locked, &vcpus, &ramMB, &diskGB); err != nil {
 			log.Warn().Err(err).Msg("failed to scan server detail row")
 			continue
 		}
@@ -1816,7 +1816,7 @@ func (svc *Service) ListServersDetail(c *gin.Context) {
 			"locked": locked.Bool,
 		}
 		// user_id: present when the server has an owner, absent once its owner is gone, as the
-		// single-server view answers (get_server above reads it into the same nullable type).
+		// single-server view answers (GetServer reads it into the same nullable type).
 		if userID.Valid {
 			entry["user_id"] = userID.String
 		}

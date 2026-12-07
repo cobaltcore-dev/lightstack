@@ -242,7 +242,8 @@ A throwaway Postgres for the DB-backed unit tests (matches the CI service, DB `l
 podman rm -f ls-test-pg 2>/dev/null || true
 podman run -d --name ls-test-pg -e POSTGRES_USER=lightstack -e POSTGRES_PASSWORD=secret -e POSTGRES_DB=lightstack_test -p 5432:5432 postgres:18.4-alpine
 sleep 4
-LIGHTSTACK_TEST_DB_URL="postgres://lightstack:secret@localhost:5432/lightstack_test?sslmode=disable" go test -race -coverprofile=coverage.txt -covermode=atomic $(go list ./... | grep -v '/test/contract')
+LIGHTSTACK_TEST_DB_URL="postgres://lightstack:secret@localhost:5432/lightstack_test?sslmode=disable" go test -race -coverprofile=coverage-db.txt -covermode=atomic ./internal/database/...
+LIGHTSTACK_TEST_DB_URL="postgres://lightstack:secret@localhost:5432/lightstack_test?sslmode=disable" go test -race -coverprofile=coverage.txt -covermode=atomic $(go list ./... | grep -v '/test/contract' | grep -v '/internal/database$')
 ```
 
 Then the same suite on SQLite (each package gets its own file beside this path):
@@ -268,8 +269,8 @@ echo "services ready"
 cd test/contract && LIGHTSTACK_DB_URL="postgres://lightstack:secret@localhost:5432/lightstack?sslmode=disable" OS_AUTH_URL="http://localhost:35357/v3" OS_USERNAME=admin OS_PASSWORD=secret OS_PROJECT_NAME=default OS_USER_DOMAIN_NAME=Default OS_PROJECT_DOMAIN_NAME=Default go test ./... -count=1 -timeout=10m 2>&1 | tee /tmp/contract_pg.txt ; cd ../..
 ```
 
-Desired outcome: the CI gate is a **≥85% pass rate** (milestone 90%, 258/286). Count with
-`grep -c '^--- PASS:' /tmp/contract_pg.txt` and `grep -c '^--- FAIL:' /tmp/contract_pg.txt`.
+Desired outcome: every contract test passes. CI runs the command under pipefail, so one
+failure fails the job; `grep -c '^--- FAIL:' /tmp/contract_pg.txt` prints 0.
 
 ```bash
 docker compose -f deployments/docker-compose.yml down -v

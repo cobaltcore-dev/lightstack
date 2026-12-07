@@ -14,6 +14,8 @@
 #   assert_contains <substring>                      OSC_OUT contains substring
 #   assert_err_contains <substring>                  OSC_ERR contains substring
 #   assert_regex <posix-ERE>                         OSC_OUT matches
+#   api_request <method> <url>                       raw authenticated request;
+#                                                    sets API_STATUS/BODY/USER/ERROR
 #
 # A failed assertion calls t_fail() (the case fails at t_end) and execution
 # CONTINUES — later assertions in the same case still run, so one bad field
@@ -160,35 +162,46 @@ assert_regex() {
     fi
 }
 
+# api_request <method> <url> performs an authenticated raw request without changing
+# OSC_* or LAST_CMD*. A {user_id} placeholder in the URL uses the token's user.
+# Sets API_STATUS, API_BODY, API_USER; returns 1 with API_ERROR on probe failure.
+api_request() {
+    local method="$1" url="$2" auth token response
+    API_STATUS="" API_BODY="" API_USER="" API_ERROR=""
+    if ! auth=$(timeout -k 10 "$OSC_TIMEOUT" "$OSC_BIN" token issue -f json); then
+        API_ERROR="could not authenticate the raw API request"; return 1
+    fi
+    if ! API_USER=$(printf '%s' "$auth" | jq -er '.user_id | select(type == "string" and length > 0)') ||
+       ! token=$(printf '%s' "$auth" | jq -er '.id | select(type == "string" and length > 0)'); then
+        API_ERROR="raw API request received invalid authentication JSON"; return 1
+    fi
+    url="${url//\{user_id\}/$API_USER}"
+    if ! response=$(curl --silent --show-error --max-time "$OSC_TIMEOUT" --output - --write-out '\n%{http_code}' \
+        -X "$method" -H "X-Auth-Token: $token" "$url"); then
+        API_ERROR="raw API request could not reach the server"; return 1
+    fi
+    API_STATUS="${response##*$'\n'}"
+    API_BODY="${response%$'\n'*}"
+    if [[ ! "$API_STATUS" =~ ^[0-9]{3}$ ]]; then
+        API_ERROR="raw API request received an invalid HTTP status"; return 1
+    fi
+}
+
 # OSC 7.0.0 assumes find_application_credential returns a resource even when
 # ignore_missing is true. Track its resulting exception only after independently
-# proving that the authenticated API returns 404 for the same credential.
+# proving that the authenticated API returns the credential-specific 404.
 #
 # $1 must be a credential *id*: the probe below GETs
 # /users/{user_id}/application_credentials/{id}, which the API resolves by id
 # only. A name would 404 even when the credential exists, turning a real client
 # failure into a false known-failure.
 assert_missing_application_credential() {
-    local credential="$1" auth user token code base
+    local credential="$1" base="${OS_AUTH_URL%/}"
     if [[ "$OSC_RC" != 0 ]] && printf '%s' "$OSC_ERR" | grep -Eq "'NoneType' object (is not subscriptable|has no attribute 'id')"; then
-        if ! auth=$(timeout -k 10 "$OSC_TIMEOUT" "$OSC_BIN" token issue -f json); then
-            t_fail "could not authenticate the missing-credential API probe"
-            return
-        fi
-        if ! user=$(printf '%s' "$auth" | jq -er '.user_id | select(type == "string" and length > 0)') ||
-           ! token=$(printf '%s' "$auth" | jq -er '.id | select(type == "string" and length > 0)'); then
-            t_fail "missing-credential API probe received invalid authentication JSON"
-            return
-        fi
-        base="$OS_AUTH_URL"
-        base="${base%/}"
-        if ! code=$(curl --silent --show-error --max-time "$OSC_TIMEOUT" --output /dev/null --write-out '%{http_code}' \
-            -H "X-Auth-Token: $token" "$base/users/$user/application_credentials/$credential"); then
-            t_fail "missing-credential API probe could not reach the server"
-            return
-        fi
-        if [[ "$code" != 404 ]]; then
-            t_fail "missing-credential API probe returned HTTP $code; expected 404"
+        [[ "$base" == */v3 ]] || base="$base/v3"
+        api_request GET "$base/users/{user_id}/application_credentials/$credential" || { t_fail "$API_ERROR"; return; }
+        if [[ "$API_STATUS" != 404 ]] || ! printf '%s' "$API_BODY" | grep -Fiq "Could not find Application Credential: $credential"; then
+            t_fail "missing-credential API probe returned HTTP $API_STATUS without the expected credential error; body: $(_snip "$API_BODY")"
             return
         fi
         t_known_failure "OSC 7.0.0 dereferences a missing application credential; the API's HTTP 404 was verified independently"

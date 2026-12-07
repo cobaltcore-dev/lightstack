@@ -297,13 +297,12 @@ func TestResolveSecurityGroup(t *testing.T) {
 	})
 }
 
-// seededUserID is the admin user migration 002 seeds, and seededProjectID's only member.
+// seededUserID is the admin user the baseline (001) seeds, and seededProjectID's only member.
 const seededUserID = "00000000-0000-0000-0000-000000000001"
 
 // sgTestInstance inserts an instance in the seeded project, removed again by cleanup. Its user is
 // set: PostgreSQL test runs share one database across package binaries, and internal/nova lists
-// every server of this project — an ownerless row there failed its detail listing with 500
-// (PR #124, run 46890863390).
+// every server of this project — an ownerless row there failed its detail listing with 500.
 func sgTestInstance(t *testing.T) string {
 	t.Helper()
 	id := uuid.NewString()

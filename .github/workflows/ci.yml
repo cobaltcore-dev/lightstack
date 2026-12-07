@@ -124,10 +124,9 @@ jobs:
       - name: Install qemu-img for image normalization tests
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-utils
 
-      # The migration round-trip tests take the schema down and back up. On the one PostgreSQL
-      # database every package shares, their DDL locks queue the other packages' queries, and a
-      # 900 ms node-converge deadline in internal/nova expired behind them (run 46890863390).
-      # Give the package the database alone first; the parallel run below excludes it.
+      # internal/database creates and drops dozens of scratch databases. Running it in
+      # parallel stretched other packages past their deadlines (including a 900 ms Nova wait).
+      # Run it alone first to avoid competing for the same PostgreSQL server's resources.
       - name: Run migration tests with race detector
         run: go test -race -coverprofile=coverage-db.txt -covermode=atomic ./internal/database/...
         env:
@@ -512,28 +511,18 @@ jobs:
     name: Helm Charts
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    env:
-      HELM_VERSION: v3.22.1
-      HELM_UNITTEST_VERSION: v1.2.1
-      HELM_INSTALLER_COMMIT: d6c1a0e4027caa6abc7892e7ea9f0cda7447baa3
-      HELM_INSTALLER_SHA256: e4a604efcff328eef2b2c7e67445d609f333e3875b34420ebf4e5ae379d259bb
 
     steps:
       - name: Checkout code
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
-      # Same mechanism as `make install-tools`: the official get-helm-3 script plus the
-      # helm-unittest plugin, which `make chart-test` hard-requires (Makefile:103-104).
+      # Use the same verified installer and pinned versions as local chart tests.
       - name: Install pinned Helm and helm-unittest
         run: |
           export HELM_PLUGINS="$RUNNER_TEMP/helm-plugins"
           echo "HELM_PLUGINS=$HELM_PLUGINS" >> "$GITHUB_ENV"
-          curl -fsSL -o "$RUNNER_TEMP/get-helm-3" \
-            "https://raw.githubusercontent.com/helm/helm/$HELM_INSTALLER_COMMIT/scripts/get-helm-3"
-          echo "$HELM_INSTALLER_SHA256  $RUNNER_TEMP/get-helm-3" | sha256sum --check -
-          bash "$RUNNER_TEMP/get-helm-3" --version "$HELM_VERSION"
-          helm plugin install https://github.com/helm-unittest/helm-unittest --version "$HELM_UNITTEST_VERSION"
-          helm version --short
+          make install-helm
+          echo "$GITHUB_WORKSPACE/.tools/bin" >> "$GITHUB_PATH"
 
       # Lints + renders + unit-tests both product charts: charts/lightstack, then
       # charts/horizon. Needs no cluster and no running Lightstack.

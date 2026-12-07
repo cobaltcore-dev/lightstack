@@ -29,6 +29,18 @@ func TestEmptyUserMembershipsAreArrays(t *testing.T) {
 			t.Error(err)
 		}
 	})
+	groupID := uuid.NewString()
+	if _, err := testPool.Exec(t.Context(),
+		`INSERT INTO groups (id, name, domain_id)
+		 VALUES ($1, $2, (SELECT id FROM domains WHERE name = 'Default'))`,
+		groupID, "empty-membership-"+groupID); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if _, err := testPool.Exec(context.Background(), "DELETE FROM groups WHERE id = $1", groupID); err != nil {
+			t.Error(err)
+		}
+	})
 	r := newIdentityTestRouter()
 	for _, roles := range []string{"admin", "member"} {
 		for _, key := range []string{"projects", "groups"} {
@@ -43,6 +55,20 @@ func TestEmptyUserMembershipsAreArrays(t *testing.T) {
 				}
 			})
 		}
+	}
+	for _, tc := range []struct{ name, path, key string }{
+		{"group users", "/v3/groups/" + groupID + "/users", "users"},
+		{"project user roles", "/v3/projects/00000000-0000-0000-0000-000000000002" + "/users/" + userID + "/roles", "roles"},
+	} {
+		t.Run("admin/"+tc.name, func(t *testing.T) {
+			code, body := doReq(r, http.MethodGet, tc.path, map[string]string{"X-Test-Roles": "admin"})
+			if code != http.StatusOK {
+				t.Fatalf("code=%d body=%s; want 200", code, body)
+			}
+			if n := countIn(t, body, tc.key); n != 0 {
+				t.Fatalf("got %d %s; want an empty array", n, tc.key)
+			}
+		})
 	}
 }
 

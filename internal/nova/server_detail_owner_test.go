@@ -13,9 +13,9 @@ import (
 // column into a plain string, and one such row failed the whole page with 500 — upstream lists
 // the server, and so must Lightstack.
 //
-// Found on PR #124: the PostgreSQL test database is shared by every package's test binary, and
+// The PostgreSQL test database is shared by every package's test binary, and
 // another package seeded an instance in this project without a user_id, so the run failed
-// depending on timing (CI run 46890863390, TestServerReport_NoPortOmitsTheKey). The listing must
+// depending on timing. The listing must
 // not depend on who else writes to the table.
 func TestServerDetailListsAServerWithoutAnOwner(t *testing.T) {
 	requireDB(t)
@@ -25,8 +25,7 @@ func TestServerDetailListsAServerWithoutAnOwner(t *testing.T) {
 		id, seededProjectID)
 	t.Cleanup(func() { mustExecNova(t, "DELETE FROM instances WHERE id = $1", id) })
 
-	// Show already tolerates the missing owner (it reads user_id::text into a NullString); the
-	// listing is what returned the 500.
+	// Show and the listing must both read the NULL owner, power_state and locked.
 	if code, body := doReq(r, http.MethodGet, "/v2.1/servers/"+id, "", testAuthHdr(seededProjectID, seededUserID)); code != http.StatusOK {
 		t.Fatalf("show: code=%d body=%s", code, body)
 	} else {

@@ -1,4 +1,4 @@
-.PHONY: build run test lint chart-test test-compose-identity test-compose-kvm clean install-deps install-tools migrate migration-fragment migrations-freeze db-up db-down build-ebpf bench bench-quick horizon-chart-sync horizon-chart-check test-horizon-ui test-cli cli-coverage test-terraform
+.PHONY: build run test lint chart-test test-compose-identity test-compose-kvm clean install-deps install-tools install-helm migrate migration-fragment migrations-freeze db-up db-down build-ebpf bench bench-quick horizon-chart-sync horizon-chart-check test-horizon-ui test-cli cli-coverage test-terraform
 
 # Build variables
 BINARY_NAME=lightstack
@@ -7,6 +7,11 @@ VERSION?=$(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
 LDFLAGS=-ldflags "-X main.Version=$(VERSION)"
 TOOLS_BIN_DIR=$(CURDIR)/.tools/bin
 GOLANGCI_LINT=$(TOOLS_BIN_DIR)/golangci-lint
+export PATH := $(TOOLS_BIN_DIR):$(PATH)
+HELM_VERSION := v3.22.1
+HELM_UNITTEST_VERSION := v1.2.1
+HELM_INSTALLER_COMMIT := d6c1a0e4027caa6abc7892e7ea9f0cda7447baa3
+HELM_INSTALLER_SHA256 := e4a604efcff328eef2b2c7e67445d609f333e3875b34420ebf4e5ae379d259bb
 
 # Database variables
 POSTGRES_VERSION?=18
@@ -44,14 +49,16 @@ install-deps:
 	go mod tidy
 	cd tools && go mod download
 
-# Run tests
+# Run tests. Scratch-database creation in internal/database gets its own step to avoid
+# stretching other packages past their deadlines when they run on the same PostgreSQL server.
 # -count=1 disables Go's test cache. Without it a run that once passed keeps reporting
 # "ok (cached)" after the environment changes — TestMain's os.Getenv does not re-execute
 # on a cache hit — so this gate could exit 0 on code that crashes. Kept above the recipe
 # so make does not echo it on every run.
 test:
 	@echo "Running unit tests (excludes test/contract — use 'make test-contract' for those)..."
-	go test -count=1 -v $$(go list ./... | grep -v '/test/contract')
+	go test -count=1 -v ./internal/database/...
+	go test -count=1 -v $$(go list ./... | grep -v '/test/contract' | grep -v '/internal/database$$')
 
 # Run contract tests (requires Lightstack to be running)
 test-contract:
@@ -278,23 +285,25 @@ $(GOLANGCI_LINT): tools/go.mod tools/go.sum
 	@mkdir -p $(TOOLS_BIN_DIR)
 	cd tools && go build -o $(GOLANGCI_LINT) github.com/golangci/golangci-lint/v2/cmd/golangci-lint
 
+# Install the same verified Helm and unittest versions locally and in CI.
+# Keep binaries in the checkout's tools directory; no system Helm or sudo required.
+install-helm:
+	@mkdir -p "$(TOOLS_BIN_DIR)"
+	@set -eu; installer=$$(mktemp); trap 'rm -f "$$installer"' EXIT; \
+		curl -fsSL -o "$$installer" "https://raw.githubusercontent.com/helm/helm/$(HELM_INSTALLER_COMMIT)/scripts/get-helm-3"; \
+		echo "$(HELM_INSTALLER_SHA256)  $$installer" | shasum -a 256 --check -; \
+		HELM_INSTALL_DIR="$(TOOLS_BIN_DIR)" USE_SUDO=false bash "$$installer" --version "$(HELM_VERSION)"
+	@set -eu; installed=$$(helm plugin list | awk '$$1 == "unittest" { print $$2 }'); \
+		if [ "$$installed" != "$(HELM_UNITTEST_VERSION:v%=%)" ] || ! helm unittest --help >/dev/null 2>&1; then \
+			if [ -n "$$installed" ]; then helm plugin uninstall unittest; fi; \
+			helm plugin install https://github.com/helm-unittest/helm-unittest --version "$(HELM_UNITTEST_VERSION)"; \
+		fi
+	@helm version --short
+
 # Install development tools (Go tools + Helm + the helm-unittest plugin for chart tests)
-install-tools: $(GOLANGCI_LINT)
+install-tools: $(GOLANGCI_LINT) install-helm
 	@echo "Installing development tools..."
 	go install github.com/air-verse/air@latest
-	@echo "Checking Helm CLI..."
-	@if command -v helm >/dev/null 2>&1; then \
-		echo "  helm present: $$(helm version --short)"; \
-	else \
-		echo "  helm not found - installing via the official get-helm-3 script (may prompt for sudo)..."; \
-		curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash; \
-	fi
-	@echo "Installing/updating the helm-unittest plugin (for 'helm unittest charts/lightstack')..."
-	@if helm plugin list 2>/dev/null | grep -q '^unittest'; then \
-		helm plugin update unittest; \
-	else \
-		helm plugin install https://github.com/helm-unittest/helm-unittest; \
-	fi
 
 # Install eBPF development tools (Linux only)
 install-ebpf-tools:
@@ -337,5 +346,6 @@ help:
 	@echo "  dev            - Run with hot reload (requires air)"
 	@echo "  fmt            - Format code"
 	@echo "  lint           - Lint code"
+	@echo "  install-helm   - Install pinned Helm and helm-unittest in .tools/bin"
 	@echo "  install-tools  - Install dev tools (Go tools + Helm + helm-unittest plugin)"
 	@echo "  install-ebpf-tools - Install eBPF development tools (Linux only)"
