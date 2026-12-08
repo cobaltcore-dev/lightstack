@@ -1129,7 +1129,7 @@ func (svc *Service) DeleteNetwork(c *gin.Context) {
 	// before the in-use checks, whose 409 would otherwise confirm that the network exists.
 	var id string
 	err := svc.pool.QueryRow(ctx,
-		"SELECT id::text FROM networks WHERE id::text = $1 AND "+ownerOrAdmin("project_id", "$2", "$3"),
+		"SELECT id::text FROM networks WHERE id::text = $1 AND "+common.OwnerOrAdmin("project_id", "$2", "$3"),
 		networkID, projectID, isAdmin(c),
 	).Scan(&id)
 	if errors.Is(err, database.ErrNoRows) {

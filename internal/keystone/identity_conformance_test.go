@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cobaltcore-dev/lightstack/internal/database/dbtest"
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
@@ -138,7 +139,7 @@ func TestRoleAssignmentIncludeNames(t *testing.T) {
 	t.Cleanup(func() {
 		testPool.Exec(ctx, "DELETE FROM role_assignments WHERE user_id=$1", userID)
 		testPool.Exec(ctx, "DELETE FROM roles WHERE id=$1", roleID)
-		testPool.Exec(ctx, "DELETE FROM projects WHERE id=$1", projectID)
+		dbtest.DeleteProject(t, testPool, projectID)
 		testPool.Exec(ctx, "DELETE FROM users WHERE id=$1", userID)
 	})
 

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/cobaltcore-dev/lightstack/internal/database/dbtest"
 	"github.com/gin-gonic/gin"
 )
 
@@ -292,7 +293,7 @@ func TestServerListIPFilterRequiresThePortToBelongToTheServer(t *testing.T) {
 	// networks below reference this project. Left behind, the row would outlive the test
 	// in a database several worktrees share.
 	t.Cleanup(func() {
-		_, _ = testPool.Exec(context.Background(), `DELETE FROM projects WHERE id = $1`, intruderProject)
+		dbtest.DeleteProject(t, testPool, intruderProject)
 	})
 
 	// The server, and its own legitimate address.
@@ -359,7 +360,7 @@ func TestServerListIPFilterAcrossProjects(t *testing.T) {
 	const otherProject = "00000000-0000-0000-0000-0000000000e8"
 	createTestProject(t, otherProject, "spec028-ipf-other")
 	t.Cleanup(func() {
-		_, _ = testPool.Exec(context.Background(), `DELETE FROM projects WHERE id = $1`, otherProject)
+		dbtest.DeleteProject(t, testPool, otherProject)
 	})
 	ownNet, _ := addrFixture(t, seededProjectID, "spec028-ipf-own", "10.82.0.10")
 	own := seedInstanceForAddresses(t, seededProjectID)

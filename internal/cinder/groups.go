@@ -18,14 +18,13 @@ import (
 // nothing extra to add. See the route registration in volumes.go for why
 // `groups/detail` needs its own entry.
 func (svc *Service) ListGroups(c *gin.Context) {
-	projectID := c.GetString("project_id")
-
+	f := &common.SQLFilter{}
+	listScope(c, f, "project_id")
 	rows, err := svc.pool.Query(c.Request.Context(), `
 		SELECT id, project_id, name, description, status, group_type, created_at, updated_at
-		FROM volume_groups
-		WHERE project_id = $1
+		FROM volume_groups`+f.Where()+`
 		ORDER BY created_at DESC
-	`, projectID)
+	`, f.Args()...)
 	if err != nil {
 		log.Error().Err(err).Str("operation", "list_groups").Msg("failed to query volume groups")
 		common.SendError(c, common.NewInternalServerError("failed to list groups"))
@@ -117,7 +116,8 @@ func (svc *Service) CreateGroup(c *gin.Context) {
 	})
 }
 
-// GetGroup retrieves a specific group
+// GetGroup retrieves a group: the caller's own, or any project's for an administrator, a deleted
+// project's included (SPEC-035 FR-027), so a client can look up the group it is about to delete.
 func (svc *Service) GetGroup(c *gin.Context) {
 	groupID := c.Param("id")
 	projectID := c.GetString("project_id")
@@ -134,8 +134,9 @@ func (svc *Service) GetGroup(c *gin.Context) {
 	err := svc.pool.QueryRow(c.Request.Context(), `
 		SELECT name, description, status, group_type, created_at, updated_at
 		FROM volume_groups
-		WHERE id = $1 AND project_id = $2
-	`, groupID, projectID).Scan(&name, &description, &status, &groupType, &createdAt, &updatedAt)
+		WHERE id = $1 AND `+common.OwnerOrAdmin("project_id", "$2", "$3"),
+		groupID, projectID, common.HasRole(c, common.RoleAdmin),
+	).Scan(&name, &description, &status, &groupType, &createdAt, &updatedAt)
 
 	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("group"))
@@ -239,14 +240,15 @@ func (svc *Service) UpdateGroup(c *gin.Context) {
 	})
 }
 
-// DeleteGroup deletes a group
+// DeleteGroup deletes a group: the caller's own, or any project's for an administrator, a deleted
+// project's included (SPEC-035 FR-027).
 func (svc *Service) DeleteGroup(c *gin.Context) {
 	groupID := c.Param("id")
 	projectID := c.GetString("project_id")
 
 	result, err := svc.pool.Exec(c.Request.Context(),
-		"DELETE FROM volume_groups WHERE id = $1 AND project_id = $2",
-		groupID, projectID,
+		"DELETE FROM volume_groups WHERE id = $1 AND "+common.OwnerOrAdmin("project_id", "$2", "$3"),
+		groupID, projectID, common.HasRole(c, common.RoleAdmin),
 	)
 
 	if err != nil {

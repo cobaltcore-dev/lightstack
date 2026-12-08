@@ -99,18 +99,15 @@ func TestTwoMigratorsShareOneFile(t *testing.T) {
 	}
 }
 
-// newestMigration is the highest version in the migrations folder.
+// newestMigration is the highest version the migrations folder serves, the open release migration
+// included.
 func newestMigration(t *testing.T) uint {
 	t.Helper()
-	entries, err := os.ReadDir("../../migrations")
+	// The view, not the folder's numbered files: it also serves the open release migration that the
+	// fragments in next/ assemble into, one version above the newest numbered file.
+	view, err := newMigrationView(os.DirFS("../../migrations"), SQLite)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var newest uint
-	for _, e := range entries {
-		if f, ok := parseMigrationFile(e.Name()); ok && uint(f.version) > newest {
-			newest = uint(f.version)
-		}
-	}
-	return newest
+	return uint(view.latestVersion())
 }

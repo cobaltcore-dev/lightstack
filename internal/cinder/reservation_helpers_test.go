@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cobaltcore-dev/lightstack/internal/database/dbtest"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
@@ -92,10 +93,7 @@ func cinderProject(t *testing.T, limits map[string]int) string {
 		project, "cinder-"+project[:8]); err != nil {
 		t.Fatalf("create a project: %v", err)
 	}
-	t.Cleanup(func() {
-		_, _ = testPool.Exec(context.Background(), `DELETE FROM images WHERE project_id = $1`, project)
-		_, _ = testPool.Exec(context.Background(), `DELETE FROM projects WHERE id = $1`, project)
-	})
+	t.Cleanup(func() { dbtest.DeleteProject(t, testPool, project) })
 	for resource, limit := range limits {
 		if _, err := testPool.Exec(ctx,
 			`INSERT INTO cinder_quotas (project_id, resource, "limit") VALUES ($1, $2, $3)`,

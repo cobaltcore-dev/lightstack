@@ -163,7 +163,7 @@ func (svc *Service) DeleteMeteringLabel(c *gin.Context) {
 	labelID := c.Param("id")
 
 	result, err := svc.pool.Exec(c.Request.Context(),
-		"DELETE FROM metering_labels WHERE id = $1 AND "+ownerOrAdmin("project_id", "$2", "$3"),
+		"DELETE FROM metering_labels WHERE id = $1 AND "+common.OwnerOrAdmin("project_id", "$2", "$3"),
 		labelID, projectID, isAdmin(c),
 	)
 
@@ -302,7 +302,7 @@ func (svc *Service) DeleteMeteringLabelRule(c *gin.Context) {
 	result, err := svc.pool.Exec(c.Request.Context(), `
 		DELETE FROM metering_label_rules
 		WHERE id = $1 AND metering_label_id IN (
-			SELECT id FROM metering_labels WHERE `+ownerOrAdmin("project_id", "$2", "$3")+`
+			SELECT id FROM metering_labels WHERE `+common.OwnerOrAdmin("project_id", "$2", "$3")+`
 		)
 	`, ruleID, projectID, isAdmin(c))
 

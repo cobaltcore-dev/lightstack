@@ -282,3 +282,36 @@ The bundled compose stacks (`deployments/docker-compose.yml`, `deployments/docke
 no longer start a Redis or set `LIGHTSTACK_REDIS_URL` / `LIGHTSTACK_CACHE_ENABLED`. The binary never
 read either variable, so those stacks never ran with the cache on. To use the cache, set `cache:` in
 the configuration file.
+
+### Deleting a project keeps its resources
+
+Deleting a project (`openstack project delete`, Identity → Projects in Horizon, `DELETE /v3/projects/{id}`)
+now removes the project, its role assignments and its credentials, and nothing else, as Keystone does
+upstream. Before, the database's cascade also removed the records of the project's servers, server
+groups, networks, subnets, ports, routers, floating IPs, port forwardings, security groups, subnet pools,
+address scopes, volumes, snapshots, volume groups and quotas, and cleared its images' owner:
+- in real mode the guests, their network plumbing and their disks kept running or stayed on disk,
+  with nothing left that knew them;
+- their usage vanished from the reports;
+- other projects lost their ports on any network the deleted project owned.
+
+Now those resources stay, still carrying the deleted project's id. An administrator lists them like
+any project's (`openstack server list --all-projects`, `openstack server group list --all-projects`,
+`openstack network list`, `openstack volume list --all-projects`,
+`openstack volume snapshot list --all-projects`, `openstack volume group list --all-projects`), finds the
+ones whose project no longer exists by comparing with `openstack project list`, and deletes them by id
+through their service, which tears down what they run and records what they used. The project's
+compute quotas go with `DELETE /v2.1/os-quota-sets/<project id>`; `openstack quota delete` looks the
+project up first, so it cannot name a deleted one, as against upstream. Delete a project's servers,
+volumes and networks first if they should go with it.
+
+A token scoped to a project stops working once the project is deleted or disabled: every service
+answers `401`, as upstream's. Before, it kept working until it expired, and could create resources in a
+project that no longer existed.
+
+Going back to the previous release is refused while such a resource exists: the down migration cannot
+point a resource at a project that no longer exists. `lightstack-migrate down` then fails naming the
+reference, changes nothing, and leaves the database marked dirty at version 1. To roll back:
+1. run `lightstack-migrate force 2` to mark the database clean again, since its schema is unchanged;
+2. delete the resources of deleted projects;
+3. run `lightstack-migrate down` again.

@@ -79,7 +79,7 @@ func (svc *Service) GetNetworkIPAvailability(c *gin.Context) {
 	// FR-057); the answer names the network's project.
 	var name, owner string
 	err := svc.pool.QueryRow(c.Request.Context(),
-		"SELECT name, COALESCE(project_id::text, '') FROM networks WHERE id = $1 AND "+ownerOrAdmin("project_id", "$2", "$3"),
+		"SELECT name, COALESCE(project_id::text, '') FROM networks WHERE id = $1 AND "+common.OwnerOrAdmin("project_id", "$2", "$3"),
 		networkID, projectID, isAdmin(c),
 	).Scan(&name, &owner)
 
