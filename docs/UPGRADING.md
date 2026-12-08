@@ -283,6 +283,41 @@ no longer start a Redis or set `LIGHTSTACK_REDIS_URL` / `LIGHTSTACK_CACHE_ENABLE
 read either variable, so those stacks never ran with the cache on. To use the cache, set `cache:` in
 the configuration file.
 
+### The usage reports follow upstream
+
+`GET /v2.1/os-simple-tenant-usage` and `GET /v2.1/os-simple-tenant-usage/{project}` (Horizon's
+Overview, `openstack usage list` and `openstack usage show`) now answer as Nova does:
+
+- **Paging, from microversion 2.40.** `limit` (at most 1000) and `marker` are honoured, instances
+  come in project-then-id order, and a full page carries `tenant_usage_links` /
+  `tenant_usages_links`. Before, every request returned every instance, so Horizon's Overview paged
+  forever once a project had an instance. Below 2.40 a report lists at most 1000 instances.
+- **The window.** `start` and `end` are honoured. A report lists the instances launched before
+  `end` and not terminated before `start`, deleted ones included. An instance that never launched is
+  not listed. Without `start` and `end` the window is the time of the request.
+- **The figures.** `hours` is the time inside the window. `total_vcpus_usage`,
+  `total_memory_mb_usage` and `total_local_gb_usage` are vCPU-, MB- and GB-**hours**, no longer plain
+  sums. `flavor` is the flavor's name, `started_at` the launch time, `ended_at` the termination time
+  and `state` the lower-case VM state (`active`, `stopped`, …, `terminated`).
+- **Shapes.** One project's report with nothing in the window answers `{"tenant_usage": {}}`.
+  The every-project report lists each project's instances only with `detailed=1`.
+- **Refusals (`400`).** A window that is not in upstream's formats (`2026-12-08T10:00:00`,
+  optionally with up to six fractional digits, or `2026-12-08 10:00:00.0`), so also any value with
+  `Z` or an offset; `start` not before `end`; a negative or non-numeric `limit`; a marker naming no
+  instance; and, from 2.75, any query parameter the report does not know.
+
+Deleted instances are kept for the reports in a new table, `deleted_instances`, written when an
+instance is deleted and removed with the action records after `nova.instance_action_retention`
+(90 days by default). Instances deleted before the upgrade left nothing behind: they are missing
+from reports of windows that include them, and their ids are unknown markers.
+
+On PostgreSQL, launch times are now written in UTC. A launch time written earlier on a host whose
+zone is not UTC is off by that zone's offset. Containers run in UTC, so the chart and the compose
+stacks are not affected.
+
+There is no setting to keep the old figures. A script that read the totals as plain sums of vCPUs,
+memory and disk has to divide by hours, or read the instances' `vcpus`, `memory_mb` and `local_gb`.
+
 ### Deleting a project keeps its resources
 
 Deleting a project (`openstack project delete`, Identity → Projects in Horizon, `DELETE /v3/projects/{id}`)

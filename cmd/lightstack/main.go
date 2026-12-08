@@ -384,9 +384,9 @@ func main() {
 	// own result, so this catches a crashed guest or one removed out of band. Its own
 	// cancellable context so shutdown can stop it before the pool closes: on the
 	// process context it would keep sweeping against a closing pool.
-	// Runs in EVERY mode, not just real: it owns two sweeps, and only one of them is
-	// hypervisor-dependent. Action-history retention applies to any deployment that
-	// records actions, which is all of them (SPEC-025 FR-042a). The state sweep
+	// Runs in EVERY mode, not just real: it owns three sweeps, and only one of them is
+	// hypervisor-dependent. Action-history and deleted-instance retention apply to any
+	// deployment, which records both (SPEC-025 FR-042a, SPEC-035 FR-017). The state sweep
 	// short-circuits on its own when there is no hypervisor to compare against.
 	stateCtx, stopStateReconciler := context.WithCancel(ctx)
 	stateReconciler := nova.NewStateReconciler(novaService, cfg.Nova.StateReconcileInterval).
