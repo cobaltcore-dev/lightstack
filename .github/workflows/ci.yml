@@ -144,8 +144,11 @@ jobs:
         env:
           LIGHTSTACK_TEST_DB_URL: postgres://lightstack:secret@localhost:5432/lightstack_test?sslmode=disable
 
+      # Package binaries share this PostgreSQL database. Failure-injection table locks
+      # and fixture cleanup must not interfere with another package's deadlines/reads.
+      # Goroutine concurrency inside each test and the race detector remain enabled.
       - name: Run unit tests with race detector
-        run: go test -race -coverprofile=coverage.txt -covermode=atomic $(go list ./... | grep -v '/test/contract' | grep -v '^github.com/cobaltcore-dev/lightstack/internal/database$')
+        run: go test -race -p 1 -coverprofile=coverage.txt -covermode=atomic $(go list ./... | grep -v '/test/contract' | grep -v '^github.com/cobaltcore-dev/lightstack/internal/database$')
         env:
           LIGHTSTACK_TEST_DB_URL: postgres://lightstack:secret@localhost:5432/lightstack_test?sslmode=disable
 
