@@ -235,8 +235,11 @@ pkg/                        # Public/reusable packages
 - Surfaces belonging to the **deployment** rather than to a project — host aggregates, the
   deployment-wide migration list, the aggregate usage report — are administrator-only. They have no
   `project_id` to filter on, so they take a role gate instead of a scoping predicate.
-- Use `common.HasRole` / `common.RoleAdmin` for the role check and `nova.targetInstance` for the
-  server lookup; do not re-implement either.
+- Use `common.HasRole` / `common.RoleAdmin` for the role check, `common.OwnerOrAdmin` for the
+  by-id condition of any other resource, and `nova.targetInstance` for the server lookup; do not
+  re-implement them. A project's deletion leaves its resources (SPEC-035), so these are how an
+  administrator reaches a deleted project's; a token scoped to a deleted or disabled project is
+  refused (`401`) by `ValidateTokenContext`.
 - A security group named by id may be any group the caller can see — an administrator's, any
   project's, as upstream. A group named by name in a server action resolves in the server's project,
   administrators included (constitution register, entry 5).

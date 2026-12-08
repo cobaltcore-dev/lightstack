@@ -697,12 +697,11 @@ func TestValidateTokenRejectsExpired(t *testing.T) {
 	}
 }
 
-// TestValidateTokenDeadScopeOmitsProject: when the token's project row is
-// gone, the validation envelope omits token.project but still renders the
-// user and the roles from the claims. A scoped envelope without a project is
-// rejected by Ceph RGW's parser — the correct outcome for a dead scope —
-// instead of inventing project data the database no longer backs.
-func TestValidateTokenDeadScopeOmitsProject(t *testing.T) {
+// TestValidateTokenDeadScopeIsRefused: once the token's project row is gone, the token no longer
+// validates (401), as upstream Keystone stops validating a deleted project's tokens. A project's
+// deletion leaves its resources (SPEC-035 FR-026), so a token that kept validating could create more
+// in a project that no longer exists; the auth middleware of every service validates the same way.
+func TestValidateTokenDeadScopeIsRefused(t *testing.T) {
 	requireDB(t)
 	seedRGWCompatFixtures(t)
 	ctx := context.Background()
@@ -715,45 +714,17 @@ func TestValidateTokenDeadScopeOmitsProject(t *testing.T) {
 	}
 	tokenString := issue.Header().Get("X-Subject-Token")
 
-	// Delete the project (role assignments first — the FK requires it),
-	// leaving a realistically dead scope. seedRGWCompatFixtures' cleanup is
-	// idempotent against the missing rows.
-	if _, err := testPool.Exec(ctx, "DELETE FROM role_assignments WHERE project_id = $1", rgwCompatProjectID); err != nil {
-		t.Fatalf("delete role assignments: %v", err)
-	}
+	// Delete the project as Keystone does: its role assignments go with it. seedRGWCompatFixtures'
+	// cleanup is idempotent against the missing rows.
 	if _, err := testPool.Exec(ctx, "DELETE FROM projects WHERE id = $1", rgwCompatProjectID); err != nil {
 		t.Fatalf("delete project: %v", err)
 	}
 
-	w := getToken(t, r, tokenString)
-	if w.Code != http.StatusOK {
-		t.Fatalf("GET /v3/auth/tokens: code=%d body=%s", w.Code, w.Body.String())
+	if w := getToken(t, r, tokenString); w.Code != http.StatusUnauthorized {
+		t.Errorf("GET /v3/auth/tokens (deleted project): code=%d body=%s; want 401", w.Code, w.Body.String())
 	}
-	body := decodeValidationBody(t, w)
-
-	if body.Token.Project != nil {
-		t.Errorf("dead scope: token.project = %+v, want the key omitted", *body.Token.Project)
-	}
-	var raw struct {
-		Token map[string]any `json:"token"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
-		t.Fatalf("decode raw validation response: %v", err)
-	}
-	if _, ok := raw.Token["project"]; ok {
-		t.Error("dead scope: validation response carries a project key")
-	}
-	if body.Token.User.ID != rgwCompatSeededAdminID {
-		t.Errorf("dead scope: token.user.id = %q, want the claim's %q", body.Token.User.ID, rgwCompatSeededAdminID)
-	}
-	if len(body.Token.Roles) != 0 {
-		t.Errorf("dead scope: roles = %v, want none — the assignments died with the scope (uniform liveness, fail closed)", body.Token.Roles)
-	}
-	if _, ok := raw.Token["roles"]; ok {
-		t.Error("dead scope: validation response carries a roles key")
-	}
-	if body.Token.ExpiresAt == "" {
-		t.Error("dead scope: token.expires_at missing (mandatory for Ceph RGW)")
+	if rescope := postTokens(t, r, tokenAuthBody(tokenString, rgwCompatProjectID)); rescope.Code != http.StatusUnauthorized {
+		t.Errorf("token re-scope (deleted project): code=%d body=%s; want 401", rescope.Code, rescope.Body.String())
 	}
 }
 
@@ -1145,12 +1116,10 @@ func TestValidateTokenDisabledUserOmitsUser(t *testing.T) {
 	}
 }
 
-// TestValidateTokenDisabledProjectOmitsProject: disabling the scope project
-// takes effect on the validation envelope immediately — the issue paths
-// reject disabled projects with 401, so the live validation fails closed the
-// same way as a deleted project (omit the project key; RGW's parser rejects
-// a scoped token without one). The user and its roles keep rendering.
-func TestValidateTokenDisabledProjectOmitsProject(t *testing.T) {
+// TestValidateTokenDisabledProjectIsRefused: disabling the scope project takes effect on validation
+// immediately — the issue paths reject disabled projects with 401, and so does validation of a token
+// already issued for it, as upstream Keystone's (SPEC-035, as for a deleted project).
+func TestValidateTokenDisabledProjectIsRefused(t *testing.T) {
 	requireDB(t)
 	seedRGWCompatFixtures(t)
 	ctx := context.Background()
@@ -1204,21 +1173,8 @@ func TestValidateTokenDisabledProjectOmitsProject(t *testing.T) {
 		t.Fatalf("disable project: %v", err)
 	}
 
-	w := getToken(t, r, token)
-	if w.Code != http.StatusOK {
-		t.Fatalf("GET /v3/auth/tokens (disabled project): code=%d body=%s", w.Code, w.Body.String())
-	}
-	var raw struct {
-		Token map[string]any `json:"token"`
-	}
-	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
-		t.Fatalf("decode raw validation response: %v", err)
-	}
-	if _, ok := raw.Token["project"]; ok {
-		t.Error("disabled project: validation response carries a project key")
-	}
-	if _, ok := raw.Token["user"]; !ok {
-		t.Error("disabled project: validation response should still carry the (alive) user key")
+	if w := getToken(t, r, token); w.Code != http.StatusUnauthorized {
+		t.Errorf("GET /v3/auth/tokens (disabled project): code=%d body=%s; want 401", w.Code, w.Body.String())
 	}
 }
 

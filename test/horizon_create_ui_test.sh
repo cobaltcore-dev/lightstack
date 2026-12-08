@@ -391,8 +391,10 @@ test_client_paths() {
         print_fail "rule keys absent: ${missing} -> Horizon: KeyError (HTTP 500) + 'Unable to retrieve security groups'"
     fi
 
+    # An administrator's list holds every project's groups (SPEC-033 FR-057), a deleted project's
+    # included (SPEC-035), so each must name its own project, not necessarily the caller's.
     print_test "Neutron security groups carry project scope"
-    if echo "$BODY" | jq -e --arg p "$PROJECT_ID" '[.security_groups[] | select(.project_id != $p or .tenant_id != $p)] | length == 0' >/dev/null 2>&1; then
+    if echo "$BODY" | jq -e '[.security_groups[] | select((.project_id // "") == "" or .project_id != .tenant_id)] | length == 0' >/dev/null 2>&1; then
         print_pass "every security group reports project_id and tenant_id"
     else
         print_fail "a security group is missing project_id/tenant_id"

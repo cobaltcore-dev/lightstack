@@ -72,8 +72,9 @@ func TestBaselineEquivalencePostgres(t *testing.T) {
 	historyURL := scratchPostgres(t, admin, "lightstack_eq_history_"+suffix)
 	baselineURL := scratchPostgres(t, admin, "lightstack_eq_baseline_"+suffix)
 	migrateFolderNoChecks(t, historyURL, os.DirFS(preSquashDir), 0)
-	if err := MigrateUp(baselineURL, "../../migrations"); err != nil {
-		t.Fatalf("migrate from the baseline: %v", err)
+	// The baseline alone: later migrations, released or open, are not the history's to match.
+	if err := MigrateToVersion(baselineURL, "../../migrations", 1); err != nil {
+		t.Fatalf("migrate to the baseline: %v", err)
 	}
 	history, baseline := introspectURL(t, ctx, historyURL), introspectURL(t, ctx, baselineURL)
 
@@ -111,8 +112,9 @@ func TestBaselineEquivalenceSQLite(t *testing.T) {
 	dir := t.TempDir()
 	historyPath, baselinePath := filepath.Join(dir, "history.db"), filepath.Join(dir, "baseline.db")
 	migrateFolderNoChecks(t, "sqlite://"+historyPath, dropBelow(os.DirFS(preSquashDir), 73), 0)
-	if err := MigrateUp("sqlite://"+baselinePath, "../../migrations"); err != nil {
-		t.Fatalf("migrate from the baseline: %v", err)
+	// The baseline alone: later migrations, released or open, are not the history's to match.
+	if err := MigrateToVersion("sqlite://"+baselinePath, "../../migrations", 1); err != nil {
+		t.Fatalf("migrate to the baseline: %v", err)
 	}
 	historyModel, err := sqliteModel(ctx, openSQLiteFile(t, ctx, historyPath), source)
 	if err != nil {

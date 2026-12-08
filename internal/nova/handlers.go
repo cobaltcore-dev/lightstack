@@ -488,6 +488,7 @@ func (svc *Service) RegisterRoutes(r *gin.RouterGroup) {
 		// Quotas
 		v21.GET("/os-quota-sets/:id", svc.GetQuotaSet)
 		v21.PUT("/os-quota-sets/:id", svc.UpdateQuotaSet)
+		v21.DELETE("/os-quota-sets/:id", svc.DeleteQuotaSet)
 		v21.GET("/os-quota-sets/:id/defaults", svc.GetQuotaSetDefaults)
 		v21.GET("/os-quota-sets/:id/detail", svc.GetQuotaSetDetail)
 

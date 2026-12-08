@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cobaltcore-dev/lightstack/internal/database/dbtest"
 	"github.com/google/uuid"
 )
 
@@ -88,7 +89,8 @@ func newGlanceVisibilityFixture(t *testing.T) glanceVisibilityFixture {
 			_, _ = testPool.Exec(ctx, `DELETE FROM image_members WHERE image_id = $1`, id)
 			_, _ = testPool.Exec(ctx, `DELETE FROM images WHERE id = $1`, id)
 		}
-		_, _ = testPool.Exec(ctx, `DELETE FROM projects WHERE id IN ($1, $2)`, f.caller, f.owner)
+		dbtest.DeleteProject(t, testPool, f.caller)
+		dbtest.DeleteProject(t, testPool, f.owner)
 	})
 	return f
 }

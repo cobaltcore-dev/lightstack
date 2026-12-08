@@ -111,7 +111,7 @@ func (svc *Service) ListFloatingIPs(c *gin.Context) {
 		var markerCreatedAt time.Time
 		var markerID string
 		err := svc.pool.QueryRow(c.Request.Context(),
-			"SELECT created_at, id FROM floating_ips WHERE id = $1 AND "+ownerOrAdmin("project_id", "$2", "$3"),
+			"SELECT created_at, id FROM floating_ips WHERE id = $1 AND "+common.OwnerOrAdmin("project_id", "$2", "$3"),
 			marker, projectID, isAdmin(c),
 		).Scan(&markerCreatedAt, &markerID)
 		if err == nil {
@@ -379,7 +379,7 @@ func (svc *Service) GetFloatingIP(c *gin.Context) {
 		       fixed_ip_address, port_id, router_id, status, description,
 		       created_at, updated_at
 		FROM floating_ips
-		WHERE ((id::text = $1 AND `+ownerOrAdmin("project_id", "$2", "$3")+`) OR (floating_ip_address = $1 AND project_id = $2))
+		WHERE ((id::text = $1 AND `+common.OwnerOrAdmin("project_id", "$2", "$3")+`) OR (floating_ip_address = $1 AND project_id = $2))
 		LIMIT 1
 	`, floatingIPID, projectID, isAdmin(c)).Scan(&fip.ID, &fip.ProjectID, &fip.FloatingNetworkID, &fip.FloatingIPAddress,
 		&fixedIP, &portID, &routerID, &fip.Status, &description, &fip.CreatedAt, &fip.UpdatedAt)
@@ -520,7 +520,7 @@ func (svc *Service) UpdateFloatingIP(c *gin.Context) {
 			// The floating IP's network and address, read unlocked: neither ever changes.
 			var current string
 			err := tx.QueryRow(ctx, "SELECT floating_network_id::text, floating_ip_address FROM floating_ips WHERE id::text = $1 AND "+
-				ownerOrAdmin("project_id", "$2", "$3"), floatingIPID, projectID, admin).Scan(&network, &current)
+				common.OwnerOrAdmin("project_id", "$2", "$3"), floatingIPID, projectID, admin).Scan(&network, &current)
 			if errors.Is(err, database.ErrNoRows) {
 				return common.NewNotFoundError("floating IP")
 			}
@@ -547,7 +547,7 @@ func (svc *Service) UpdateFloatingIP(c *gin.Context) {
 		}
 		err := tx.QueryRow(ctx, `
 			SELECT id::text, floating_ip_address, floating_network_id::text, port_id::text, fixed_ip_address, router_id::text, COALESCE(status, '')
-			FROM floating_ips WHERE id::text = $1 AND `+ownerOrAdmin("project_id", "$2", "$3")+` FOR UPDATE`, floatingIPID, projectID, admin,
+			FROM floating_ips WHERE id::text = $1 AND `+common.OwnerOrAdmin("project_id", "$2", "$3")+` FOR UPDATE`, floatingIPID, projectID, admin,
 		).Scan(&id, &address, &network, &old.port, &old.fixed, &old.router, &old.status)
 		if errors.Is(err, database.ErrNoRows) {
 			return common.NewNotFoundError("floating IP")
@@ -731,7 +731,7 @@ func (svc *Service) DeleteFloatingIP(c *gin.Context) {
 		err := tx.QueryRow(ctx, `
 			SELECT id::text, floating_ip_address, project_id::text, floating_network_id::text, fixed_ip_address,
 			       port_id::text, router_id::text, COALESCE(status, ''), description, created_at, updated_at
-			FROM floating_ips WHERE id::text = $1 AND `+ownerOrAdmin("project_id", "$2", "$3")+` FOR UPDATE`, floatingIPID, projectID, isAdmin(c),
+			FROM floating_ips WHERE id::text = $1 AND `+common.OwnerOrAdmin("project_id", "$2", "$3")+` FOR UPDATE`, floatingIPID, projectID, isAdmin(c),
 		).Scan(&row.id, &row.address, &row.project, &row.network, &row.fixed, &row.port, &row.router,
 			&row.status, &row.descr, &row.created, &row.updated)
 		if errors.Is(err, database.ErrNoRows) {
@@ -795,7 +795,7 @@ func readPortForwardings(ctx context.Context, tx database.Tx, floatingIPID strin
 
 // restoreFloatingIP puts a deleted floating IP and its port forwardings back, every column as it was.
 // What other requests deleted meanwhile is applied as the foreign keys would have applied it
-// (research R20): without its project or network nothing comes back; without its port it comes back
+// (research R20): without its network nothing comes back; without its port it comes back
 // unassociated, as a port's deletion leaves a floating IP; without its router, without one; a port
 // forwarding whose internal port is gone stays deleted; and an address something holds again — a
 // floating IP, a port — keeps it deleted, since that later change stays: the
@@ -813,17 +813,11 @@ func (svc *Service) restoreFloatingIP(ctx context.Context, row floatingIPRecord,
 			err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM "+table+" WHERE id::text = $1)", id.String).Scan(&ok)
 			return ok, err
 		}
-		for _, owner := range []struct {
-			table string
-			id    sql.NullString
-		}{{"projects", row.project}, {"networks", row.network}} {
-			ok, err := exists(owner.table, owner.id)
-			if err != nil {
-				return err
-			}
-			if owner.id.Valid && !ok {
-				return nil // its project or network is gone: the floating IP would have gone with it
-			}
+		// Its project may be gone: a project's deletion leaves its floating IPs (SPEC-035 FR-026).
+		if ok, err := exists("networks", row.network); err != nil {
+			return err
+		} else if row.network.Valid && !ok {
+			return nil // its network is gone: the floating IP would have gone with it
 		}
 		// The association first, its port and router locked before the address's subnet, as a create
 		// locks them (SPEC-033 T313).

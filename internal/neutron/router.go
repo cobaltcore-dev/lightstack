@@ -109,7 +109,7 @@ func (svc *Service) ListRouters(c *gin.Context) {
 		var markerCreatedAt time.Time
 		var markerID string
 		err := svc.pool.QueryRow(c.Request.Context(),
-			"SELECT created_at, id FROM routers WHERE id = $1 AND "+ownerOrAdmin("project_id", "$2", "$3"),
+			"SELECT created_at, id FROM routers WHERE id = $1 AND "+common.OwnerOrAdmin("project_id", "$2", "$3"),
 			marker, projectID, isAdmin(c),
 		).Scan(&markerCreatedAt, &markerID)
 		if err == nil {
@@ -208,7 +208,8 @@ func renderRouter(r Router, port *gatewayPort) gin.H {
 }
 
 // readRouterView reads a router by id or name, with its gateway port, for a response: by id a router
-// of projectID, or of any project for an administrator (SPEC-033 FR-057); by name one of projectID.
+// of projectID, or of any project for an administrator (SPEC-033 FR-057); by name one of projectID. An
+// id match wins, so a router named after another's id cannot stand in for it.
 func (svc *Service) readRouterView(ctx context.Context, routerID, projectID string, admin bool) (gin.H, error) {
 	var r Router
 	var gatewayInfo sql.NullString
@@ -218,7 +219,8 @@ func (svc *Service) readRouterView(ctx context.Context, routerID, projectID stri
 		SELECT id, name, project_id, admin_state_up, status, external_gateway_info,
 		       distributed, ha, created_at, updated_at
 		FROM routers
-		WHERE ((id::text = $1 AND `+ownerOrAdmin("project_id", "$2", "$3")+`) OR (name = $1 AND project_id = $2))
+		WHERE ((id::text = $1 AND `+common.OwnerOrAdmin("project_id", "$2", "$3")+`) OR (name = $1 AND project_id = $2))
+		ORDER BY (id::text = $1) DESC
 		LIMIT 1
 	`, routerID, projectID, admin).Scan(&r.ID, &r.Name, &r.ProjectID, &r.AdminStateUp, &r.Status,
 		&gatewayInfo, &r.Distributed, &r.HA, &r.CreatedAt, &r.UpdatedAt); err != nil {
@@ -437,7 +439,7 @@ func (svc *Service) UpdateRouter(c *gin.Context) {
 // administrator. A router deleted since it was authorised is not found.
 func lockRouter(ctx context.Context, tx database.Tx, id, projectID string, admin bool) error {
 	var locked string
-	err := tx.QueryRow(ctx, "SELECT id::text FROM routers WHERE id::text = $1 AND "+ownerOrAdmin("project_id", "$2", "$3")+" FOR UPDATE",
+	err := tx.QueryRow(ctx, "SELECT id::text FROM routers WHERE id::text = $1 AND "+common.OwnerOrAdmin("project_id", "$2", "$3")+" FOR UPDATE",
 		id, projectID, admin).Scan(&locked)
 	if errors.Is(err, database.ErrNoRows) {
 		return common.NewNotFoundError("router")
@@ -812,7 +814,7 @@ type portJoin struct{ before, after common.FixedIPs }
 func addInterfaceRecords(ctx context.Context, tx database.Tx, a interfaceAdd) (routerInterface, error) {
 	var routerProject *string
 	err := tx.QueryRow(ctx, "SELECT id::text, project_id::text FROM routers WHERE id::text = $1 AND "+
-		ownerOrAdmin("project_id", "$2", "$3")+" FOR UPDATE", a.router, a.caller, a.admin).Scan(&a.router, &routerProject)
+		common.OwnerOrAdmin("project_id", "$2", "$3")+" FOR UPDATE", a.router, a.caller, a.admin).Scan(&a.router, &routerProject)
 	if errors.Is(err, database.ErrNoRows) {
 		return routerInterface{}, common.NewNotFoundError("router")
 	}
@@ -925,7 +927,7 @@ func takeInterfacePort(ctx context.Context, tx database.Tx, a interfaceAdd) (rou
 	var device *string
 	var fixed common.FixedIPs
 	err := tx.QueryRow(ctx, "SELECT id::text, network_id::text, device_id, device_owner, fixed_ips FROM ports WHERE id::text = $1 AND "+
-		ownerOrAdmin("project_id", "$2", "$3")+" FOR UPDATE", a.port, a.caller, a.admin,
+		common.OwnerOrAdmin("project_id", "$2", "$3")+" FOR UPDATE", a.port, a.caller, a.admin,
 	).Scan(&added.port, &network, &device, &added.previousOwner, &fixed)
 	if errors.Is(err, database.ErrNoRows) {
 		return added, common.NewNotFoundError("port")
@@ -1246,7 +1248,7 @@ func takeSubnetOffPort(ctx context.Context, tx database.Tx, routerID, portID, su
 func (svc *Service) resolveRouter(c *gin.Context, routerID, projectID string) (string, bool) {
 	var id string
 	err := svc.pool.QueryRow(c.Request.Context(),
-		"SELECT id::text FROM routers WHERE id::text = $1 AND "+ownerOrAdmin("project_id", "$2", "$3"),
+		"SELECT id::text FROM routers WHERE id::text = $1 AND "+common.OwnerOrAdmin("project_id", "$2", "$3"),
 		routerID, projectID, isAdmin(c),
 	).Scan(&id)
 	if errors.Is(err, database.ErrNoRows) {

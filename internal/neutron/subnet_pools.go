@@ -320,7 +320,7 @@ func (svc *Service) UpdateSubnetPool(c *gin.Context) {
 	u.Set("updated_at", time.Now())
 
 	query := "UPDATE subnet_pools SET " + u.Assignments() +
-		" WHERE id = " + u.Arg(poolID) + " AND " + ownerOrAdmin("project_id", u.Arg(projectID), u.Arg(isAdmin(c)))
+		" WHERE id = " + u.Arg(poolID) + " AND " + common.OwnerOrAdmin("project_id", u.Arg(projectID), u.Arg(isAdmin(c)))
 
 	result, err := svc.pool.Exec(c.Request.Context(), query, u.Args()...)
 	if err != nil {
@@ -345,7 +345,7 @@ func (svc *Service) DeleteSubnetPool(c *gin.Context) {
 
 	result, err := svc.pool.Exec(c.Request.Context(), `
 		DELETE FROM subnet_pools
-		WHERE id = $1 AND `+ownerOrAdmin("project_id", "$2", "$3")+`
+		WHERE id = $1 AND `+common.OwnerOrAdmin("project_id", "$2", "$3")+`
 	`, poolID, projectID, isAdmin(c))
 
 	if err != nil {

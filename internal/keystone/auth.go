@@ -715,8 +715,8 @@ func (s *AuthService) BuildTokenResponse(ctx context.Context, claims *TokenClaim
 	// User: id/name/domain from the live row, exactly like the issue paths.
 	// A deleted user omits the key entirely — mirroring the dead-scope
 	// handling below: RGW's envelope parser requires a user, so the token is
-	// dead for it. (Lightstack's own API middleware validates the JWT
-	// signature and expiry only; that contract is unchanged.)
+	// dead for it. (A token whose project is gone or disabled never gets here:
+	// ValidateTokenContext refuses it, for every service's middleware too.)
 	var userDomainID string
 	var userEnabled bool
 	err := s.pool.QueryRow(ctx,
@@ -880,10 +880,32 @@ func (s *AuthService) ValidateTokenContext(ctx context.Context, tokenString stri
 		if revoked {
 			return nil, common.NewUnauthorizedError("token has been revoked")
 		}
+		if err := s.requireLiveProject(ctx, claims.ProjectID); err != nil {
+			return nil, err
+		}
 		return claims, nil
 	}
 
 	return nil, common.NewUnauthorizedError("invalid token claims")
+}
+
+// requireLiveProject refuses a project-scoped token once its project is deleted or disabled, as
+// upstream Keystone stops validating it. A project's deletion leaves its resources (SPEC-035 FR-026),
+// so nothing else would stop the token from creating more in a project that no longer exists.
+func (s *AuthService) requireLiveProject(ctx context.Context, projectID string) error {
+	if s.pool == nil || projectID == "" {
+		return nil
+	}
+	var enabled bool
+	err := s.pool.QueryRow(ctx, `SELECT COALESCE(enabled, true) FROM projects WHERE id = $1`, projectID).Scan(&enabled)
+	if errors.Is(err, database.ErrNoRows) || (err == nil && !enabled) {
+		return common.NewUnauthorizedError("the token's project no longer exists or is disabled")
+	}
+	if err != nil {
+		log.Error().Err(err).Str("project_id", projectID).Msg("failed to check the token's project")
+		return common.NewServiceUnavailableError("token validation is temporarily unavailable")
+	}
+	return nil
 }
 
 func (s *AuthService) tokenIsRevoked(ctx context.Context, tokenString string) (bool, error) {

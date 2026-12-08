@@ -20,7 +20,7 @@ func TestListingsAreNotCappedByDefault(t *testing.T) {
 	requireDB(t)
 	ctx := context.Background()
 	const count = 1001
-	project := createTestProject(t, "spec020-page-size") // deleting it cascades every row below
+	project := createTestProject(t, "spec020-page-size") // its cleanup removes every row below
 
 	var netID string
 	if err := testPool.QueryRow(ctx,

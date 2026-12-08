@@ -113,7 +113,7 @@ func (svc *Service) GetRBACPolicy(c *gin.Context) {
 	err := svc.pool.QueryRow(c.Request.Context(), `
 		SELECT project_id, object_type, object_id, target_tenant, action
 		FROM rbac_policies
-		WHERE id = $1 AND `+ownerOrAdmin("project_id", "$2", "$3")+`
+		WHERE id = $1 AND `+common.OwnerOrAdmin("project_id", "$2", "$3")+`
 	`, policyID, projectID, isAdmin(c)).Scan(&projectID, &objectType, &objectID, &targetTenant, &action)
 
 	if err != nil {
@@ -165,7 +165,7 @@ func (svc *Service) UpdateRBACPolicy(c *gin.Context) {
 	u.Set("updated_at", time.Now())
 
 	query := "UPDATE rbac_policies SET " + u.Assignments() +
-		" WHERE id = " + u.Arg(policyID) + " AND " + ownerOrAdmin("project_id", u.Arg(projectID), u.Arg(isAdmin(c)))
+		" WHERE id = " + u.Arg(policyID) + " AND " + common.OwnerOrAdmin("project_id", u.Arg(projectID), u.Arg(isAdmin(c)))
 
 	_, err := svc.pool.Exec(c.Request.Context(), query, u.Args()...)
 
@@ -185,7 +185,7 @@ func (svc *Service) DeleteRBACPolicy(c *gin.Context) {
 	projectID := c.GetString("project_id")
 
 	result, err := svc.pool.Exec(c.Request.Context(),
-		"DELETE FROM rbac_policies WHERE id = $1 AND "+ownerOrAdmin("project_id", "$2", "$3"),
+		"DELETE FROM rbac_policies WHERE id = $1 AND "+common.OwnerOrAdmin("project_id", "$2", "$3"),
 		policyID, projectID, isAdmin(c),
 	)
 
