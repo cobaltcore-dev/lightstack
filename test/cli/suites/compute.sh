@@ -600,11 +600,15 @@ _cp_server_ensure "$S"
 osc usage list
 assert_rc 0
 assert_jq_type '.' array
-# This case owns one ACTIVE server so both the aggregate row and its server
-# count have to reflect real instance usage; an empty result cannot pass.
+# This case owns one ACTIVE server, so the aggregate row has to reflect real
+# instance usage; an empty result cannot pass. The usage is read from the
+# totals, not from "Servers": OSC sends detailed=True, and Nova lists a
+# project's instances only for detailed=1 (Flamingo simple_tenant_usage,
+# _get_datetime_range), so against Nova the column is empty too (SPEC-035
+# FR-019).
 assert_jq_gt 'length' 0
 assert_jq 'all(.[]; (.Project | type) == "string")' "true"
-assert_jq 'any(.[]; (.["Servers"] // 0) > 0)' "true"
+assert_jq 'any(.[]; (.["CPU Hours"] // 0) > 0)' "true"
 _cp_server_purge "$S"
 t_end
 

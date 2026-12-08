@@ -1543,14 +1543,16 @@ func (svc *Service) CreateServer(c *gin.Context) {
 				Dur("duration", time.Since(libvirtStart)).
 				Msg("VM created successfully via libvirt")
 
-			// Update instance with libvirt UUID
+			// Update instance with libvirt UUID. One clock, in UTC: the usage report compares the
+			// launch time with UTC windows (SPEC-035 research R6).
 			dbCtx, dbCancel := context.WithTimeout(svc.ctx, 5*time.Second)
 			defer dbCancel()
+			now := time.Now().UTC()
 			if _, err := svc.pool.Exec(dbCtx, `
 				UPDATE instances
-				SET status = $1, power_state = $2, libvirt_domain_id = $3, launched_at = $4, updated_at = $5
-				WHERE id = $6
-			`, "ACTIVE", 1, libvirtUUID, time.Now(), time.Now(), instanceID); err != nil {
+				SET status = $1, power_state = $2, libvirt_domain_id = $3, launched_at = $4, updated_at = $4
+				WHERE id = $5
+			`, "ACTIVE", 1, libvirtUUID, now, instanceID); err != nil {
 				log.Error().Err(err).Str("instance_id", instanceID).Str("libvirt_uuid", libvirtUUID).Msg("failed to mark instance ACTIVE after libvirt create")
 			}
 		}()
@@ -1561,10 +1563,11 @@ func (svc *Service) CreateServer(c *gin.Context) {
 		svc.markInstanceError(instanceID, faultHypervisorNotReady)
 	} else {
 		logger.Debug().Msg("Stub mode: skipping libvirt VM creation")
-		// In stub mode, immediately set instance to ACTIVE so Terraform polling succeeds
+		// In stub mode, immediately set instance to ACTIVE so Terraform polling succeeds. The launch
+		// time is UTC, as the usage report compares it with UTC windows (SPEC-035 research R6).
 		if _, err := svc.pool.Exec(c.Request.Context(), `
-			UPDATE instances SET status = $1, power_state = $2, launched_at = $3, updated_at = $4 WHERE id = $5
-		`, "ACTIVE", 1, time.Now(), time.Now(), instanceID); err != nil {
+			UPDATE instances SET status = $1, power_state = $2, launched_at = $3, updated_at = $3 WHERE id = $4
+		`, "ACTIVE", 1, time.Now().UTC(), instanceID); err != nil {
 			log.Error().Err(err).Str("instance_id", instanceID).Msg("failed to mark stub instance ACTIVE")
 		}
 	}
@@ -2385,8 +2388,9 @@ type deletedServer struct {
 // deleteServerRecords deletes a server's records in its deletion's transaction: the instance first,
 // then its ports in id order, the order every change to a server's ports takes them in (SPEC-033
 // research R3, R25); its volumes released, or deleted on termination; the floating IPs of the ports
-// its boot made disassociated (FR-008d); those ports deleted and the ones attached by id detached; and
-// the instance row. No row means a concurrent deletion won: 404, upstream's answer.
+// its boot made disassociated (FR-008d); those ports deleted and the ones attached by id detached; the
+// usage reports' record of it written (SPEC-035 FR-017); and the instance row. No row means a
+// concurrent deletion won: 404, upstream's answer.
 func deleteServerRecords(ctx context.Context, tx database.Tx, instanceID, projectID string) (deletedServer, error) {
 	var deleted deletedServer
 	var one int
@@ -2411,6 +2415,15 @@ func deleteServerRecords(ctx context.Context, tx database.Tx, instanceID, projec
 	}
 	if err := releaseServerPortRecords(ctx, tx, instanceID); err != nil {
 		return deleted, err
+	}
+	// What the usage reports keep of the server, written with its deletion so the two commit or roll
+	// back together (SPEC-035 FR-017). Termination is UTC, as the reports compare it with UTC windows.
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO deleted_instances (id, project_id, name, flavor_name, vcpus, memory_mb, local_gb, launched_at, terminated_at)
+		SELECT i.id, i.project_id, i.name, f.name, f.vcpus, f.ram_mb, f.disk_gb, i.launched_at, $2
+		  FROM instances i LEFT JOIN flavors f ON f.id = i.flavor_id
+		 WHERE i.id = $1`, instanceID, time.Now().UTC()); err != nil {
+		return deleted, fmt.Errorf("record deleted instance: %w", err)
 	}
 	// By its resolved id alone: matching the name too would also delete a server named after this
 	// one's id, and leave its ports and attachments behind.

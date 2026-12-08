@@ -122,3 +122,28 @@ func TestDeletingAServerKeepsItsActionHistory(t *testing.T) {
 		t.Error("deleting a server deleted its action history; upstream retains it, and so must Lightstack (FR-042)")
 	}
 }
+
+// TestReclaimDeletedInstances (SPEC-035 FR-017, clarification Q5): a deleted server's deleted-instance
+// record is reclaimed by the action records' retention, counted from its termination; a retention of
+// 0 keeps every record, as it keeps action records.
+func TestReclaimDeletedInstances(t *testing.T) {
+	requireDB(t)
+	svc, _, _ := newLifecycleService(t)
+	project := usageProject(t)
+	now := time.Now().UTC()
+	old := insertDeletedInstance(t, project, "old", true, ptr(now.Add(-3*time.Hour)), now.Add(-2*time.Hour))
+	recent := insertDeletedInstance(t, project, "recent", true, ptr(now.Add(-2*time.Hour)), now.Add(-time.Minute))
+
+	NewStateReconciler(svc, time.Minute).reclaimDeletedInstances(context.Background())
+	if !deletedInstanceExists(t, old) || !deletedInstanceExists(t, recent) {
+		t.Fatal("records were reclaimed with retention unset; that must be an explicit choice")
+	}
+
+	NewStateReconciler(svc, time.Minute).WithActionRetention(time.Hour).reclaimDeletedInstances(context.Background())
+	if deletedInstanceExists(t, old) {
+		t.Error("a record terminated two hours ago survived a one-hour retention")
+	}
+	if !deletedInstanceExists(t, recent) {
+		t.Error("a record terminated a minute ago was reclaimed under a one-hour retention")
+	}
+}

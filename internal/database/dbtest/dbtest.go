@@ -410,13 +410,14 @@ func Concurrently(n int, fn func(i int)) {
 }
 
 // projectOwnedTables are the tables whose rows carry a project's id but do not go when the project
-// does (SPEC-035 FR-026), children before the tables they reference, then a server's action records.
+// does (SPEC-035 FR-026), children before the tables they reference, then what records a deleted
+// server.
 var projectOwnedTables = []string{
 	"port_forwardings", "floating_ips", "ports", "subnets", "routers", "networks",
 	"security_groups", "subnet_pools", "address_scopes",
 	"snapshots", "volumes", "volume_groups",
 	"instances", "server_groups", "images", "quotas",
-	"instance_actions",
+	"deleted_instances", "instance_actions",
 }
 
 // DeleteProject removes a test's project and everything it owns. A project's deletion leaves its

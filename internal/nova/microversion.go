@@ -82,6 +82,14 @@ var microversionDeletedInstanceActions = microversion{2, 21}
 // image is identified by the Location header alone.
 var microversionCreateImageID = microversion{2, 45}
 
+// microversionUsagePaging is the version from which upstream pages os-simple-tenant-usage:
+// limit and marker are read and a full page carries a next link.
+var microversionUsagePaging = microversion{2, 40}
+
+// microversionStrictQuery is the version from which upstream's os-simple-tenant-usage refuses a
+// query parameter its schema does not name.
+var microversionStrictQuery = microversion{2, 75}
+
 // negotiatedVersionString returns the bare version the caller asked for, or "" if it did
 // not negotiate.
 //
