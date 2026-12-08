@@ -29,7 +29,7 @@ type floatingPort struct {
 // portFixedIP locks a port of the caller's project, of any project for an administrator (SPEC-033
 // FR-058), and reads the fixed IP a floating IP reaches on it (withFixedIP).
 func portFixedIP(ctx context.Context, q subnetQuerier, caller callerScope, portID, requested string) (floatingPort, error) {
-	query := "SELECT network_id::text, fixed_ips FROM ports WHERE id::text = $1 AND " + ownerOrAdmin("project_id", "$2", "$3") + " FOR UPDATE"
+	query := "SELECT network_id::text, fixed_ips FROM ports WHERE id::text = $1 AND " + common.OwnerOrAdmin("project_id", "$2", "$3") + " FOR UPDATE"
 	p := floatingPort{id: portID}
 	var fixed common.FixedIPs
 	err := q.QueryRow(ctx, query, portID, caller.project, caller.admin).Scan(&p.networkID, &fixed)

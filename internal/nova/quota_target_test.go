@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/cobaltcore-dev/lightstack/internal/database/dbtest"
 )
 
 // SPEC-020 SC-007, extended to Nova: a quota target that does not exist is a 404.
@@ -83,8 +85,7 @@ func TestNovaQuotaWriteTargetMatchesRead(t *testing.T) {
 		t.Fatalf("create caller project: %v", err)
 	}
 	t.Cleanup(func() {
-		testPool.Exec(ctx, //nolint:errcheck // best-effort fixture cleanup; cascades to quotas
-			"DELETE FROM projects WHERE id = $1", caller)
+		dbtest.DeleteProject(t, testPool, caller)
 	})
 	namedDefaultLimit := func() int {
 		t.Helper()

@@ -332,8 +332,8 @@ func (s *AuthService) AuthenticatePassword(ctx context.Context, req *AuthRequest
 			return nil, "", fmt.Errorf("database error: %w", err)
 		}
 
-		if !proj.Enabled {
-			return nil, "", common.NewUnauthorizedError("project is disabled")
+		if err := s.requireLiveProject(ctx, proj.ID); err != nil {
+			return nil, "", err
 		}
 
 		projectID = proj.ID
@@ -537,8 +537,8 @@ func (s *AuthService) AuthenticateToken(ctx context.Context, req *AuthRequest, r
 			return nil, "", fmt.Errorf("database error: %w", err)
 		}
 
-		if !proj.Enabled {
-			return nil, "", common.NewUnauthorizedError("project is disabled")
+		if err := s.requireLiveProject(ctx, proj.ID); err != nil {
+			return nil, "", err
 		}
 
 		projectID = proj.ID
@@ -715,8 +715,8 @@ func (s *AuthService) BuildTokenResponse(ctx context.Context, claims *TokenClaim
 	// User: id/name/domain from the live row, exactly like the issue paths.
 	// A deleted user omits the key entirely — mirroring the dead-scope
 	// handling below: RGW's envelope parser requires a user, so the token is
-	// dead for it. (Lightstack's own API middleware validates the JWT
-	// signature and expiry only; that contract is unchanged.)
+	// dead for it. (A token whose project is gone or disabled never gets here:
+	// ValidateTokenContext refuses it, for every service's middleware too.)
 	var userDomainID string
 	var userEnabled bool
 	err := s.pool.QueryRow(ctx,
@@ -880,10 +880,42 @@ func (s *AuthService) ValidateTokenContext(ctx context.Context, tokenString stri
 		if revoked {
 			return nil, common.NewUnauthorizedError("token has been revoked")
 		}
+		if err := s.requireLiveProject(ctx, claims.ProjectID); err != nil {
+			return nil, err
+		}
 		return claims, nil
 	}
 
 	return nil, common.NewUnauthorizedError("invalid token claims")
+}
+
+// requireLiveProject refuses a project scope whose project or domain is deleted or disabled: the
+// issue paths refuse to scope a token to it, and validation stops accepting a token already scoped
+// to it, as upstream Keystone does. A project's deletion leaves its resources (SPEC-035 FR-026), so
+// nothing else would stop the token from creating more in a dead scope.
+func (s *AuthService) requireLiveProject(ctx context.Context, projectID string) error {
+	if s.pool == nil || projectID == "" {
+		return nil
+	}
+	var projectEnabled, domainEnabled bool
+	// Legacy projects may have no domain; a domain assigned to a project must exist and be enabled.
+	err := s.pool.QueryRow(ctx, `
+		SELECT COALESCE(p.enabled, true),
+		       (p.domain_id IS NULL OR (d.id IS NOT NULL AND COALESCE(d.enabled, true)))
+		FROM projects p
+		LEFT JOIN domains d ON d.id = p.domain_id
+		WHERE p.id = $1`, projectID).Scan(&projectEnabled, &domainEnabled)
+	if errors.Is(err, database.ErrNoRows) || (err == nil && !projectEnabled) {
+		return common.NewUnauthorizedError("the project no longer exists or is disabled")
+	}
+	if err != nil {
+		log.Error().Err(err).Str("project_id", projectID).Msg("failed to check the project scope")
+		return common.NewServiceUnavailableError("the project check is temporarily unavailable")
+	}
+	if !domainEnabled {
+		return common.NewUnauthorizedError("the project's domain no longer exists or is disabled")
+	}
+	return nil
 }
 
 func (s *AuthService) tokenIsRevoked(ctx context.Context, tokenString string) (bool, error) {

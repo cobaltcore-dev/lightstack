@@ -90,6 +90,7 @@ func assertPreSquashRefusal(t *testing.T, name string, err error) {
 
 func TestDatabaseState(t *testing.T) {
 	const migrations = "../../migrations"
+	newest := newestMigration(t)
 
 	t.Run("fresh", func(t *testing.T) {
 		url, _ := freshDatabase(t, "lightstack_state_fresh")
@@ -113,8 +114,8 @@ func TestDatabaseState(t *testing.T) {
 		if err := MigrateUp(url, migrations); err != nil {
 			t.Fatalf("MigrateUp on a missing file: %v", err)
 		}
-		if state, version, _ := inspectState(t, url); state != StateCurrent || version != 1 {
-			t.Fatalf("after MigrateUp: state %v at %d; want current at 1", state, version)
+		if state, version, _ := inspectState(t, url); state != StateCurrent || version != uint64(newest) {
+			t.Fatalf("after MigrateUp: state %v at %d; want current at %d", state, version, newest)
 		}
 	})
 
@@ -123,12 +124,12 @@ func TestDatabaseState(t *testing.T) {
 		if err := MigrateUp(url, migrations); err != nil {
 			t.Fatal(err)
 		}
-		if state, version, dirty := inspectState(t, url); state != StateCurrent || version != 1 || dirty {
-			t.Fatalf("state %v at %d (dirty %v); want current at 1", state, version, dirty)
+		if state, version, dirty := inspectState(t, url); state != StateCurrent || version != uint64(newest) || dirty {
+			t.Fatalf("state %v at %d (dirty %v); want current at %d", state, version, dirty, newest)
 		}
 		info, err := GetMigrationStatus(url, migrations)
-		if err != nil || info.Version != 1 {
-			t.Fatalf("GetMigrationStatus = %+v, %v; want current at 1", info, err)
+		if err != nil || info.Version != newest {
+			t.Fatalf("GetMigrationStatus = %+v, %v; want current at %d", info, err, newest)
 		}
 	})
 
@@ -258,8 +259,8 @@ func TestDatabaseState(t *testing.T) {
 			if err := MigrateReset(url, migrations); err != nil {
 				t.Fatalf("MigrateReset on a pre-squash database: %v", err)
 			}
-			if state, version, _ := inspectState(t, url); state != StateCurrent || version != 1 {
-				t.Fatalf("after reset: state %v at %d; want current at 1", state, version)
+			if state, version, _ := inspectState(t, url); state != StateCurrent || version != uint64(newest) {
+				t.Fatalf("after reset: state %v at %d; want current at %d", state, version, newest)
 			}
 		})
 	}

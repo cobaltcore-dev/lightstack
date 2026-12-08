@@ -11,21 +11,26 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-// ListServerGroups handles GET /v2.1/os-server-groups
+// ListServerGroups handles GET /v2.1/os-server-groups: the caller's project's groups, or every
+// project's for an administrator asking with all_projects, as upstream's; a non-administrator's
+// all_projects is ignored. A deleted project's groups are found this way (SPEC-035 FR-027).
 func (svc *Service) ListServerGroups(c *gin.Context) {
 	projectID := c.GetString("project_id")
+	all := common.QueryFlag(c, "all_projects") && common.HasRole(c, common.RoleAdmin)
 	// An unscoped token names no project, so it owns no server group. Bound as ""
 	// the empty project would fail the uuid cast and answer 500.
-	if projectID == "" {
+	if projectID == "" && !all {
 		c.JSON(http.StatusOK, gin.H{"server_groups": []gin.H{}})
 		return
 	}
 
+	f := &common.SQLFilter{}
+	if !all {
+		f.Eq("project_id", projectID)
+	}
 	rows, err := svc.pool.Query(c.Request.Context(),
 		`SELECT id, name, policies, members, project_id, rules, created_at, updated_at
-		 FROM server_groups WHERE project_id = $1`,
-		projectID,
-	)
+		 FROM server_groups`+f.Where(), f.Args()...)
 	if err != nil {
 		log.Error().Err(err).Str("operation", "list_server_groups").Msg("database error")
 		common.SendError(c, common.NewInternalServerError("failed to list server groups"))
@@ -188,7 +193,9 @@ func (svc *Service) CreateServerGroup(c *gin.Context) {
 	})
 }
 
-// GetServerGroup handles GET /v2.1/os-server-groups/:id
+// GetServerGroup handles GET /v2.1/os-server-groups/:id: the caller's own group, or any project's
+// for an administrator, a deleted project's included (SPEC-035 FR-027), so a client can look up the
+// group it is about to delete.
 func (svc *Service) GetServerGroup(c *gin.Context) {
 	groupID := c.Param("id")
 	projectID := c.GetString("project_id")
@@ -206,8 +213,8 @@ func (svc *Service) GetServerGroup(c *gin.Context) {
 
 	err := svc.pool.QueryRow(c.Request.Context(),
 		`SELECT name, policies, members, project_id, rules, created_at, updated_at
-		 FROM server_groups WHERE id = $1 AND project_id = $2`,
-		groupID, projectID,
+		 FROM server_groups WHERE id = $1 AND `+common.OwnerOrAdmin("project_id", "$2", "$3"),
+		groupID, projectID, common.HasRole(c, common.RoleAdmin),
 	).Scan(&name, &policies, &members, &projectIDFromDB, &rules, &createdAt, &updatedAt)
 
 	if err != nil {
@@ -220,7 +227,8 @@ func (svc *Service) GetServerGroup(c *gin.Context) {
 	})
 }
 
-// DeleteServerGroup handles DELETE /v2.1/os-server-groups/:id
+// DeleteServerGroup handles DELETE /v2.1/os-server-groups/:id: the caller's own group, or any
+// project's for an administrator, a deleted project's included (SPEC-035 FR-027).
 func (svc *Service) DeleteServerGroup(c *gin.Context) {
 	groupID := c.Param("id")
 	projectID := c.GetString("project_id")
@@ -231,8 +239,8 @@ func (svc *Service) DeleteServerGroup(c *gin.Context) {
 	}
 
 	result, err := svc.pool.Exec(c.Request.Context(),
-		"DELETE FROM server_groups WHERE id = $1 AND project_id = $2",
-		groupID, projectID,
+		"DELETE FROM server_groups WHERE id = $1 AND "+common.OwnerOrAdmin("project_id", "$2", "$3"),
+		groupID, projectID, common.HasRole(c, common.RoleAdmin),
 	)
 	if err != nil {
 		log.Error().Err(err).Str("operation", "delete_server_group").Msg("database error")

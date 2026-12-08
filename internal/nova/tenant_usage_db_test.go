@@ -1,13 +1,13 @@
 package nova
 
 import (
-	"context"
 	"encoding/json"
 	"math"
 	"net/http"
 	"testing"
 	"time"
 
+	"github.com/cobaltcore-dev/lightstack/internal/database/dbtest"
 	"github.com/google/uuid"
 )
 
@@ -20,10 +20,7 @@ func TestTenantUsageTotals(t *testing.T) {
 	ctx := t.Context()
 	project := uuid.NewString()
 	createTestProject(t, project, "usage-"+project[:8])
-	t.Cleanup(func() {
-		// Deleting the project cascades to its instances.
-		_, _ = testPool.Exec(context.Background(), "DELETE FROM projects WHERE id = $1", project)
-	})
+	t.Cleanup(func() { dbtest.DeleteProject(t, testPool, project) })
 
 	const tiny = "00000000-0000-0000-0000-000000000010" // seeded m1.tiny: 1 vCPU, 512 MB, 1 GB
 	now := time.Now().UTC()

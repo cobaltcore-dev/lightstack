@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/cobaltcore-dev/lightstack/internal/database"
+	"github.com/cobaltcore-dev/lightstack/internal/database/dbtest"
 	"github.com/cobaltcore-dev/lightstack/internal/neutron"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -103,7 +104,7 @@ func tenantProject(t *testing.T) string {
 	id := uuid.NewString()
 	createTestProject(t, id, "spec033-tenant-"+id[:8])
 	t.Cleanup(func() {
-		_, _ = testPool.Exec(context.Background(), "DELETE FROM projects WHERE id = $1", id)
+		dbtest.DeleteProject(t, testPool, id)
 	})
 	return id
 }

@@ -111,7 +111,7 @@ func TestUndoPathsPutTheRecordBack(t *testing.T) {
 		}
 	})
 
-	t.Run("a floating IP of a project that went meanwhile stays deleted", func(t *testing.T) {
+	t.Run("a floating IP of a project that went meanwhile is restored, as the project's deletion leaves it", func(t *testing.T) {
 		rig := newUnitRig(t)
 		_, network := rig.router(t)
 		p, _ := rig.port(t, network)
@@ -131,8 +131,8 @@ func TestUndoPathsPutTheRecordBack(t *testing.T) {
 			t.Fatalf("delete with a failing router unit: code=%d body=%s; want 500", code, body)
 		}
 		var n int
-		if err := testPool.QueryRow(ctx, "SELECT count(*) FROM floating_ips WHERE id = $1", out.FloatingIP.ID).Scan(&n); err != nil || n != 0 {
-			t.Errorf("%d floating IP row(s) (%v); want it left deleted, its project gone", n, err)
+		if err := testPool.QueryRow(ctx, "SELECT count(*) FROM floating_ips WHERE id = $1", out.FloatingIP.ID).Scan(&n); err != nil || n != 1 {
+			t.Errorf("%d floating IP row(s) (%v); want it restored: its project's deletion leaves it (SPEC-035 FR-026)", n, err)
 		}
 	})
 

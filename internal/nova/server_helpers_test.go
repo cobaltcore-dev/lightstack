@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cobaltcore-dev/lightstack/internal/database/dbtest"
 	"github.com/gin-gonic/gin"
 )
 
@@ -52,7 +53,7 @@ func securityGroupExists(t *testing.T, name, projectID string) bool {
 }
 
 // cleanupReadback removes the rows the read-back tests created. instances cascade to
-// server_security_groups; deleting the fresh project cascades its instances and
+// server_security_groups; dbtest.DeleteProject removes the fresh project with its instances and
 // any ensured `default` security group.
 func cleanupReadback(t *testing.T) {
 	t.Helper()
@@ -66,10 +67,8 @@ func cleanupReadback(t *testing.T) {
 			t.Fatalf("cleanupReadback (%s): %v", q, err)
 		}
 	}
-	// Last: instances and security_groups reference projects by FK.
-	if _, err := testPool.Exec(ctx, "DELETE FROM projects WHERE id = $1", freshProjectID); err != nil {
-		t.Fatalf("cleanupReadback (delete project %s): %v", freshProjectID, err)
-	}
+	// Last: the project and whatever else it still owns.
+	dbtest.DeleteProject(t, testPool, freshProjectID)
 }
 
 // serverBody unmarshals a {"server": {...}} response body.

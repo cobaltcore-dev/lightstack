@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/cobaltcore-dev/lightstack/internal/database/dbtest"
 	"github.com/google/uuid"
 )
 
@@ -59,13 +60,7 @@ func isolatedProject(t *testing.T) string {
 		t.Fatalf("create an isolated project: %v", err)
 	}
 	t.Cleanup(func() {
-		ctx := context.Background()
-		if _, err := testPool.Exec(ctx, `DELETE FROM volumes WHERE project_id = $1`, id); err != nil {
-			t.Logf("cleanup volumes of %s: %v", id, err)
-		}
-		if _, err := testPool.Exec(ctx, `DELETE FROM projects WHERE id = $1`, id); err != nil {
-			t.Logf("cleanup project %s: %v", id, err)
-		}
+		dbtest.DeleteProject(t, testPool, id)
 	})
 	return id
 }

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cobaltcore-dev/lightstack/internal/database/dbtest"
 	"github.com/cobaltcore-dev/lightstack/pkg/cache"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -43,7 +44,7 @@ func TestListNetworksAdminTenantFilter_DB(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		testPool.Exec(ctx, "DELETE FROM networks WHERE id=$1", netID)
-		testPool.Exec(ctx, "DELETE FROM projects WHERE id=$1", otherProject)
+		dbtest.DeleteProject(t, testPool, otherProject)
 	})
 
 	r := newNeutronTestRouter()
@@ -641,7 +642,7 @@ func TestGetNetworkAdminCarveOut_DB(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		testPool.Exec(ctx, "DELETE FROM networks WHERE id=$1", netID)
-		testPool.Exec(ctx, "DELETE FROM projects WHERE id=$1", otherProject)
+		dbtest.DeleteProject(t, testPool, otherProject)
 	})
 
 	r := newNeutronTestRouter()
@@ -711,7 +712,7 @@ func TestAddRouterInterfaceSubnetScope_DB(t *testing.T) {
 		testPool.Exec(ctx, "DELETE FROM subnets WHERE id = ANY($1)", []string{privateSub, sharedSub})
 		testPool.Exec(ctx, "DELETE FROM networks WHERE id = ANY($1)", []string{privateNet, sharedNet})
 		testPool.Exec(ctx, "DELETE FROM routers WHERE id=$1", routerID)
-		testPool.Exec(ctx, "DELETE FROM projects WHERE id=$1", otherProject)
+		dbtest.DeleteProject(t, testPool, otherProject)
 	})
 
 	r := newNeutronTestRouter()
@@ -806,7 +807,7 @@ func TestGetNetworkCacheDoesNotCrossRoles_DB(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		testPool.Exec(ctx, "DELETE FROM networks WHERE id = ANY($1)", []string{foreignNet, ownNet})
-		testPool.Exec(ctx, "DELETE FROM projects WHERE id=$1", otherProject)
+		dbtest.DeleteProject(t, testPool, otherProject)
 	})
 
 	gin.SetMode(gin.TestMode)
@@ -936,7 +937,7 @@ func TestSubnetPortAdminCarveOut_DB(t *testing.T) {
 		testPool.Exec(ctx, "DELETE FROM ports WHERE id=$1", portID)
 		testPool.Exec(ctx, "DELETE FROM subnets WHERE id=$1", subID)
 		testPool.Exec(ctx, "DELETE FROM networks WHERE id=$1", netID)
-		testPool.Exec(ctx, "DELETE FROM projects WHERE id=$1", otherProject)
+		dbtest.DeleteProject(t, testPool, otherProject)
 	})
 
 	r := newNeutronTestRouter()
@@ -1001,7 +1002,7 @@ func TestListTenantFilterHonoredForAdmin_DB(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		testPool.Exec(ctx, "DELETE FROM routers WHERE id = ANY($1)", []string{otherRouter, ownRouter})
-		testPool.Exec(ctx, "DELETE FROM projects WHERE id=$1", otherProject)
+		dbtest.DeleteProject(t, testPool, otherProject)
 	})
 
 	r := newNeutronTestRouter()
