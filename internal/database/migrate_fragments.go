@@ -34,6 +34,8 @@ type fragment struct {
 	name      string  // <time>-<ticket>-<purpose>: fragments apply in the byte order of their names
 	backend   Backend // "" for a plain fragment, which both backends run
 	direction string  // "up" or "down"
+	sql       []byte  // its SQL, without the foreign-keys-off marker
+	marked    bool    // its first line was the foreign-keys-off marker (SQLite only)
 }
 
 func parseFragment(file string) (fragment, bool) {
@@ -73,9 +75,9 @@ func readFragments(src fs.FS) ([]fragment, error) {
 		if strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
-		f, ok := parseFragment(e.Name())
-		if !ok || e.IsDir() {
-			return nil, fmt.Errorf("%s/%s: %s", fragmentDir, e.Name(), fragmentGrammar)
+		f, err := loadFragment(src, e)
+		if err != nil {
+			return nil, err
 		}
 		frags = append(frags, f)
 	}
@@ -115,12 +117,46 @@ func checkFragmentPairs(frags []fragment) error {
 	return nil
 }
 
+// loadFragment parses a next/ entry's name and reads its SQL.
+func loadFragment(src fs.FS, e fs.DirEntry) (fragment, error) {
+	f, ok := parseFragment(e.Name())
+	if !ok || e.IsDir() {
+		return fragment{}, fmt.Errorf("%s/%s: %s", fragmentDir, e.Name(), fragmentGrammar)
+	}
+	var err error
+	f.sql, f.marked, err = readFragmentSQL(src, f)
+	return f, err
+}
+
+// readFragmentSQL reads f's SQL and takes off the foreign-keys-off marker, read as a numbered
+// migration's is (hasForeignKeysOffMarker), which only a .sqlite fragment may carry, on its first line
+// (SPEC-035 FR-030): PostgreSQL never reads it, a plain fragment runs on both backends, and on any
+// other line the assembled migration would not be marked at all.
+func readFragmentSQL(src fs.FS, f fragment) ([]byte, bool, error) {
+	sql, err := fs.ReadFile(src, path.Join(fragmentDir, f.file))
+	if err != nil {
+		return nil, false, fmt.Errorf("read migrations/%s/%s: %w", fragmentDir, f.file, err)
+	}
+	marked, err := hasForeignKeysOffMarker(sql)
+	switch {
+	case err != nil:
+		return nil, false, fmt.Errorf("fragment %s/%s: %w", fragmentDir, f.file, err)
+	case marked && f.backend != SQLite:
+		return nil, false, fmt.Errorf("fragment %s/%s: %q belongs on the first line of a .sqlite fragment only",
+			fragmentDir, f.file, foreignKeysOffMarker)
+	case marked:
+		_, sql, _ = bytes.Cut(sql, []byte("\n"))
+	}
+	return sql, marked, nil
+}
+
 // openMigration is one backend's open release migration: the fragments assembled under the next
 // version, as the view serves them (research R7).
 type openMigration struct {
-	version          uint64
-	up, down         []byte
-	upBody, downBody []byte // what the release step freezes, under its own header
+	version              uint64
+	up, down             []byte
+	upBody, downBody     []byte // what the release step freezes, under its own header
+	upMarked, downMarked bool   // a fragment asked for foreign keys off (SQLite only)
 }
 
 const openHeader = "open release migration %03d (unreleased): assembled from migrations/next/"
@@ -141,23 +177,18 @@ func assembleOpen(src fs.FS, backend Backend) (*openMigration, error) {
 		return nil, err
 	}
 	up, down := splitFragments(frags, backend)
-	upBody, err := fragmentBody(src, up)
-	if err != nil {
-		return nil, err
-	}
-	downBody, err := fragmentBody(src, down)
-	if err != nil {
-		return nil, err
-	}
-	version := newest + 1
-	header := fmt.Sprintf(openHeader, version)
-	return &openMigration{
-		version:  version,
-		up:       renderUp(header, version, upBody),
-		down:     renderDown(header, version, downBody),
-		upBody:   upBody,
-		downBody: downBody,
-	}, nil
+	o := &openMigration{version: newest + 1}
+	o.upBody, o.upMarked = fragmentBody(up)
+	o.downBody, o.downMarked = fragmentBody(down)
+	o.up, o.down = o.render(fmt.Sprintf(openHeader, o.version))
+	return o, nil
+}
+
+// render renders the migration's up and down files under header; a file one of whose fragments
+// asked for foreign keys off carries the marker as its header instead (headerFor).
+func (o *openMigration) render(header string) (up, down []byte) {
+	return renderUp(headerFor(header, o.upMarked), o.version, o.upBody),
+		renderDown(headerFor(header, o.downMarked), o.version, o.downBody)
 }
 
 // splitFragments returns the fragments backend runs, plain and its own: the up parts in the order
@@ -177,18 +208,16 @@ func splitFragments(frags []fragment, backend Backend) (up, down []fragment) {
 }
 
 // fragmentBody concatenates the fragments' SQL, each under a comment naming its file and ending
-// with a newline.
-func fragmentBody(src fs.FS, frags []fragment) ([]byte, error) {
+// with a newline, and reports whether one of them asked for foreign keys off: the marker is not
+// part of the body, and the assembled file carries it as its header instead (headerFor).
+func fragmentBody(frags []fragment) (body []byte, marked bool) {
 	var b bytes.Buffer
 	for _, f := range frags {
-		sql, err := fs.ReadFile(src, path.Join(fragmentDir, f.file))
-		if err != nil {
-			return nil, fmt.Errorf("read migrations/%s/%s: %w", fragmentDir, f.file, err)
-		}
+		marked = marked || f.marked
 		fmt.Fprintf(&b, "-- fragment: %s\n", f.file)
-		writeBody(&b, sql)
+		writeBody(&b, f.sql)
 	}
-	return b.Bytes(), nil
+	return b.Bytes(), marked
 }
 
 // newestNumbered is the newest version among src's numbered migration files, of either backend.
@@ -274,8 +303,9 @@ func renderRelease(opens map[Backend]*openMigration, frags []fragment, version u
 	}
 	files := map[string][]byte{}
 	for b, suffix := range variants {
-		files[fmt.Sprintf("%03d_%s%s.up.sql", version, release, suffix)] = renderUp(header, version, opens[b].upBody)
-		files[fmt.Sprintf("%03d_%s%s.down.sql", version, release, suffix)] = renderDown(header, version, opens[b].downBody)
+		up, down := opens[b].render(header)
+		files[fmt.Sprintf("%03d_%s%s.up.sql", version, release, suffix)] = up
+		files[fmt.Sprintf("%03d_%s%s.down.sql", version, release, suffix)] = down
 	}
 	return files
 }
