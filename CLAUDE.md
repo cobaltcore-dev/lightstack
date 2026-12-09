@@ -11,7 +11,7 @@ Lightstack is a lightweight OpenStack implementation in Go, inspired by K3s. It 
 - **UI/CLI Compatibility**: OpenStack CLI works identically; Horizon's dashboard is **usable for resource management**, with its open UI gaps listed in `docs/compatibility/HORIZON_COMPATIBILITY_REPORT.md`
 - **Drop-in Replacement**: Migrating from OpenStack is designed to be low-friction, but the Terraform path is not literally zero-modification — it needs a one-line port-id workaround, is validated on one real-mode (non-CI) topology, and does not serve Terraform's Swift-based object storage; see `docs/blueprint.md` §6 and the [Terraform compatibility report](docs/compatibility/TERRAFORM_COMPATIBILITY_REPORT.md)
 - **Synchronous Operations**: No message queues - operations complete before API returns
-- **Fail-Fast Design**: External dependency failures return immediately (< 1 second timeouts)
+- **Fail-Fast Design**: Bound external calls and surface dependency failures; native RBD uses a 1-second connection limit and 10-second monitor/OSD limits
 - **Multi-mode Support**: Each service supports stub mode (development) and real mode (production)
 
 ## Project Principles
@@ -485,7 +485,7 @@ if requestedVersion == "" {
 ### Performance
 - Database connection pool default: 20 connections
 - libvirt timeouts: 1 second for fail-fast
-- Ceph timeouts: 1 second for fail-fast
+- Native Ceph RBD: 1-second connection setup; 10-second monitor/OSD operation timeouts
 
 ### Platform Support
 - **macOS**: Stub mode only (no libvirt/KVM)
