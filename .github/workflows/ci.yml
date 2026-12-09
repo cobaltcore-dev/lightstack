@@ -27,6 +27,18 @@ jobs:
       - name: Build binary
         run: make build
 
+      # Compile the native path and exercise its handle/error contracts. The quincy
+      # tag limits go-ceph to APIs present since Ceph 17; this links the runner's librados.
+      - name: Build and test native Ceph support
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends librados-dev librbd-dev
+          go build -tags ceph,quincy ./...
+          go vet -tags ceph,quincy ./...
+          make "$PWD/.tools/bin/golangci-lint"
+          .tools/bin/golangci-lint run --build-tags ceph,quincy ./pkg/storage/...
+          go test -race -count=1 -tags ceph,quincy ./pkg/storage
+
       - name: Numbered migrations are immutable
         # SPEC-032 FR-025: the baseline and every release migration are frozen once on main; a schema
         # change goes into a fragment (migrations/next/).
@@ -87,7 +99,7 @@ jobs:
     # SPEC-007 WS-2) run instead of skipping. Tests connect via LIGHTSTACK_TEST_DB_URL.
     services:
       postgres:
-        image: postgres:18.3-alpine
+        image: postgres:18.7-alpine
         env:
           POSTGRES_USER: lightstack
           POSTGRES_PASSWORD: secret
@@ -371,6 +383,11 @@ jobs:
         run: |
           timeout 240 bash -c 'until docker compose -p lightstack-rgwtest -f deployments/docker-compose.rgw-test.yml logs rgw 2>/dev/null | grep -q "wireup complete"; do sleep 3; done'
 
+      - name: Native RBD lifecycle against ceph/demo
+        run: |
+          rgw=$(docker compose -p lightstack-rgwtest -f deployments/docker-compose.rgw-test.yml ps -q rgw)
+          bash test/rbd_lifecycle_live.sh "$rgw"
+
       - name: Install test clients (OpenStack CLI + boto3)
         run: |
           python3 -m venv /tmp/osc-venv
@@ -414,7 +431,7 @@ jobs:
     # docker), so the suite always exercises exactly what the build job made.
     services:
       postgres:
-        image: postgres:18.4-alpine
+        image: postgres:18.7-alpine
         env:
           POSTGRES_USER: lightstack
           POSTGRES_PASSWORD: secret
