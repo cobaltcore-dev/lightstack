@@ -19,7 +19,7 @@ type CephClient struct {
 	pool        string
 	confFile    string
 	timeout     time.Duration
-	mu          sync.Mutex
+	mu          sync.RWMutex
 	stubVolumes map[string]*stubVolume // For stub mode
 	localPath   string                 // For local mode
 	conn        any                    //nolint:unused // Ceph RADOS connection — used by the ceph build tag
@@ -62,7 +62,7 @@ func NewCephClient(mode, pool, confFile string) *CephClient {
 		mode:        mode,
 		pool:        pool,
 		confFile:    confFile,
-		timeout:     1 * time.Second, // Fail-fast: 1 second timeout
+		timeout:     1 * time.Second, // Fail-fast connection timeout.
 		stubVolumes: make(map[string]*stubVolume),
 		localPath:   localPath,
 	}
@@ -75,7 +75,7 @@ func NewCephClient(mode, pool, confFile string) *CephClient {
 	// Initialize Ceph connection if RBD mode
 	if mode == "rbd" || mode == "local,rbd" {
 		if err := client.initCephConnection(); err != nil {
-			log.Warn().Err(err).Msg("failed to initialize Ceph connection; running in degraded mode")
+			log.Warn().Err(err).Msg("failed to initialize Ceph connection; RBD operations will fail until restart")
 		}
 	}
 
@@ -144,9 +144,8 @@ func (c *CephClient) createVolumeLocal(ctx context.Context, volumeID string, siz
 }
 
 // CreateVolumeFromImage provisions a bootable volume from a (raw) base image.
-// Local mode copies the base into the volume's qcow2 and grows it to sizeGB;
-// pure-RBD CoW clone is validated separately under the ceph build tag (SPEC-009
-// WS-5 / T040).
+// Local and hybrid modes copy the base into qcow2 and grow it to sizeGB.
+// Image-backed provisioning on pure RBD is not implemented by this client.
 func (c *CephClient) CreateVolumeFromImage(ctx context.Context, volumeID, imageRawPath string, sizeGB int) error {
 	switch c.mode {
 	case "stub":
@@ -154,7 +153,7 @@ func (c *CephClient) CreateVolumeFromImage(ctx context.Context, volumeID, imageR
 	case "local", "local,rbd":
 		return c.createVolumeFromImageLocal(ctx, volumeID, imageRawPath, sizeGB)
 	case "rbd":
-		return fmt.Errorf("volume-from-image on pure RBD requires the ceph build tag; use storage_mode local or local,rbd")
+		return fmt.Errorf("volume-from-image on pure RBD is not supported; use storage_mode local or local,rbd")
 	default:
 		return fmt.Errorf("unsupported storage mode: %s", c.mode)
 	}
