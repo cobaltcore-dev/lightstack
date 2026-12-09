@@ -9,7 +9,7 @@ Lightstack is built on three core principles:
 
 1. **API Compatibility First**: 100% OpenStack API compatibility to work seamlessly with Horizon and OpenStack CLI/SDK
 2. **Synchronous Operations**: No async state machines - operations complete before API returns
-3. **Fail-Fast Design**: External dependency failures return immediately (< 1 second timeouts)
+3. **Fail-Fast Design**: External calls have explicit bounds and propagate dependency failures
 
 ## System Architecture
 
@@ -119,7 +119,7 @@ Lightstack is built on three core principles:
 
 **Key Design Decisions:**
 - **Multiple backends**: `stub`, `local`, `rbd`, or `local,rbd` (local plus Ceph RBD)
-- **1-second timeout**: Fast failure if Ceph unavailable
+- **Bounded native RBD calls**: Connection setup has a 1-second timeout; monitor and OSD operations have 10-second timeouts
 - **Synchronous operations**: Volume creation completes before API returns
 
 ### 5. Glance (Image Service)
@@ -356,7 +356,7 @@ Key indexes for performance:
 
 - **API latency**: < 10ms for read operations
 - **VM creation**: < 2 seconds (depends on libvirt)
-- **Volume creation**: < 1 second (fail-fast if Ceph down)
+- **Volume creation**: Synchronous; latency depends on the backend, with native RBD monitor/OSD calls bounded at 10 seconds
 - **Token validation**: < 1ms (JWT signature check)
 
 ### Connection Pooling
@@ -456,7 +456,7 @@ Key indexes for performance:
 ### Ceph Down
 
 - **Impact**: Volume/image operations fail
-- **Response**: HTTP 503 within 1 second (fast fail)
+- **Response**: Native RBD connection setup is bounded at 1 second; monitor/OSD operations at 10 seconds. Failed initialization leaves RBD unavailable until restart
 - **Mitigation**: Ceph cluster redundancy
 
 ### libvirt Down

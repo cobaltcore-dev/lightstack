@@ -231,7 +231,7 @@ External Dependencies (Real Mode):
 **1. Synchronous Architecture**:
 - No message queues (RabbitMQ/AMQP eliminated)
 - All operations complete before API returns
-- Fail-fast design with <1 second timeouts
+- Fail-fast design with bounded external calls
 - **Result**: 10x faster than traditional OpenStack
 
 **2. JWT-Based Authentication**:

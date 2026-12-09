@@ -115,7 +115,7 @@ Just as K3s removed heavyweight components from Kubernetes:
 ### Synchronous Architecture
 - No message queues (RabbitMQ/AMQP)
 - Direct libvirt/Ceph/netlink calls
-- Fail-fast design (1-second timeouts)
+- Fail-fast design with bounded external calls
 - Horizontal scaling via load balancer
 
 ### Multi-Tenancy
