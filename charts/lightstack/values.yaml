@@ -117,7 +117,8 @@ neutron:
 cinder:
   storageMode: stub           # stub | local | rbd | local,rbd
 glance:
-  storageMode: stub           # stub | local | rbd | s3 | local,rbd | local,s3  (rbd,s3 unsupported: no Glance RBD backend)
+  storageMode: stub           # stub | local | s3 | local,s3; rbd/local,rbd are accepted but
+                              # RBD operations are unimplemented placeholders; rbd,s3 is refused
   # -- S3 / Ceph RGW backend (used when storageMode includes "s3"). Credentials come
   #    from AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY in the environment — set them via
   #    `extraEnv` below, not here.
