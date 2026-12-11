@@ -133,6 +133,7 @@ container reports unhealthy — irrelevant, the console is not-exercised in stub
 | 5 | Launch instance (+SSH) | ✅ **working** (#533) | ✅ **working via the UI** (#533) | Real (2026-07-23): UI wizard can't select a network (F7 — root-caused to F4's duplicate `id` plus three response-shape defects). But CLI `server create` → **ACTIVE**, `power_state Running`, real **libvirt VM booted from the RGW image**, `addresses=test-net=10.0.0.77`, `key_name`+`security_groups` present. Real compute + RGW-image boot **proven**; **`ssh cirros@10.0.0.77` succeeds** (`uid=1000` — cloud-init key injection + default-SG tcp/22 + reachable fixed IP all work). Console → T7. **#533 (2026-07-29): FIXED via the UI** — `ui-vm` launched from the wizard reaches **ACTIVE** on a real libvirt domain with an address on `spec020-net`; and with a key pair created **in Horizon**, `ssh cirros@<ip>` returns `uid=1000`. | F7 |
 | 6 | Instance console (noVNC) | not-exercised | **works** (after #534) — serial log **works** | Real (2026-07-23): `console log show vm1` returns real cirros boot + EC2 metadata + `vm1 login:` (serial console **works**). noVNC Console **tab** → "Unable to load Console" (F1 confirmed — no guest). **Re-verified after #534/SPEC-021: the Console tab renders the live guest framebuffer and accepts keyboard input.** | F1 ✅ |
 | 7 | Instance *Edit Security Groups* | not-exercised | ✅ **working** (SPEC-033 / #579, 2026-11-23) | Real (2026-11-23, the chart on k3s, real libvirt): the dialog pre-selected exactly the instance's groups (`ls579-client`, `ls579-ssh`, `ls579-web` on `ls579-vm2`); moving `ls579-web` out and saving sent one `PUT /v2.0/ports/{id}`, answered `200`, after which the port carried `ls579-ssh` and `ls579-client` and the guest's port 8080 closed at once while ssh stayed open. Before SPEC-033 the dialog pre-selected every group (the group listing ignored its filters) and the port API refused `security_groups`. | — |
+| 8 | Overview with instances (Project and Admin) | ✅ **working** (SPEC-035 / #667, 2026-12-08) | open — to be re-run on the real-mode stack | Stub (2026-12-08, the compose stack, two running instances): before the fix both Overviews never finished — 17,331 usage requests in 30 s for Project → Overview and 14,227 in 20 s for Admin → Overview, still arriving after the browser gave up. After it: Project → Overview renders in 2.9 s and Admin → Overview in 0.35 s, each with exactly 2 usage requests and none after; the Usage Summary's vCPU-hours (3.02) and RAM-hours match the API's totals for the same window. | F21 |
 
 _Verdicts: working / partial / not-working / not-exercised (stub-only cell) / pending._
 
@@ -680,6 +681,27 @@ F19 is a defect in Lightstack's own dashboard configuration; F20 is the API gap 
 - **Workaround**: grant roles to users, not groups; do not create Keystone groups on a deployment managed
   through Horizon.
 - **Tracked**: no ticket yet.
+
+## Findings from the 2026-12-08 Overview pass (F21)
+
+### F21 — Overview never finishes once a project has an instance (major) — ✅ **FIXED (SPEC-035 / #667)**
+
+- **Seen**: real mode (found); stub mode (verified 2026-12-08).
+- **Cause**: `os-simple-tenant-usage` ignored `limit` and `marker`. Horizon (2.40) asks for the page
+  after the last instance it received until a page comes back empty; Lightstack answered with every
+  instance again, so the loop never ended — 400–800 requests per second per stuck view, kept up by
+  Horizon's WSGI process after the browser gave up.
+- **Fix**: upstream's 2.40 paging on show and index, and the report's other differences from
+  Nova with it: the `start`/`end` window including deleted instances (kept in `deleted_instances`),
+  hour-weighted totals (Horizon's vCPU-, GB- and RAM-hours), flavor names, launch times, VM states,
+  `{}` for an empty report, `detailed`, and unknown parameters refused from 2.75. See
+  `docs/UPGRADING.md`.
+- **Verified**: stub compose stack before/after (workflow row 8). Real mode: open.
+- **Related (same feature, User Story 7)**: Identity → Projects → Delete Project now removes the project,
+  its role assignments and credentials only. Its servers, networks, volumes, images and the rest stay
+  with its id and remain in the Admin panels, where an administrator deletes them, as upstream; a
+  session or token scoped to it stops working. Before, the deletion silently removed their records, and
+  other projects' ports on its networks with them.
 
 ## Notes & scope
 

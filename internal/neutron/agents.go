@@ -157,7 +157,7 @@ func (svc *Service) ListL3AgentsOnRouter(c *gin.Context) {
 	// Compared as text so a malformed id matches nothing rather than erroring the query into a 500.
 	var exists bool
 	err := svc.pool.QueryRow(c.Request.Context(),
-		"SELECT EXISTS(SELECT 1 FROM routers WHERE id::text = $1 AND "+ownerOrAdmin("project_id", "$2", "$3")+")",
+		"SELECT EXISTS(SELECT 1 FROM routers WHERE id::text = $1 AND "+common.OwnerOrAdmin("project_id", "$2", "$3")+")",
 		routerID, c.GetString("project_id"), isAdmin(c)).Scan(&exists)
 	if err != nil {
 		log.Error().Err(err).Str("operation", "list_l3_agents_on_router").Str("router_id", routerID).Msg("database error")
@@ -241,7 +241,7 @@ func (svc *Service) AddL3AgentToRouter(c *gin.Context) {
 	// incidental cover, not a decision, and a read path must not end up better protected than a write.
 	var routerExists bool
 	err := svc.pool.QueryRow(c.Request.Context(),
-		"SELECT EXISTS(SELECT 1 FROM routers WHERE id::text = $1 AND "+ownerOrAdmin("project_id", "$2", "$3")+")",
+		"SELECT EXISTS(SELECT 1 FROM routers WHERE id::text = $1 AND "+common.OwnerOrAdmin("project_id", "$2", "$3")+")",
 		routerID, c.GetString("project_id"), isAdmin(c)).Scan(&routerExists)
 	if err != nil {
 		log.Error().Err(err).Str("operation", "add_l3_agent_to_router").Str("router_id", routerID).Msg("database error")

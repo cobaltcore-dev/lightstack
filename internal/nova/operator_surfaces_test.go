@@ -497,22 +497,27 @@ func TestTenantUsageConfidentiality(t *testing.T) {
 	})
 
 	t.Run("admin may name any project", func(t *testing.T) {
-		code, body := doReq(r, http.MethodGet, "/v2.1/os-simple-tenant-usage/"+authzProjectB, "", admin)
+		// B gets an instance inside an explicit window, so the answer has to describe B: a project
+		// without usage in the window answers {} (SPEC-035 FR-018), which would prove nothing.
+		base := usageBase()
+		insertUsageInstance(t, authzProjectB, "usage-b", "ACTIVE", ptr(usageFlavorTiny), ptr(base.Add(time.Hour)))
+		path := "/v2.1/os-simple-tenant-usage/" + authzProjectB + "?" + usageWindow(base, base.Add(2*time.Hour))
+		code, body := doReq(r, http.MethodGet, path, "", admin)
 		if code != http.StatusOK || !strings.Contains(body, authzProjectB) {
 			t.Errorf("admin reading B's usage: code=%d body=%s; want 200 describing B", code, body)
 		}
 	})
 
-	t.Run("bad targets are refused, not zeroed", func(t *testing.T) {
-		for _, ref := range []string{"not-a-uuid", "00000000-0000-0000-0000-999999999999"} {
-			code, body := doReq(r, http.MethodGet, "/v2.1/os-simple-tenant-usage/"+ref, "", admin)
-			if code == http.StatusOK {
-				t.Errorf("target %q: code=200 body=%s; want a client error — zeroes are "+
-					"indistinguishable from a real empty project", ref, body)
-			}
-			if code >= 500 {
-				t.Errorf("target %q: code=%d; want a client error, not a server error", ref, code)
-			}
+	t.Run("a malformed target is refused; an unknown id reports nothing, as upstream", func(t *testing.T) {
+		code, body := doReq(r, http.MethodGet, "/v2.1/os-simple-tenant-usage/not-a-uuid", "", admin)
+		if code < 400 || code >= 500 {
+			t.Errorf("target not-a-uuid: code=%d body=%s; want a client error", code, body)
+		}
+		// Upstream's show never looks the project up, so a deleted project's usage stays readable
+		// (SPEC-035 FR-027); an id that never named a project answers as an empty one does (FR-018).
+		code, body = doReq(r, http.MethodGet, "/v2.1/os-simple-tenant-usage/00000000-0000-0000-0000-999999999999", "", admin)
+		if code != http.StatusOK || body != `{"tenant_usage":{}}` {
+			t.Errorf("unknown project id: code=%d body=%s; want 200 {\"tenant_usage\":{}}", code, body)
 		}
 	})
 }

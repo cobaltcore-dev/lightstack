@@ -181,6 +181,27 @@ func (svc *Service) UpdateQuotaSet(c *gin.Context) {
 	svc.GetQuotaSet(c)
 }
 
+// DeleteQuotaSet handles DELETE /v2.1/os-quota-sets/:id: an administrator reverts a project's quotas
+// to the defaults by removing its rows, as upstream's delete does (202). The project need not exist:
+// a deleted project's quotas stay until removed this way (SPEC-035 FR-027).
+func (svc *Service) DeleteQuotaSet(c *gin.Context) {
+	if !common.HasRole(c, common.RoleAdmin) {
+		common.SendError(c, common.NewForbiddenError("Policy doesn't allow quota deletes to be performed. Admin role required."))
+		return
+	}
+	projectID, apiErr := common.TargetProjectAllowGone(c, svc.pool)
+	if apiErr != nil {
+		common.SendError(c, apiErr)
+		return
+	}
+	if _, err := svc.pool.Exec(c.Request.Context(), `DELETE FROM quotas WHERE project_id = $1`, projectID); err != nil {
+		log.Error().Err(err).Str("operation", "delete_quota").Str("project_id", projectID).Msg("database error")
+		common.SendError(c, common.NewInternalServerError("failed to delete quota"))
+		return
+	}
+	c.Status(http.StatusAccepted)
+}
+
 // GetQuotaSetDetail returns per-resource {in_use, limit, reserved} objects, the
 // detail form of the quota set (SPEC-020 FR-002). `reserved` is always 0: Lightstack
 // completes operations synchronously and models no reservations (Art. II).

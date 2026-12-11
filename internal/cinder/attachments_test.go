@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/cobaltcore-dev/lightstack/internal/database/dbtest"
 	"github.com/google/uuid"
 )
 
@@ -187,7 +188,7 @@ func TestAttachActionRecordsTheMountpoint(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		_, _ = testPool.Exec(context.Background(), `DELETE FROM instances WHERE id = $1`, foreignServer)
-		_, _ = testPool.Exec(context.Background(), `DELETE FROM projects WHERE id = $1`, foreignProject)
+		dbtest.DeleteProject(t, testPool, foreignProject)
 	})
 	for _, tc := range []struct {
 		name, id, payload string

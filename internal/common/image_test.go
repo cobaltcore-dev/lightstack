@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cobaltcore-dev/lightstack/internal/database/dbtest"
 	"github.com/google/uuid"
 )
 
@@ -122,7 +123,7 @@ func newTestProject(t *testing.T, prefix string) string {
 		t.Fatalf("creating project: %v", err)
 	}
 	t.Cleanup(func() {
-		_, _ = testPool.Exec(context.Background(), `DELETE FROM projects WHERE id = $1`, id)
+		dbtest.DeleteProject(t, testPool, id)
 	})
 	return id
 }

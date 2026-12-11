@@ -189,7 +189,7 @@ func (svc *Service) UpdateQoSPolicy(c *gin.Context) {
 	// Check if policy exists and belongs to project
 	var exists bool
 	err := svc.pool.QueryRow(c.Request.Context(),
-		"SELECT EXISTS(SELECT 1 FROM qos_policies WHERE id = $1 AND "+ownerOrAdmin("project_id", "$2", "$3")+")",
+		"SELECT EXISTS(SELECT 1 FROM qos_policies WHERE id = $1 AND "+common.OwnerOrAdmin("project_id", "$2", "$3")+")",
 		policyID, projectID, isAdmin(c),
 	).Scan(&exists)
 
@@ -239,7 +239,7 @@ func (svc *Service) DeleteQoSPolicy(c *gin.Context) {
 	projectID := c.GetString("project_id")
 
 	result, err := svc.pool.Exec(c.Request.Context(),
-		"DELETE FROM qos_policies WHERE id = $1 AND "+ownerOrAdmin("project_id", "$2", "$3"),
+		"DELETE FROM qos_policies WHERE id = $1 AND "+common.OwnerOrAdmin("project_id", "$2", "$3"),
 		policyID, projectID, isAdmin(c),
 	)
 
@@ -344,7 +344,7 @@ func (svc *Service) CreateBandwidthLimitRule(c *gin.Context) {
 	// Check if policy exists and belongs to project
 	var exists bool
 	err := svc.pool.QueryRow(c.Request.Context(),
-		"SELECT EXISTS(SELECT 1 FROM qos_policies WHERE id = $1 AND "+ownerOrAdmin("project_id", "$2", "$3")+")",
+		"SELECT EXISTS(SELECT 1 FROM qos_policies WHERE id = $1 AND "+common.OwnerOrAdmin("project_id", "$2", "$3")+")",
 		policyID, projectID, isAdmin(c),
 	).Scan(&exists)
 
@@ -458,7 +458,7 @@ func (svc *Service) UpdateBandwidthLimitRule(c *gin.Context) {
 	// Check if policy exists and belongs to project
 	var exists bool
 	err := svc.pool.QueryRow(c.Request.Context(),
-		"SELECT EXISTS(SELECT 1 FROM qos_policies WHERE id = $1 AND "+ownerOrAdmin("project_id", "$2", "$3")+")",
+		"SELECT EXISTS(SELECT 1 FROM qos_policies WHERE id = $1 AND "+common.OwnerOrAdmin("project_id", "$2", "$3")+")",
 		policyID, projectID, isAdmin(c),
 	).Scan(&exists)
 
@@ -522,7 +522,7 @@ func (svc *Service) DeleteBandwidthLimitRule(c *gin.Context) {
 	// Check if policy exists and belongs to project
 	var exists bool
 	err := svc.pool.QueryRow(c.Request.Context(),
-		"SELECT EXISTS(SELECT 1 FROM qos_policies WHERE id = $1 AND "+ownerOrAdmin("project_id", "$2", "$3")+")",
+		"SELECT EXISTS(SELECT 1 FROM qos_policies WHERE id = $1 AND "+common.OwnerOrAdmin("project_id", "$2", "$3")+")",
 		policyID, projectID, isAdmin(c),
 	).Scan(&exists)
 

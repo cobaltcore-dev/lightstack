@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cobaltcore-dev/lightstack/internal/database/dbtest"
 	"github.com/google/uuid"
 )
 
@@ -299,7 +300,7 @@ func TestVolumeListAllTenantsAndProjectFilter_DB(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		testPool.Exec(context.Background(), "DELETE FROM volumes WHERE id = ANY($1)", []string{otherVol, ownVol})
-		testPool.Exec(context.Background(), "DELETE FROM projects WHERE id=$1", otherProject)
+		dbtest.DeleteProject(t, testPool, otherProject)
 	})
 
 	r := newCinderTestRouter()

@@ -76,7 +76,7 @@ func TestGuestCannotClaimAnotherProjectsInstance_DB(t *testing.T) {
 		attacker, "md-attacker-"+attacker[:8]); err != nil {
 		t.Fatalf("seed attacker project: %v", err)
 	}
-	t.Cleanup(func() { testPool.Exec(ctx, "DELETE FROM projects WHERE id=$1", attacker) })
+	t.Cleanup(func() { dbtest.DeleteProject(t, testPool, attacker) })
 
 	seedGuestPort(t, attacker, n, victim, "198.51.100.21")
 

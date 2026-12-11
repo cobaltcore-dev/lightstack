@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cobaltcore-dev/lightstack/internal/database/dbtest"
 	"github.com/google/uuid"
 )
 
@@ -37,7 +38,7 @@ func TestRoleAssignmentFilterCanonicalisesProjectID(t *testing.T) {
 		testPool.Exec(context.Background(), `DELETE FROM role_assignments WHERE project_id = $1`, project)
 		testPool.Exec(context.Background(), `DELETE FROM roles WHERE id = $1`, role)
 		testPool.Exec(context.Background(), `DELETE FROM users WHERE id = $1`, user)
-		testPool.Exec(context.Background(), `DELETE FROM projects WHERE id = $1`, project)
+		dbtest.DeleteProject(t, testPool, project)
 	})
 
 	r := newIdentityTestRouter()

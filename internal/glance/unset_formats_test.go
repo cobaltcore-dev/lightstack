@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/cobaltcore-dev/lightstack/internal/database/dbtest"
 	"github.com/google/uuid"
 )
 
@@ -35,7 +36,8 @@ func TestImageWithUnsetFormatsStaysReadable(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		_, _ = testPool.Exec(context.Background(), `DELETE FROM images WHERE id = $1`, imageID)
-		_, _ = testPool.Exec(context.Background(), `DELETE FROM projects WHERE id IN ($1, $2)`, caller, owner)
+		dbtest.DeleteProject(t, testPool, caller)
+		dbtest.DeleteProject(t, testPool, owner)
 	})
 
 	wantNullFormats := func(t *testing.T, how string, image map[string]any) {

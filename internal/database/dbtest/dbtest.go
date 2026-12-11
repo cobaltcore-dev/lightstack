@@ -408,3 +408,32 @@ func Concurrently(n int, fn func(i int)) {
 	close(start)
 	wg.Wait()
 }
+
+// projectOwnedTables are the tables whose rows carry a project's id but do not go when the project
+// does (SPEC-035 FR-026), children before the tables they reference, then what records a deleted
+// server.
+var projectOwnedTables = []string{
+	"port_forwardings", "floating_ips", "ports", "subnets", "routers", "networks",
+	"security_groups", "subnet_pools", "address_scopes",
+	"snapshots", "volumes", "volume_groups",
+	"instances", "server_groups", "images", "quotas",
+	"deleted_instances", "instance_actions",
+}
+
+// DeleteProject removes a test's project and everything it owns. A project's deletion leaves its
+// resources, as upstream's does (SPEC-035 FR-025, FR-026), so a fixture's cleanup deletes them first:
+// left behind, they would show up in other tests' administrator listings. It runs on its own context,
+// since a test's context is already cancelled when its cleanups run, and reports what it could not
+// delete without stopping: one failed table must not keep the others.
+func DeleteProject(t testing.TB, db database.DB, projectID string) {
+	t.Helper()
+	ctx := context.Background()
+	for _, table := range projectOwnedTables {
+		if _, err := db.Exec(ctx, "DELETE FROM "+table+" WHERE project_id = $1", projectID); err != nil {
+			t.Errorf("cleanup %s of project %s: %v", table, projectID, err)
+		}
+	}
+	if _, err := db.Exec(ctx, "DELETE FROM projects WHERE id = $1", projectID); err != nil {
+		t.Errorf("cleanup project %s: %v", projectID, err)
+	}
+}

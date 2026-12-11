@@ -23,7 +23,7 @@ func TestNeutronConcurrencyMatrix(t *testing.T) {
 			 VALUES ($1, $2, '', true, (SELECT id FROM domains WHERE name = 'Default'))`, project, "conc-"+project[:8]); err != nil {
 			t.Fatalf("create a project: %v", err)
 		}
-		t.Cleanup(func() { _, _ = testPool.Exec(context.Background(), `DELETE FROM projects WHERE id = $1`, project) })
+		t.Cleanup(func() { dbtest.DeleteProject(t, testPool, project) })
 		return project
 	}
 	cases := []dbtest.ConcurrencyCase{

@@ -404,7 +404,12 @@ func TestStatusNamesTheMigration(t *testing.T) {
 		t.Fatalf("up: exit %d:\n%s", out.code, out.output)
 	}
 	out := run(t, migrateCommand("status"), url, extra, nil)
+	// up applies the newest migration the folder serves: the baseline, or the open release migration
+	// when the branch carries fragments.
 	want := "Migration: baseline"
+	if fragments, _ := filepath.Glob("../../migrations/next/*.sql"); len(fragments) > 0 {
+		want = "Migration: open release migration"
+	}
 	if out.code != 0 || !strings.Contains(out.output, want) {
 		t.Fatalf("status: exit %d; want %q in:\n%s", out.code, want, out.output)
 	}

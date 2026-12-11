@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cobaltcore-dev/lightstack/internal/database/dbtest"
 	"github.com/google/uuid"
 )
 
@@ -51,7 +52,7 @@ func newImageVisibilityFixture(t *testing.T) imageVisibilityFixture {
 		ctx := context.Background()
 		_, _ = testPool.Exec(ctx, `DELETE FROM instances WHERE image_id IN ($1, $2)`, f.private, f.public)
 		_, _ = testPool.Exec(ctx, `DELETE FROM images WHERE project_id = $1`, f.ownerProject)
-		_, _ = testPool.Exec(ctx, `DELETE FROM projects WHERE id = $1`, f.ownerProject)
+		dbtest.DeleteProject(t, testPool, f.ownerProject)
 	})
 	return f
 }

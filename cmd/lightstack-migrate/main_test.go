@@ -67,11 +67,22 @@ func TestFreezeNeedsNoConfig(t *testing.T) {
 	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
+	// copyFolder copies the migrations folder without the fragments the branch carries, so each
+	// subtest starts from released migrations only and adds the fragments it is about.
 	copyFolder := func(t *testing.T) string {
 		t.Helper()
 		dir := filepath.Join(t.TempDir(), "migrations")
 		if err := os.CopyFS(dir, os.DirFS("../../migrations")); err != nil {
 			t.Fatal(err)
+		}
+		fragments, err := filepath.Glob(filepath.Join(dir, "next", "*.sql"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range fragments {
+			if err := os.Remove(f); err != nil {
+				t.Fatal(err)
+			}
 		}
 		return dir
 	}

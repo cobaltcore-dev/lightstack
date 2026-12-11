@@ -485,7 +485,7 @@ func (svc *Service) DeletePort(c *gin.Context) {
 // nothing adds to an existing port, so this check before the withdrawal holds through the delete.
 func resolveDeletablePort(ctx context.Context, q subnetQuerier, portID string, caller callerScope) (string, error) {
 	var resolved string
-	err := q.QueryRow(ctx, "SELECT id::text FROM ports WHERE id::text = $1 AND "+ownerOrAdmin("project_id", "$2", "$3"),
+	err := q.QueryRow(ctx, "SELECT id::text FROM ports WHERE id::text = $1 AND "+common.OwnerOrAdmin("project_id", "$2", "$3"),
 		portID, caller.project, caller.admin).Scan(&resolved)
 	if errors.Is(err, database.ErrNoRows) {
 		return "", common.NewNotFoundError("port")
@@ -509,7 +509,7 @@ func resolveDeletablePort(ctx context.Context, q subnetQuerier, portID string, c
 // while the lock was awaited is read after it, so none escapes with a stale fixed IP.
 func deletePortRecord(ctx context.Context, tx database.Tx, portID string, caller callerScope) ([]FloatingIPAssociation, error) {
 	var locked string
-	err := tx.QueryRow(ctx, "SELECT id::text FROM ports WHERE id = $1 AND "+ownerOrAdmin("project_id", "$2", "$3")+" FOR UPDATE",
+	err := tx.QueryRow(ctx, "SELECT id::text FROM ports WHERE id = $1 AND "+common.OwnerOrAdmin("project_id", "$2", "$3")+" FOR UPDATE",
 		portID, caller.project, caller.admin).Scan(&locked)
 	if errors.Is(err, database.ErrNoRows) {
 		return nil, common.NewNotFoundError("port")
@@ -744,7 +744,7 @@ func storePortUpdate(ctx context.Context, tx database.Tx, portID string, w portS
 	var before portState
 	var project *string
 	err := tx.QueryRow(ctx, "SELECT id::text, project_id::text, name, device_id::text, device_owner, admin_state_up FROM ports WHERE id::text = $1 AND "+
-		ownerOrAdmin("project_id", "$2", "$3")+" FOR UPDATE", portID, caller.project, caller.admin,
+		common.OwnerOrAdmin("project_id", "$2", "$3")+" FOR UPDATE", portID, caller.project, caller.admin,
 	).Scan(&before.id, &project, &before.name, &before.deviceID, &before.deviceOwner, &before.adminStateUp)
 	if errors.Is(err, database.ErrNoRows) {
 		return before, common.NewNotFoundError("port")
@@ -916,7 +916,7 @@ func requireGroupsOfProject(ctx context.Context, q subnetQuerier, ids []string, 
 	for _, id := range ids {
 		var ok bool
 		if err := q.QueryRow(ctx,
-			"SELECT EXISTS(SELECT 1 FROM security_groups WHERE id = $1 AND "+ownerOrAdmin("project_id", "$2", "$3")+")", id, projectID, admin,
+			"SELECT EXISTS(SELECT 1 FROM security_groups WHERE id = $1 AND "+common.OwnerOrAdmin("project_id", "$2", "$3")+")", id, projectID, admin,
 		).Scan(&ok); err != nil {
 			return fmt.Errorf("look up security group %s: %w", id, err)
 		}
@@ -980,7 +980,7 @@ var ErrSecurityGroupNotFound = errors.New("security group not found")
 func ResolveSecurityGroup(ctx context.Context, q subnetQuerier, ref, projectID string, admin bool) (string, error) {
 	var id string
 	err := q.QueryRow(ctx,
-		"SELECT id FROM security_groups WHERE id::text = $1 AND "+ownerOrAdmin("project_id", "$2", "$3"), ref, projectID, admin).Scan(&id)
+		"SELECT id FROM security_groups WHERE id::text = $1 AND "+common.OwnerOrAdmin("project_id", "$2", "$3"), ref, projectID, admin).Scan(&id)
 	if err == nil {
 		return id, nil
 	}
@@ -1349,7 +1349,7 @@ func (svc *Service) ListSecurityGroups(c *gin.Context) {
 // The id is compared as text, so a malformed one is simply not found.
 func lookupSecurityGroup(ctx context.Context, q subnetQuerier, ref, projectID string, admin bool) (securityGroupRow, error) {
 	g, err := scanSecurityGroup(q.QueryRow(ctx,
-		"SELECT "+securityGroupColumns+" FROM security_groups WHERE id::text = $1 AND "+ownerOrAdmin("project_id", "$2", "$3"), ref, projectID, admin))
+		"SELECT "+securityGroupColumns+" FROM security_groups WHERE id::text = $1 AND "+common.OwnerOrAdmin("project_id", "$2", "$3"), ref, projectID, admin))
 	if !errors.Is(err, database.ErrNoRows) {
 		return g, err
 	}
@@ -1408,7 +1408,7 @@ func (svc *Service) GetSecurityGroup(c *gin.Context) {
 // membership being written.
 func lockSecurityGroup(ctx context.Context, tx database.Tx, id, projectID string, admin bool) (securityGroupRow, error) {
 	g, err := scanSecurityGroup(tx.QueryRow(ctx,
-		"SELECT "+securityGroupColumns+" FROM security_groups WHERE id::text = $1 AND "+ownerOrAdmin("project_id", "$2", "$3")+" FOR UPDATE",
+		"SELECT "+securityGroupColumns+" FROM security_groups WHERE id::text = $1 AND "+common.OwnerOrAdmin("project_id", "$2", "$3")+" FOR UPDATE",
 		id, projectID, admin))
 	if errors.Is(err, database.ErrNoRows) {
 		return g, common.NewNotFoundError("security group")
@@ -1586,7 +1586,7 @@ type CreateSecurityGroupRuleRequest struct {
 func securityGroupOwnedByCaller(ctx context.Context, pool subnetQuerier, sgID, projectID string, admin bool) (bool, error) {
 	var owned bool
 	err := pool.QueryRow(ctx,
-		"SELECT EXISTS(SELECT 1 FROM security_groups WHERE id::text = $1 AND "+ownerOrAdmin("project_id::text", "$2", "$3")+")",
+		"SELECT EXISTS(SELECT 1 FROM security_groups WHERE id::text = $1 AND "+common.OwnerOrAdmin("project_id::text", "$2", "$3")+")",
 		sgID, projectID, admin).Scan(&owned)
 	return owned, err
 }
@@ -1806,7 +1806,7 @@ func (svc *Service) GetSecurityGroupRule(c *gin.Context) {
 		       sgr.port_range_min, sgr.port_range_max, sgr.remote_ip_prefix, sgr.remote_group_id, sgr.created_at
 		FROM security_group_rules sgr
 		JOIN security_groups sg ON sg.id = sgr.security_group_id
-		WHERE sgr.id::text = $1 AND `+ownerOrAdmin("sg.project_id::text", "$2", "$3")+`
+		WHERE sgr.id::text = $1 AND `+common.OwnerOrAdmin("sg.project_id::text", "$2", "$3")+`
 	`, ruleID, c.GetString("project_id"), isAdmin(c)).Scan(&id, &sgID, &direction, &ethertype, &protocol, &portRangeMin, &portRangeMax,
 		&remoteIPPrefix, &remoteGroupID, &createdAt)
 
@@ -1884,7 +1884,7 @@ func deleteRuleRecord(ctx context.Context, tx database.Tx, ruleID, projectID str
 	err := tx.QueryRow(ctx, `
 		SELECT security_group_id::text FROM security_group_rules
 		 WHERE id::text = $1
-		   AND security_group_id IN (SELECT id FROM security_groups WHERE `+ownerOrAdmin("project_id::text", "$2", "$3")+`)`,
+		   AND security_group_id IN (SELECT id FROM security_groups WHERE `+common.OwnerOrAdmin("project_id::text", "$2", "$3")+`)`,
 		ruleID, projectID, admin).Scan(&row.group)
 	if errors.Is(err, database.ErrNoRows) {
 		return row, 0, notFound
