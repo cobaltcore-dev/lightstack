@@ -889,21 +889,30 @@ func (s *AuthService) ValidateTokenContext(ctx context.Context, tokenString stri
 	return nil, common.NewUnauthorizedError("invalid token claims")
 }
 
-// requireLiveProject refuses a project-scoped token once its project is deleted or disabled, as
-// upstream Keystone stops validating it. A project's deletion leaves its resources (SPEC-035 FR-026),
-// so nothing else would stop the token from creating more in a project that no longer exists.
+// requireLiveProject refuses a project-scoped token once its project or domain is deleted or
+// disabled, as upstream Keystone stops validating it. A project's deletion leaves its resources
+// (SPEC-035 FR-026), so nothing else would stop the token from creating more in a dead scope.
 func (s *AuthService) requireLiveProject(ctx context.Context, projectID string) error {
 	if s.pool == nil || projectID == "" {
 		return nil
 	}
-	var enabled bool
-	err := s.pool.QueryRow(ctx, `SELECT COALESCE(enabled, true) FROM projects WHERE id = $1`, projectID).Scan(&enabled)
-	if errors.Is(err, database.ErrNoRows) || (err == nil && !enabled) {
+	var projectEnabled, domainEnabled bool
+	// Legacy projects may have no domain; a domain assigned to a project must exist and be enabled.
+	err := s.pool.QueryRow(ctx, `
+		SELECT COALESCE(p.enabled, true),
+		       (p.domain_id IS NULL OR (d.id IS NOT NULL AND COALESCE(d.enabled, true)))
+		FROM projects p
+		LEFT JOIN domains d ON d.id = p.domain_id
+		WHERE p.id = $1`, projectID).Scan(&projectEnabled, &domainEnabled)
+	if errors.Is(err, database.ErrNoRows) || (err == nil && !projectEnabled) {
 		return common.NewUnauthorizedError("the token's project no longer exists or is disabled")
 	}
 	if err != nil {
 		log.Error().Err(err).Str("project_id", projectID).Msg("failed to check the token's project")
 		return common.NewServiceUnavailableError("token validation is temporarily unavailable")
+	}
+	if !domainEnabled {
+		return common.NewUnauthorizedError("the token's project domain no longer exists or is disabled")
 	}
 	return nil
 }
