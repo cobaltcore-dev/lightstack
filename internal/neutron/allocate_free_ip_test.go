@@ -45,7 +45,7 @@ func TestReleaseInstancePortsPreservesTenantOwnedPorts(t *testing.T) {
 		_, _ = testPool.Exec(context.Background(), "DELETE FROM ports WHERE id IN ($1, $2)", novaPortID, tenantPortID)
 	})
 
-	svc := NewService(testPool, "stub", nil)
+	svc := NewService(testPool, testRelease, "stub", nil)
 	if err := svc.ReleaseInstancePorts(t.Context(), instanceID); err != nil {
 		t.Fatalf("ReleaseInstancePorts: %v", err)
 	}

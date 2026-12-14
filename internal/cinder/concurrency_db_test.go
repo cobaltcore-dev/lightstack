@@ -42,7 +42,7 @@ func TestCinderConcurrencyMatrix(t *testing.T) {
 	cases := []dbtest.ConcurrencyCase{
 		{Name: "quota helper (volume create)", Run: func(t *testing.T, db database.DB) string {
 			project := cinderProject(t, map[string]int{"volumes": 3})
-			r := cinderRouter(NewService(db, "stub", "", "", testNodeName))
+			r := cinderRouter(NewService(db, testRelease, "stub", "", "", testNodeName))
 			codes := make([]int, n)
 			dbtest.Concurrently(n, func(i int) {
 				codes[i], _ = doReq(r, http.MethodPost, "/v3/volumes", volumeCreateBody(fmt.Sprintf("conc-%d", i), ""), cinderAuthHdr(project, seededUserID))
@@ -52,7 +52,7 @@ func TestCinderConcurrencyMatrix(t *testing.T) {
 		{Name: "attach", Run: func(t *testing.T, db database.DB) string {
 			project := cinderProject(t, nil)
 			volume, server := seedAvailable(t, project), seedServer(t, project)
-			r := cinderRouter(NewService(db, "stub", "", "", testNodeName))
+			r := cinderRouter(NewService(db, testRelease, "stub", "", "", testNodeName))
 			codes := make([]int, n)
 			dbtest.Concurrently(n, func(i int) {
 				codes[i], _ = doReq(r, http.MethodPost, "/v3/volumes/"+volume+"/action",
@@ -63,7 +63,7 @@ func TestCinderConcurrencyMatrix(t *testing.T) {
 		{Name: "detach", Run: func(t *testing.T, db database.DB) string {
 			project := cinderProject(t, nil)
 			volume, server := seedAvailable(t, project), seedServer(t, project)
-			r := cinderRouter(NewService(db, "stub", "", "", testNodeName))
+			r := cinderRouter(NewService(db, testRelease, "stub", "", "", testNodeName))
 			hdr := cinderAuthHdr(project, seededUserID)
 			if code, body := doReq(r, http.MethodPost, "/v3/volumes/"+volume+"/action",
 				fmt.Sprintf(`{"os-attach":{"instance_uuid":%q,"mountpoint":"/dev/vdb"}}`, server), hdr); code != http.StatusAccepted {
@@ -78,7 +78,7 @@ func TestCinderConcurrencyMatrix(t *testing.T) {
 		{Name: "volume metadata replacement", Run: func(t *testing.T, db database.DB) string {
 			project := cinderProject(t, nil)
 			volume := seedAvailable(t, project)
-			r := cinderRouter(NewService(db, "stub", "", "", testNodeName))
+			r := cinderRouter(NewService(db, testRelease, "stub", "", "", testNodeName))
 			codes := make([]int, n)
 			dbtest.Concurrently(n, func(i int) {
 				codes[i], _ = doReq(r, http.MethodPost, "/v3/volumes/"+volume+"/metadata",
@@ -95,7 +95,7 @@ func TestCinderConcurrencyMatrix(t *testing.T) {
 				snapshot, volume, project); err != nil {
 				t.Fatalf("seed a snapshot: %v", err)
 			}
-			r := cinderRouter(NewService(db, "stub", "", "", testNodeName))
+			r := cinderRouter(NewService(db, testRelease, "stub", "", "", testNodeName))
 			codes := make([]int, n)
 			dbtest.Concurrently(n, func(i int) {
 				codes[i], _ = doReq(r, http.MethodPost, "/v3/snapshots/"+snapshot+"/metadata",
@@ -106,7 +106,7 @@ func TestCinderConcurrencyMatrix(t *testing.T) {
 		{Name: "transfer create", Run: func(t *testing.T, db database.DB) string {
 			project := cinderProject(t, nil)
 			volume := seedAvailable(t, project)
-			r := cinderRouter(NewService(db, "stub", "", "", testNodeName))
+			r := cinderRouter(NewService(db, testRelease, "stub", "", "", testNodeName))
 			codes := make([]int, n)
 			dbtest.Concurrently(n, func(i int) {
 				codes[i], _ = doReq(r, http.MethodPost, "/v3/os-volume-transfer",
@@ -117,7 +117,7 @@ func TestCinderConcurrencyMatrix(t *testing.T) {
 		{Name: "transfer delete", Run: func(t *testing.T, db database.DB) string {
 			project := cinderProject(t, nil)
 			volume := seedAvailable(t, project)
-			r := cinderRouter(NewService(db, "stub", "", "", testNodeName))
+			r := cinderRouter(NewService(db, testRelease, "stub", "", "", testNodeName))
 			hdr := cinderAuthHdr(project, seededUserID)
 			code, body := doReq(r, http.MethodPost, "/v3/os-volume-transfer", fmt.Sprintf(`{"transfer":{"volume_id":%q}}`, volume), hdr)
 			if code != http.StatusAccepted {

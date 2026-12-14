@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cobaltcore-dev/lightstack/internal/apiversion"
 	"github.com/cobaltcore-dev/lightstack/internal/database"
 
 	"github.com/cobaltcore-dev/lightstack/internal/common"
@@ -25,6 +26,7 @@ import (
 // Service handles Neutron API endpoints
 type Service struct {
 	pool             database.DB
+	release          apiversion.Release // the OpenStack release the API presents (SPEC-036)
 	mode             string
 	brManager        bridgeDataplane
 	vxlanCoordinator *VXLANCoordinator
@@ -103,7 +105,9 @@ const nextZone = `(SELECT CASE WHEN NOT EXISTS (SELECT 1 FROM networks WHERE ct_
 const ctZoneLock = "lightstack:ct-zone"
 
 // NewService creates a new Neutron service
-func NewService(pool database.DB, mode string, cacheInstance *cache.Cache) *Service {
+// release is the OpenStack release the API presents (SPEC-036): the version documents and the
+// extension list read it.
+func NewService(pool database.DB, release apiversion.Release, mode string, cacheInstance *cache.Cache) *Service {
 	uplink := networking.DefaultUplinkInterface
 	if mode == "stub" {
 		uplink = func() (string, error) { return "", nil }
@@ -116,6 +120,7 @@ func NewService(pool database.DB, mode string, cacheInstance *cache.Cache) *Serv
 	}
 	svc := &Service{
 		pool:      pool,
+		release:   release,
 		mode:      mode,
 		nsManager: networking.NewNetworkNamespaceManager(mode),
 		brManager: networking.NewBridgeManager(mode),
@@ -337,8 +342,8 @@ func (svc *Service) SetVXLANCoordinator(coordinator *VXLANCoordinator) {
 func (svc *Service) GetVersion(c *gin.Context) {
 	c.JSON(200, gin.H{
 		"version": gin.H{
-			"id":     "v2.0",
-			"status": "CURRENT",
+			"id":     svc.release.Network.ID,
+			"status": svc.release.Network.Status,
 			"links": []gin.H{
 				// Absolute, from the shared rule: a client reading this during
 				// discovery has nothing to resolve a bare path against
@@ -356,8 +361,8 @@ func (svc *Service) ListVersions(c *gin.Context) {
 	c.JSON(200, gin.H{
 		"versions": []gin.H{
 			{
-				"id":     "v2.0",
-				"status": "CURRENT",
+				"id":     svc.release.Network.ID,
+				"status": svc.release.Network.Status,
 				"links": []gin.H{
 					{"rel": "self", "href": fmt.Sprintf("%s/v2.0", common.BaseURL(c, 9696))},
 				},
@@ -366,92 +371,26 @@ func (svc *Service) ListVersions(c *gin.Context) {
 	})
 }
 
-// ListExtensions lists available API extensions
+// ListExtensions lists the extensions the selected release advertises, in its order (SPEC-036).
+// Horizon and openstacksdk read it to decide what to offer. Each alias's text, and why it is
+// advertised, lives with the version table (internal/apiversion, network_extensions.go).
+//
+// Every entry carries the full upstream shape {alias, name, description, updated, links}. `links`
+// is part of the entry in the Network v2 api-ref and is empty for all of these — a client that reads
+// it unconditionally gets [] rather than a missing key (SPEC-020 T043).
 func (svc *Service) ListExtensions(c *gin.Context) {
-	// Return list of supported extensions
-	// Horizon uses this to determine feature availability.
-	//
-	// Every entry carries the full upstream shape {alias, name, description, updated, links}.
-	// `links` is part of the entry in the Network v2 api-ref and is empty for all of these —
-	// a client that reads it unconditionally gets [] rather than a missing key (SPEC-020 T043).
-	c.JSON(200, gin.H{
-		"extensions": []gin.H{
-			{
-				"alias":       "security-group",
-				"name":        "security-group",
-				"description": "The security groups extension",
-				"updated":     "2012-10-05T10:00:00-00:00",
-				"links":       []gin.H{},
-			},
-			{
-				// SPEC-033 FR-050, FR-051: groups may be stateless. openstacksdk and the CLI check for
-				// this alias before they send "stateful".
-				"alias":       "stateful-security-group",
-				"name":        "Stateful security group",
-				"description": "Indicates if the security group is stateful or not",
-				"updated":     "2019-11-26T09:00:00-00:00",
-				"links":       []gin.H{},
-			},
-			{
-				"alias":       "router",
-				"name":        "Neutron L3 Router",
-				"description": "Router abstraction for basic L3 forwarding",
-				"updated":     "2012-07-20T10:00:00-00:00",
-				"links":       []gin.H{},
-			},
-			{
-				"alias":       "port-security",
-				"name":        "Port Security",
-				"description": "Port security extension",
-				"updated":     "2012-07-23T10:00:00-00:00",
-				"links":       []gin.H{},
-			},
-			{
-				"alias":       "binding",
-				"name":        "Port Binding",
-				"description": "Expose port bindings of a virtual port to external application",
-				"updated":     "2014-02-03T10:00:00-00:00",
-				"links":       []gin.H{},
-			},
-			{
-				"alias":       "provider",
-				"name":        "Provider Network",
-				"description": "Provider network extension",
-				"updated":     "2012-09-07T10:00:00-00:00",
-				"links":       []gin.H{},
-			},
-			{
-				"alias":       "quotas",
-				"name":        "Quota management support",
-				"description": "Expose resource quotas",
-				"updated":     "2012-07-29T10:00:00-00:00",
-				"links":       []gin.H{},
-			},
-			{
-				// Horizon's admin Network list assigns its Project column inside a block guarded by
-				// this alias — an unrelated capability, but the same loop — so without it the
-				// ownership column rendered "-" for every network while the API returned the right
-				// owner (SPEC-024 host pass, finding 2). The guard also fetches each network's
-				// agents, so the alias is only honest alongside GET /networks/{id}/dhcp-agents;
-				// Lightstack hosts none and reports an empty list.
-				"alias":       "dhcp_agent_scheduler",
-				"name":        "DHCP Agent Scheduler",
-				"description": "Schedule networks among dhcp agents",
-				"updated":     "2013-02-07T10:00:00-00:00",
-				"links":       []gin.H{},
-			},
-			{
-				// Advertised because /quotas/{project}/details is served. Horizon 2025.2
-				// calls that endpoint without checking for this alias, so the alias is for
-				// API fidelity, not what makes the Overview widget work (SPEC-020 FR-013).
-				"alias":       "quota_details",
-				"name":        "Quota details management support",
-				"description": "Expose functions for quotas usage statistics per project",
-				"updated":     "2017-02-10T10:00:00-00:00",
-				"links":       []gin.H{},
-			},
-		},
-	})
+	exts := apiversion.ExtensionsOf(svc.release.Network.Extensions)
+	out := make([]gin.H, 0, len(exts))
+	for _, e := range exts {
+		out = append(out, gin.H{
+			"alias":       e.Alias,
+			"name":        e.Name,
+			"description": e.Description,
+			"updated":     e.Updated,
+			"links":       []gin.H{},
+		})
+	}
+	c.JSON(200, gin.H{"extensions": out})
 }
 
 // neutronQuotaDefaults holds the default network limits.

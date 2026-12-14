@@ -2,6 +2,11 @@
 # sees: libvirtd opens the paths Lightstack writes into the domain XML.
 # state_path: /var/lib/lightstack
 
+# Which OpenStack release the APIs present: actual = 2026.2 Hibiscus (the default),
+# previous = 2026.1 Gazpacho. LIGHTSTACK_API_VERSION overrides it. Every node of a
+# multi-node deployment uses the same value.
+api_version: actual
+
 database:
   url: "postgres://lightstack:secret@localhost/lightstack?sslmode=disable"
   max_connections: 50  # Increased from 20 for higher concurrency

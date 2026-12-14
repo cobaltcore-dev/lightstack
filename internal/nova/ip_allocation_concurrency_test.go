@@ -43,7 +43,7 @@ func TestConcurrentPortWritersReserveOneAddress(t *testing.T) {
 		t.Fatal(err)
 	}
 	novaRouter := newNovaTestRouter()
-	networkSvc := neutron.NewService(testPool, "stub", nil)
+	networkSvc := neutron.NewService(testPool, testRelease, "stub", nil)
 	portRouter := gin.New()
 	portRouter.Use(func(c *gin.Context) {
 		c.Set("project_id", seededProjectID)

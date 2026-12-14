@@ -73,7 +73,7 @@ func TestRebuildResponseToleratesMissingFlavor(t *testing.T) {
 	// Rebuild doesn't need a flavor lookup. Use real mode so the handler returns without
 	// scheduling the stub-mode background status transition.
 	gin.SetMode(gin.TestMode)
-	svc := NewService(testPool, "", "real", nil)
+	svc := NewService(testPool, testRelease, "", "real", nil)
 	r := gin.New()
 	r.Use(testAuthMiddleware())
 	svc.RegisterRoutes(&r.RouterGroup)

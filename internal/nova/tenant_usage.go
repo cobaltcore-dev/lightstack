@@ -134,7 +134,7 @@ func checkUsageQuery(c *gin.Context, index bool) *common.OpenStackError {
 	if apiErr := refuseUnknownUsageParams(c, index); apiErr != nil {
 		return apiErr
 	}
-	if !requestedMicroversion(c).atLeast(microversionUsagePaging) {
+	if !requestedMicroversion(c).AtLeast(microversionUsagePaging) {
 		return nil
 	}
 	for _, raw := range c.QueryArray("limit") {
@@ -149,7 +149,7 @@ func checkUsageQuery(c *gin.Context, index bool) *common.OpenStackError {
 // refuseUnknownUsageParams refuses, from 2.75, a query parameter the report's schema does not name,
 // worded as upstream's schema validation words it. Below 2.75 they are ignored.
 func refuseUnknownUsageParams(c *gin.Context, index bool) *common.OpenStackError {
-	if !requestedMicroversion(c).atLeast(microversionStrictQuery) {
+	if !requestedMicroversion(c).AtLeast(microversionStrictQuery) {
 		return nil
 	}
 	allowed := map[string]bool{"start": true, "end": true, "limit": true, "marker": true, "detailed": index}
@@ -178,7 +178,7 @@ func readUsageRequest(c *gin.Context, pool database.DB, index bool) (usageReques
 	if apiErr := req.readWindow(c); apiErr != nil {
 		return req, apiErr
 	}
-	if !requestedMicroversion(c).atLeast(microversionUsagePaging) {
+	if !requestedMicroversion(c).AtLeast(microversionUsagePaging) {
 		return req, nil
 	}
 	return req, req.readPaging(c, pool)

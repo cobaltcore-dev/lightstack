@@ -74,7 +74,7 @@ func newBootVolumeService(t *testing.T, cinder CinderService) (*Service, *gin.En
 	if err != nil {
 		t.Fatalf("building stub VM manager: %v", err)
 	}
-	svc := NewService(testPool, "", "real", nil)
+	svc := NewService(testPool, testRelease, "", "real", nil)
 	svc.vmManager = mgr
 	if cinder != nil {
 		svc.SetCinderService(cinder)

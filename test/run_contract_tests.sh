@@ -1,6 +1,6 @@
 #!/bin/bash
 # Comprehensive Lightstack API Contract Testing Script
-# Tests all services against OpenStack 2025.2 compatibility
+# Tests all services against the OpenStack release api_version selects
 
 set -euo pipefail
 

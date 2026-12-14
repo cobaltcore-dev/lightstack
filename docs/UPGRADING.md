@@ -350,3 +350,27 @@ reference, changes nothing, and leaves the database marked dirty at version 1. T
 1. run `lightstack-migrate force 2` to mark the database clean again, since its schema is unchanged;
 2. delete the resources of deleted projects;
 3. run `lightstack-migrate down` again.
+
+### OpenStack release: `api_version`
+
+Lightstack no longer targets OpenStack Flamingo (2025.2). It serves the two newest stable releases,
+and the new top-level setting `api_version` chooses which:
+
+| `api_version` | OpenStack release |
+|---|---|
+| `actual` (default) | 2026.2 Hibiscus |
+| `previous` | 2026.1 Gazpacho |
+
+- **Nothing to do for the default.** A configuration without the setting serves `actual`.
+- **To serve the previous release**, set `api_version: previous`, or `LIGHTSTACK_API_VERSION=previous`
+  in the environment, or the chart value `apiVersion: previous`. The chart passes `apiVersion` to its
+  pods as `LIGHTSTACK_API_VERSION`, so under `secrets.existingSecret` it overrides your file's
+  `api_version`; it refuses `LIGHTSTACK_API_VERSION` in `extraEnv`.
+- **An unknown value stops startup**: `api_version "<value>" is not valid; accepted values: actual,
+  previous`. Check a configuration that already carries the key for a misspelling.
+- **Switching needs no migration.** The database is the same for both values; change the setting and
+  restart. Every node of a multi-node deployment uses the same value.
+- **One visible change:** Block Storage's root version document (`GET :8776/`) now advertises maximum
+  `3.71`, as its `/v3` document already did. Before, it said `3.70`. Every other version document is
+  unchanged in this release; each service's values for Hibiscus and Gazpacho arrive with that
+  service's own changes.

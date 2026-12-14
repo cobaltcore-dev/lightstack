@@ -220,7 +220,7 @@ func newBootService(t *testing.T, neutron NeutronService) (*Service, *gin.Engine
 		t.Fatalf("building stub VM manager: %v", err)
 	}
 
-	svc := NewService(testPool, "", "real", nil)
+	svc := NewService(testPool, testRelease, "", "real", nil)
 	svc.vmManager = mgr
 	svc.SetNeutronService(neutron)
 	t.Cleanup(svc.Shutdown)

@@ -51,7 +51,7 @@ func TestServiceRunsOnItsOwnPool(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	auth := NewAuthService(pool, "pool-injection-test-secret", time.Hour)
-	NewService(pool, auth).RegisterRoutes(&r.RouterGroup, func(c *gin.Context) {
+	NewService(pool, testRelease, auth).RegisterRoutes(&r.RouterGroup, func(c *gin.Context) {
 		if roles := c.GetHeader("X-Test-Roles"); roles != "" {
 			c.Set("roles", strings.Split(roles, ","))
 		}

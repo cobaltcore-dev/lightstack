@@ -76,7 +76,7 @@ func (f *fakeBacking) calls(record *[]string) []string {
 // backingRouter serves a service whose block storage is fake, reserving under node.
 func backingRouter(t *testing.T, fake *fakeBacking, node string) (*Service, *gin.Engine) {
 	t.Helper()
-	svc := NewService(testPool, "stub", "", "", node)
+	svc := NewService(testPool, testRelease, "stub", "", "", node)
 	svc.cephClient = fake
 	return svc, cinderRouter(svc)
 }

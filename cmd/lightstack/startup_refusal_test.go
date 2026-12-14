@@ -162,6 +162,14 @@ func TestStartupRefusals(t *testing.T) {
 			msg: "database.url selects sqlite, but neutron.vxlan_enabled is true; SQLite serves a single node only"},
 		{name: "SQLite inside a storage tree", url: func(w string) string { return "sqlite://" + filepath.Join(w, "state", "images", "control", "x.db") },
 			msg: "lies inside the node-local storage directory"},
+		// SPEC-036 FR-003, FR-001a: every entry point reads the same configuration, so each refuses an
+		// unknown api_version, from the file or from the environment, before it opens anything.
+		{name: "unknown api_version", url: func(w string) string { return "sqlite://" + w + "/db/x.db" },
+			extra: "api_version: bogus\n",
+			msg:   `api_version "bogus" is not valid; accepted values: actual, previous`},
+		{name: "unknown LIGHTSTACK_API_VERSION", url: func(w string) string { return "sqlite://" + w + "/db/x.db" },
+			env: map[string]string{"LIGHTSTACK_API_VERSION": "Actual"},
+			msg: `api_version "Actual" is not valid; accepted values: actual, previous`},
 	} {
 		for _, ep := range entryPoints {
 			if tc.serverOnly && ep.name != "server" {
@@ -529,5 +537,73 @@ func TestStatusOnAMissingSQLiteFile(t *testing.T) {
 	}
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Errorf("status created %s (stat: %v)", dir, err)
+	}
+}
+
+// TestStartupLogsAPIVersion pins SPEC-036 FR-004: the server names the api_version it serves and the
+// OpenStack release that resolves to, before it opens the database. An unreachable PostgreSQL stops
+// it right after that line; a missing SQLite file would not, because the server creates it.
+func TestStartupLogsAPIVersion(t *testing.T) {
+	const unreachable = "postgres://x:y@127.0.0.1:1/x?sslmode=disable&connect_timeout=1"
+	for _, tc := range []struct {
+		name, extra string
+		env         map[string]string
+		want        string
+	}{
+		{name: "default", want: "API version: actual (OpenStack 2026.2 Hibiscus)"},
+		{name: "file", extra: "api_version: previous\n", want: "API version: previous (OpenStack 2026.1 Gazpacho)"},
+		{name: "environment", env: map[string]string{"LIGHTSTACK_API_VERSION": "previous"},
+			want: "API version: previous (OpenStack 2026.1 Gazpacho)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			extra := tc.extra + fmt.Sprintf("state_path: %q\n", filepath.Join(t.TempDir(), "state"))
+			out := run(t, entryPoints[0], unreachable, extra, tc.env)
+			if out.code == 0 {
+				t.Fatalf("the server started against an unreachable database; output:\n%s", out.output)
+			}
+			if !strings.Contains(out.output, tc.want) {
+				t.Errorf("output does not contain %q:\n%s", tc.want, out.output)
+			}
+		})
+	}
+}
+
+// TestAPIVersionSwitchKeepsDatabase pins SPEC-036 FR-013, FR-014 and SC-005: the setting selects what
+// the APIs expose, never what is stored, so a database migrated under one value needs nothing under
+// the other. Migrated with actual, then run again with previous: nothing is applied.
+func TestAPIVersionSwitchKeepsDatabase(t *testing.T) {
+	dir := t.TempDir()
+	url := "sqlite://" + filepath.Join(dir, "db", "lightstack.db")
+	extra := fmt.Sprintf("state_path: %q\n", filepath.Join(dir, "state"))
+	migrate := entryPoints[3]
+
+	applied := func() int {
+		t.Helper()
+		db, err := database.Open(context.Background(), url, database.Options{MustExist: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		var n int
+		if err := db.QueryRow(context.Background(), "SELECT count(*) FROM applied_migrations").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	if out := run(t, migrate, url, extra+"api_version: actual\n", nil); out.code != 0 {
+		t.Fatalf("migrate under actual: exit %d\n%s", out.code, out.output)
+	}
+	before := applied()
+
+	out := run(t, migrate, url, extra, map[string]string{"LIGHTSTACK_API_VERSION": "previous"})
+	if out.code != 0 {
+		t.Fatalf("migrate under previous: exit %d\n%s", out.code, out.output)
+	}
+	if !strings.Contains(out.output, "Database is already up to date") {
+		t.Errorf("switching to previous applied something:\n%s", out.output)
+	}
+	if after := applied(); after != before {
+		t.Errorf("applied_migrations rows: %d under actual, %d after switching to previous", before, after)
 	}
 }

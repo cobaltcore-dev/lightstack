@@ -48,7 +48,7 @@ func TestValidateTokenRejectsDisabledProjectDomain(t *testing.T) {
 		},
 	})
 	router := gin.New()
-	router.GET("/v3/auth/tokens", NewService(testPool, auth).ValidateToken)
+	router.GET("/v3/auth/tokens", NewService(testPool, testRelease, auth).ValidateToken)
 	identityRouter := newIdentityTestRouter()
 	for _, tc := range []struct {
 		name    string

@@ -20,8 +20,8 @@ import (
 func newNovaWithNetwork(t *testing.T) (*gin.Engine, *Service, *neutron.Service) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	svc := NewService(testPool, "", "stub", nil)
-	network := neutron.NewService(testPool, "stub", nil)
+	svc := NewService(testPool, testRelease, "", "stub", nil)
+	network := neutron.NewService(testPool, testRelease, "stub", nil)
 	svc.SetNeutronService(network)
 	r := gin.New()
 	r.Use(testAuthMiddleware())

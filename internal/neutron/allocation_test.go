@@ -151,7 +151,7 @@ func TestRequestedAddresses(t *testing.T) {
 func TestConcurrentPortAllocationsAreDistinct(t *testing.T) {
 	requireDB(t)
 	networkID, _ := seedN4Subnet(t, "10.87.5.0/24", "10.87.5.1")
-	svc := NewService(testPool, "stub", nil)
+	svc := NewService(testPool, testRelease, "stub", nil)
 	var mu sync.Mutex
 	got := map[string]int{}
 	var wg sync.WaitGroup

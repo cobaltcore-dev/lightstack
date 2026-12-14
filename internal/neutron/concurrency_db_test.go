@@ -53,7 +53,7 @@ func TestNeutronConcurrencyMatrix(t *testing.T) {
 			netID := seedNetwork(t, "conc-"+uuid.NewString()[:8])
 			gw := "10.97.0.1"
 			seedSubnet(t, netID, "conc", "10.97.0.0/24", &gw, 4, false)
-			svc := NewService(db, "stub", nil)
+			svc := NewService(db, testRelease, "stub", nil)
 			errs := make([]error, n)
 			dbtest.Concurrently(n, func(i int) {
 				_, errs[i] = svc.AllocatePortForInstance(context.Background(), InstancePort{NetworkID: netID, ProjectID: seededProjectID, InstanceID: uuid.NewString(), SecurityGroupIDs: nil, CopyGroupsFrom: "", Admin: false})

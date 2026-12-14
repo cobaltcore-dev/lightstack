@@ -37,7 +37,7 @@ func newNoHypervisorService(t *testing.T, mgr *hypervisor.VMManager) *gin.Engine
 func newNoHypervisorServiceAndRouter(t *testing.T, mgr *hypervisor.VMManager) (*Service, *gin.Engine) {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
-	svc := NewService(testPool, "", "real", nil)
+	svc := NewService(testPool, testRelease, "", "real", nil)
 	if mgr != nil {
 		svc.vmManager = mgr
 	}
@@ -282,7 +282,7 @@ func TestNoHypervisorActionAnswersGeneric500(t *testing.T) {
 // leaves a manager, connected or not; only a refused URI fails it.
 func TestInitHypervisorRealModeAlwaysHasAManager(t *testing.T) {
 	dir := t.TempDir()
-	svc := NewService(nil, filepath.Join(dir, "missing-sock"), "real", nil)
+	svc := NewService(nil, testRelease, filepath.Join(dir, "missing-sock"), "real", nil)
 	if err := svc.InitHypervisor(); err != nil {
 		t.Fatalf("InitHypervisor with no libvirt socket: %v; want an unconnected manager", err)
 	}
@@ -291,7 +291,7 @@ func TestInitHypervisorRealModeAlwaysHasAManager(t *testing.T) {
 	}
 	svc.vmManager.Close()
 
-	refused := NewService(nil, "qemu+tcp://h/system", "real", nil)
+	refused := NewService(nil, testRelease, "qemu+tcp://h/system", "real", nil)
 	if err := refused.InitHypervisor(); err == nil {
 		t.Error("InitHypervisor accepted qemu+tcp://h/system")
 	}

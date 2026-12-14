@@ -46,7 +46,7 @@ func newConsoleTestRouter(t *testing.T, mode string, opts ...func(*Service)) (*g
 			c.Set("roles", strings.Split(roles, ","))
 		}
 	})
-	svc := NewService(testPool, "", mode, nil)
+	svc := NewService(testPool, testRelease, "", mode, nil)
 	store := console.NewStore(testPool, t.TempDir(), 10*time.Minute)
 	svc.SetConsoleStore(store)
 	svc.SetConsoleProxyBaseURL("http://console.example:6080")
@@ -175,7 +175,7 @@ func TestConsoleWithoutAHypervisorIsAnOutage(t *testing.T) {
 		t.Errorf("a real-mode outage must not be reported as stub mode; got: %s", body)
 	}
 
-	svc := NewService(testPool, "", "real", nil)
+	svc := NewService(testPool, testRelease, "", "real", nil)
 	if _, _, err := svc.CurrentConsoleSocket(t.Context(), id); !errors.Is(err, errNoHypervisor) {
 		t.Errorf("CurrentConsoleSocket error = %v; want errNoHypervisor", err)
 	}
