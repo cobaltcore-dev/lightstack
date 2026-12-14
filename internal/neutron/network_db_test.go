@@ -62,7 +62,7 @@ func newNeutronTestRouterWithService() (*gin.Engine, *Service) {
 			c.Set("roles", strings.Split(roles, ","))
 		}
 	})
-	svc := NewService(testPool, "stub", nil)
+	svc := NewService(testPool, testRelease, "stub", nil)
 	svc.RegisterNodeRoutes(&r.RouterGroup)
 	svc.RegisterRoutes(&r.RouterGroup)
 	return r, svc

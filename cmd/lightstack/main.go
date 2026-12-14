@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/cobaltcore-dev/lightstack/internal/apiversion"
 	"github.com/cobaltcore-dev/lightstack/internal/cinder"
 	"github.com/cobaltcore-dev/lightstack/internal/common"
 	"github.com/cobaltcore-dev/lightstack/internal/compute"
@@ -87,6 +88,10 @@ func main() {
 		log.Fatalf("Cannot determine the node name: %v; set LIGHTSTACK_NODE_NAME", err)
 	}
 
+	// The OpenStack release the APIs present (SPEC-036), selected by LoadConfig.
+	release := cfg.Release
+	log.Printf("API version: %s (OpenStack %s)", cfg.APIVersion, release.Name)
+
 	// Initialize structured logging
 	middleware.InitLogger(&cfg.Logging)
 
@@ -143,14 +148,14 @@ func main() {
 	authService := keystone.NewAuthService(pool, cfg.Keystone.JWTSecret, cfg.Keystone.TokenTTL)
 	authService.SetGlanceS3Endpoint(cfg.Glance.S3Endpoint)             // advertise the RGW endpoint in the s3 catalog
 	authService.SetRGWCompatTenantIDs(cfg.Keystone.RGWCompatTenantIDs) // RGW-safe project ids in token payloads
-	keystoneService := keystone.NewService(pool, authService)
+	keystoneService := keystone.NewService(pool, release, authService)
 
 	// Set default libvirt mode if not specified
 	libvirtMode := cfg.Nova.LibvirtMode
 	if libvirtMode == "" {
 		libvirtMode = "stub"
 	}
-	novaService := nova.NewService(pool, cfg.Nova.LibvirtURI, libvirtMode, cacheInstance)
+	novaService := nova.NewService(pool, release, cfg.Nova.LibvirtURI, libvirtMode, cacheInstance)
 
 	// Initialize the hypervisor. In real mode the connection to libvirt is made in the
 	// background, and the console socket directory every domain names (SPEC-021 FR-017a) is
@@ -172,7 +177,7 @@ func main() {
 	if networkingMode == "" {
 		networkingMode = "stub"
 	}
-	neutronService := neutron.NewService(pool, networkingMode, cacheInstance)
+	neutronService := neutron.NewService(pool, release, networkingMode, cacheInstance)
 	log.Printf("Neutron initialized in %s mode", networkingMode)
 
 	// Health checker for the Kubernetes probes (SPEC-013): readiness gates on the database being
@@ -292,7 +297,7 @@ func main() {
 	if cinderStorageMode == "" {
 		cinderStorageMode = "stub"
 	}
-	cinderService := cinder.NewService(pool, cinderStorageMode, cfg.Cinder.CephPool, cfg.Cinder.CephConf, nodeName)
+	cinderService := cinder.NewService(pool, release, cinderStorageMode, cfg.Cinder.CephPool, cfg.Cinder.CephConf, nodeName)
 	log.Printf("Cinder initialized in %s mode", cinderStorageMode)
 	// Register this process as a live reservation owner and keep its heartbeat fresh before
 	// the sweep runs, so the sweep tells this process's creates from a stopped owner's and a
@@ -317,6 +322,7 @@ func main() {
 	}
 	glanceService, err := glance.NewService(
 		pool,
+		release,
 		glanceStorageMode,
 		cfg.Glance.CephPool,
 		cfg.Glance.CephConf,
@@ -398,12 +404,12 @@ func main() {
 		stateReconciler.Interval(), cfg.Nova.InstanceActionRetention)
 
 	// Initialize placement service
-	placementService := placement.NewService()
+	placementService := placement.NewService(release)
 	log.Println("Placement service initialized")
 
 	// Create HTTP servers for each service
 	servers := []*http.Server{
-		createKeystoneServer(cfg, keystoneService, authService, healthChecker),
+		createKeystoneServer(cfg, keystoneService, authService, healthChecker, release),
 		createNovaServer(cfg, novaService, authService),
 		createNeutronServer(cfg, neutronService, authService),
 		createCinderServer(cfg, cinderService, authService),
@@ -793,7 +799,8 @@ func newEngine() *gin.Engine {
 	return r
 }
 
-func createKeystoneServer(cfg *common.Config, svc *keystone.Service, authService *keystone.AuthService, checker *health.Checker) *http.Server {
+// release supplies the root version document, which this server builds itself (SPEC-036).
+func createKeystoneServer(cfg *common.Config, svc *keystone.Service, authService *keystone.AuthService, checker *health.Checker, release apiversion.Release) *http.Server {
 	r := newEngine()
 	// FIRST, and on the engine rather than only the /v3 group (which keeps
 	// its own copy for the test routers): keystone answers in its own error
@@ -820,8 +827,8 @@ func createKeystoneServer(cfg *common.Config, svc *keystone.Service, authService
 			"versions": gin.H{
 				"values": []gin.H{
 					{
-						"id":     "v3.14",
-						"status": "stable",
+						"id":     release.Identity.ID,
+						"status": release.Identity.Status,
 						"links": []gin.H{
 							{"rel": "self", "href": fmt.Sprintf("http://localhost:%d/v3", cfg.Keystone.Port)},
 						},

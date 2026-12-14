@@ -21,7 +21,7 @@ Just as **K3s** is to Kubernetes, **lightstack** is to OpenStack:
 - **Simple**: One process, one database, zero message queues
 - **Drop-in Compatible**: Use existing Terraform scripts and OpenStack CLI unchanged (Horizon's UI is API-compatible but **not** a drop-in for resource management — see the [compatibility report](docs/compatibility/HORIZON_COMPATIBILITY_REPORT.md))
 - **Production Ready**: All HIGH and MEDIUM priority features complete
-- **Modern**: Supports OpenStack Flamingo (2025.2) and later versions only
+- **Modern**: Serves the two newest stable OpenStack releases, 2026.2 Hibiscus and 2026.1 Gazpacho, selected by `api_version` ([configuration](docs/CONFIGURATION.md#openstack-release))
 
 ## 🆕 What's New in v0.6.0
 
@@ -186,7 +186,7 @@ open http://localhost/dashboard
 **What's included**:
 - PostgreSQL 18 database
 - lightstack services (Keystone, Nova, Neutron, Cinder, Glance)
-- Horizon Dashboard (OpenStack Flamingo 2025.2)
+- Horizon Dashboard
 - noVNC console proxy
 - Complete web UI for cloud management
 
@@ -230,7 +230,7 @@ See [docs/QUICKSTART.md](docs/QUICKSTART.md) for the complete quick start guide.
 
 **IMPORTANT**: Horizon dashboard integration is **extended functionality** (not core lightstack feature). Horizon requires independent setup and configuration to work with lightstack. See setup guides below for detailed integration steps.
 
-Lightstack serves the OpenStack APIs that Horizon (Flamingo 2025.2 and later) consumes. **The dashboard is usable for resource management**: creating a network with a subnet, creating a volume and launching an instance all work from the UI, verified in stub and real mode (#532, #533). Open UI gaps: the noVNC console (F1), standalone port create in real mode (F10), router gateways (F11), project create (F13) and domain switching (F18). See the [Horizon Compatibility Report](docs/compatibility/HORIZON_COMPATIBILITY_REPORT.md) (findings F1–F18).
+Lightstack serves the OpenStack APIs that Horizon consumes. **The dashboard is usable for resource management**: creating a network with a subnet, creating a volume and launching an instance all work from the UI, verified in stub and real mode (#532, #533). Open UI gaps: the noVNC console (F1), standalone port create in real mode (F10), router gateways (F11), project create (F13) and domain switching (F18). See the [Horizon Compatibility Report](docs/compatibility/HORIZON_COMPATIBILITY_REPORT.md) (findings F1–F18).
 
 **Features** — each works through the **API/CLI**; the trailing note is the *dashboard* status from the
 [compatibility report](docs/compatibility/HORIZON_COMPATIBILITY_REPORT.md):
@@ -250,9 +250,9 @@ Lightstack serves the OpenStack APIs that Horizon (Flamingo 2025.2 and later) co
 - **Integration Details**: [docs/HORIZON_INTEGRATION.md](docs/HORIZON_INTEGRATION.md) - Architecture and troubleshooting
 
 **Version Requirements**:
-- lightstack supports OpenStack **Flamingo (2025.2) and later versions only**
-- Earlier OpenStack releases (Zed, Yoga, etc.) are **not supported**
-- Use Horizon Flamingo image: `quay.io/openstack.kolla/horizon:2025.2-ubuntu-noble`
+- lightstack serves the two newest stable OpenStack releases, **2026.2 Hibiscus** (`api_version: actual`, the default) and **2026.1 Gazpacho** (`api_version: previous`)
+- Older OpenStack API releases are **not served**
+- Horizon reads the APIs of the release `api_version` selects
 
 **Configuration**:
 

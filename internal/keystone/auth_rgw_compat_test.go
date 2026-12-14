@@ -43,7 +43,7 @@ func newRGWCompatRouter(rgwCompat bool) *gin.Engine {
 	r := gin.New()
 	authSvc := NewAuthService(testPool, rgwCompatTestSecret, time.Hour)
 	authSvc.SetRGWCompatTenantIDs(rgwCompat)
-	NewService(testPool, authSvc).RegisterRoutes(&r.RouterGroup, func(c *gin.Context) {
+	NewService(testPool, testRelease, authSvc).RegisterRoutes(&r.RouterGroup, func(c *gin.Context) {
 		if roles := c.GetHeader("X-Test-Roles"); roles != "" {
 			c.Set("roles", strings.Split(roles, ","))
 		}
@@ -886,7 +886,7 @@ func TestRenderS3TokenTenantEncoding(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			authSvc := NewAuthService(testPool, rgwCompatTestSecret, time.Hour)
 			authSvc.SetRGWCompatTenantIDs(tc.rgwCompat)
-			svc := NewService(testPool, authSvc)
+			svc := NewService(testPool, testRelease, authSvc)
 
 			w := httptest.NewRecorder()
 			c, _ := gin.CreateTestContext(w)
@@ -925,7 +925,7 @@ func TestRenderS3TokenTenantEncoding(t *testing.T) {
 	t.Run("flag on: alternate UUID encodings canonicalize before encoding", func(t *testing.T) {
 		authSvc := NewAuthService(testPool, rgwCompatTestSecret, time.Hour)
 		authSvc.SetRGWCompatTenantIDs(true)
-		svc := NewService(testPool, authSvc)
+		svc := NewService(testPool, testRelease, authSvc)
 
 		for _, raw := range []string{
 			strings.ReplaceAll(rgwCompatProjectID, "-", ""), // 32 hex, no dashes

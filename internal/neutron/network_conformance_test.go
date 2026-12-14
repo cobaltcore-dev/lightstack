@@ -820,7 +820,7 @@ func TestGetNetworkCacheDoesNotCrossRoles_DB(t *testing.T) {
 			c.Set("roles", strings.Split(roles, ","))
 		}
 	})
-	NewService(testPool, "stub", cacheInst).RegisterRoutes(&r.RouterGroup)
+	NewService(testPool, testRelease, "stub", cacheInst).RegisterRoutes(&r.RouterGroup)
 
 	adminHdr := map[string]string{"X-Test-Project": seededProjectID, "X-Test-Roles": "admin"}
 	memberHdr := map[string]string{"X-Test-Project": seededProjectID, "X-Test-Roles": "member"}

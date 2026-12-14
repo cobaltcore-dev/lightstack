@@ -63,7 +63,7 @@ func TestReadDHCPStateTellsUnreadFromAbsent(t *testing.T) {
 // cannot be forced here; the contract around it can.
 func TestPruneDeletedNetworksKeepsWhatAReadCanSee(t *testing.T) {
 	requireDB(t)
-	svc := NewService(testPool, "stub", nil)
+	svc := NewService(testPool, testRelease, "stub", nil)
 	r := NewNetworkReconciler(svc, 0)
 
 	live := seedNetwork(t, "spec024-prune-live-"+uuid.NewString()[:8])

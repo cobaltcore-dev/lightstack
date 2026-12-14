@@ -4,9 +4,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/cobaltcore-dev/lightstack/internal/apiversion"
 )
 
 func TestLoadConfig(t *testing.T) {
@@ -838,4 +841,63 @@ func TestLoadConfigNeutronNetworkNode(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestLoadConfigAPIVersion pins SPEC-036 FR-001–FR-003 and FR-001a: api_version selects actual or
+// previous, empty means actual, LIGHTSTACK_API_VERSION replaces the file's value when it is set and
+// non-empty, and anything else stops configuration loading with the contract's message.
+func TestLoadConfigAPIVersion(t *testing.T) {
+	const absent = "<absent>"
+	refused := func(v string) string {
+		return `api_version "` + v + `" is not valid; accepted values: actual, previous`
+	}
+	for _, tc := range []struct {
+		name, file, env string
+		want            string // the loaded value, or "" when loading must fail
+		err             string
+	}{
+		{name: "absent", file: absent, want: "actual"},
+		{name: "empty", file: `""`, want: "actual"},
+		{name: "actual", file: "actual", want: "actual"},
+		{name: "previous", file: "previous", want: "previous"},
+		{name: "environment wins", file: "previous", env: "actual", want: "actual"},
+		{name: "empty environment keeps the file", file: "previous", env: "", want: "previous"},
+		{name: "environment over an absent setting", file: absent, env: "previous", want: "previous"},
+		{name: "bogus environment", file: "actual", env: "bogus", err: refused("bogus")},
+		{name: "wrong case", file: "Actual", err: refused("Actual")},
+		{name: "bogus file", file: "bogus", err: refused("bogus")},
+		// The environment replaces the file's value before validation, so a bad file value under a
+		// good override never takes effect and is not refused.
+		{name: "environment replaces a bogus file", file: "bogus", env: "previous", want: "previous"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			content := "keystone:\n  port: 35357\n"
+			if tc.file != absent {
+				content += "api_version: " + tc.file + "\n"
+			}
+			path := filepath.Join(t.TempDir(), "lightstack.yaml")
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("LIGHTSTACK_API_VERSION", tc.env)
+
+			cfg, err := LoadConfig(path)
+			if tc.err != "" {
+				if err == nil || err.Error() != tc.err {
+					t.Fatalf("LoadConfig(file %s, env %q) error = %v; want %q", tc.file, tc.env, err, tc.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LoadConfig(file %s, env %q): %v", tc.file, tc.env, err)
+			}
+			if cfg.APIVersion != tc.want {
+				t.Errorf("LoadConfig(file %s, env %q).APIVersion = %q; want %q", tc.file, tc.env, cfg.APIVersion, tc.want)
+			}
+			// The entry the value selects comes with it, so no entry point selects again.
+			if want, _ := apiversion.Select(tc.want); !reflect.DeepEqual(cfg.Release, want) {
+				t.Errorf("LoadConfig(file %s, env %q).Release = %+v; want %+v", tc.file, tc.env, cfg.Release, want)
+			}
+		})
+	}
 }

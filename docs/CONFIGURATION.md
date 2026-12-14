@@ -11,6 +11,7 @@ Complete reference for configuring lightstack.
 
 - [Overview](#overview)
 - [Configuration File](#configuration-file)
+- [OpenStack Release](#openstack-release)
 - [Environment Variables](#environment-variables)
 - [Database Configuration](#database-configuration)
 - [Service Configuration](#service-configuration)
@@ -127,6 +128,40 @@ logging:
 
 ---
 
+## OpenStack Release
+
+Lightstack serves the APIs of one of the two newest stable OpenStack releases. The top-level
+setting `api_version` selects which (SPEC-036):
+
+| `api_version` | OpenStack release |
+|---|---|
+| `actual` (default) | 2026.2 Hibiscus |
+| `previous` | 2026.1 Gazpacho |
+
+```yaml
+api_version: actual
+```
+
+- **Absent or empty** means `actual`. `LIGHTSTACK_API_VERSION`, when set and non-empty, overrides the
+  file (see [Environment Variables](#environment-variables)).
+- **Any other value** stops the server, `lightstack cleanup`, `lightstack console-tokens` and
+  `lightstack-migrate` before they open anything (`lightstack healthcheck` reads no configuration),
+  with:
+  `api_version "<value>" is not valid; accepted values: actual, previous`. The values are exact and
+  lower case.
+- **At startup** the server logs the value and the release it resolves to, for example
+  `API version: actual (OpenStack 2026.2 Hibiscus)`.
+- **What it selects:** every service's version documents, Network's extension list, and Compute's
+  microversion range with its `OpenStack-API-Version` headers and out-of-range `406`. The per-service
+  values live in one table, `internal/apiversion`.
+- **What it does not select:** what is stored. The database schema is the same for both values, so
+  switching and restarting needs no migration.
+- **Multi-node:** every node must use the same value. Lightstack does not check it; the Helm chart
+  passes one value (`apiVersion`) to all its pods as `LIGHTSTACK_API_VERSION`, which also overrides
+  the `api_version` of a configuration supplied through `secrets.existingSecret`.
+
+---
+
 ## Environment Variables
 
 > **Correction (SPEC-008).** Earlier versions of this page documented a generic
@@ -139,6 +174,7 @@ The binary honors exactly these environment variables:
 
 | Variable | Overrides / controls | Where it is read |
 |----------|----------------------|------------------|
+| `LIGHTSTACK_API_VERSION` | `api_version`: `actual` or `previous` (see [OpenStack Release](#openstack-release)). Set and non-empty, it replaces the file's value, which is then validated: an unknown value stops startup. The Helm chart refuses it in `extraEnv`; set `apiVersion` instead | `internal/common/config.go` (`LoadConfig`) |
 | `LIGHTSTACK_DB_URL` | `database.url`: `postgres://…` or `sqlite:///absolute/path` (see [Database Configuration](#database-configuration)) | `internal/common/config.go` (`LoadConfig`) |
 | `LIGHTSTACK_DB_BACKEND` | the backend the deployment expects, `postgres` or `sqlite`. When set, a `database.url` that selects the other one is refused at startup | startup (`cmd/lightstack/main.go`, `cmd/lightstack-migrate`) |
 | `LIGHTSTACK_NODE_NAME` | the name this node goes by: it registers under it in the node registry, which the other nodes' calls find it by; the ports its guests use are bound to it (`binding:host_id`), so their firewall is built here; `neutron.network_node` names the network node by it; and it reserves volumes and snapshots under it while it creates them, the startup sweep resolving only its own. Defaults to the host name. Set it where the host name changes across restarts — a pod without host networking; the Helm chart sets it to the pod's node name | startup (`internal/common/nodename.go`) |

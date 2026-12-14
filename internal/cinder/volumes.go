@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/cobaltcore-dev/lightstack/internal/apiversion"
 	"github.com/cobaltcore-dev/lightstack/internal/common"
 	"github.com/cobaltcore-dev/lightstack/internal/database"
 	"github.com/cobaltcore-dev/lightstack/pkg/storage"
@@ -32,6 +33,7 @@ type volumeBacking interface {
 // Service handles Cinder API endpoints
 type Service struct {
 	pool       database.DB
+	release    apiversion.Release // the OpenStack release the API presents (SPEC-036)
 	mode       string
 	cephPool   string
 	cephConf   string
@@ -50,9 +52,11 @@ type Service struct {
 }
 
 // NewService creates a new Cinder service. nodeName is this node's (common.NodeName).
-func NewService(pool database.DB, mode, cephPool, cephConf, nodeName string) *Service {
+// release is the OpenStack release the API presents (SPEC-036); the version documents read it.
+func NewService(pool database.DB, release apiversion.Release, mode, cephPool, cephConf, nodeName string) *Service {
 	return &Service{
 		pool:       pool,
+		release:    release,
 		mode:       mode,
 		cephPool:   cephPool,
 		cephConf:   cephConf,
@@ -3064,16 +3068,18 @@ func (svc *Service) ListServices(c *gin.Context) {
 	})
 }
 
-// GetVersions returns the root version discovery response
+// GetVersions returns the root version discovery response. It advertises the same maximum as
+// /v3, the selected release's (SPEC-036 FR-011).
 func (svc *Service) GetVersions(c *gin.Context) {
+	v := svc.release.BlockStorage
 	c.JSON(http.StatusOK, gin.H{
 		"versions": []gin.H{
 			{
-				"id":          "v3.0",
-				"status":      "CURRENT",
-				"version":     "3.70",
-				"min_version": "3.0",
-				"updated":     "2021-04-07T00:00:00Z",
+				"id":          v.ID,
+				"status":      v.Status,
+				"version":     v.Max.String(),
+				"min_version": v.Min.String(),
+				"updated":     v.Updated,
 				"links": []gin.H{
 					{
 						"rel": "self",
@@ -3096,13 +3102,14 @@ func (svc *Service) GetVersions(c *gin.Context) {
 
 // GetVersionV3 returns the v3 version information
 func (svc *Service) GetVersionV3(c *gin.Context) {
+	v := svc.release.BlockStorage
 	c.JSON(http.StatusOK, gin.H{
 		"version": gin.H{
-			"id":          "v3.0",
-			"status":      "CURRENT",
-			"version":     "3.71",
-			"min_version": "3.0",
-			"updated":     "2021-04-07T00:00:00Z",
+			"id":          v.ID,
+			"status":      v.Status,
+			"version":     v.Max.String(),
+			"min_version": v.Min.String(),
+			"updated":     v.Updated,
 			"links": []gin.H{
 				{
 					"rel": "self",

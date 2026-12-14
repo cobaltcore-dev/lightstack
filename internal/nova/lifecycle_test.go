@@ -35,7 +35,7 @@ func newLifecycleService(t *testing.T) (*Service, *gin.Engine, *hypervisor.VMMan
 		t.Fatalf("building stub VM manager: %v", err)
 	}
 
-	svc := NewService(testPool, "", "real", nil)
+	svc := NewService(testPool, testRelease, "", "real", nil)
 	svc.vmManager = mgr
 	t.Cleanup(svc.Shutdown)
 
@@ -219,7 +219,7 @@ func TestStubModeLifecycleUnchanged(t *testing.T) {
 	requireDB(t)
 	gin.SetMode(gin.TestMode)
 
-	svc := NewService(testPool, "", "stub", nil) // no vmManager at all
+	svc := NewService(testPool, testRelease, "", "stub", nil) // no vmManager at all
 	t.Cleanup(svc.Shutdown)
 	r := gin.New()
 	r.Use(func(c *gin.Context) {

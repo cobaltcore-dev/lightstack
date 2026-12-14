@@ -64,7 +64,7 @@ OPENSTACK_HOST = os.environ.get("OPENSTACK_HOST", "lightstack")
 OPENSTACK_KEYSTONE_URL = "http://%s:35357/v3" % OPENSTACK_HOST
 OPENSTACK_KEYSTONE_DEFAULT_ROLE = "member"
 
-# API Version Configuration (Lightstack Flamingo Compatible)
+# API Version Configuration (the major versions Lightstack serves)
 OPENSTACK_API_VERSIONS = {
     "identity": 3,      # Keystone v3
     "image": 2,         # Glance v2

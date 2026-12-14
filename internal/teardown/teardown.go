@@ -111,7 +111,7 @@ func Run(ctx context.Context, cfg *common.Config, opts Options) error {
 		d.closeDB = func() { closeOnce.Do(pool.Close) }
 		defer d.closeDB()
 		inv.DomainIDs, inv.enumErr = enumerateDomainIDs(ctx, pool)
-		neutronSvc := neutron.NewService(pool, netMode, nil)
+		neutronSvc := neutron.NewService(pool, cfg.Release, netMode, nil)
 		d.purgeNetwork = func() error { return neutronSvc.PurgeRealModeNetworkState(ctx) }
 	}
 

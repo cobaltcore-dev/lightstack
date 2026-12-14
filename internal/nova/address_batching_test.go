@@ -34,7 +34,7 @@ func TestBatchedAddressesMatchPerServer(t *testing.T) {
 	portID := attachPort(t, netID, seededProjectID, instanceID, "10.77.0.10")
 	associateFloatingIP(t, seededProjectID, netID, portID, "192.0.2.77", "10.77.0.10")
 
-	svc := NewService(testPool, "", "stub", nil)
+	svc := NewService(testPool, testRelease, "", "stub", nil)
 	perServer, err := svc.getInstanceAddresses(ctx, instanceID, seededProjectID)
 	if err != nil {
 		t.Fatalf("per-server addresses: %v", err)
@@ -60,7 +60,7 @@ func TestBatchedAddressesMatchPerServer(t *testing.T) {
 func TestBatchedAddressesRoundTripCount(t *testing.T) {
 	requireDB(t)
 	ctx := context.Background()
-	svc := NewService(testPool, "", "stub", nil)
+	svc := NewService(testPool, testRelease, "", "stub", nil)
 
 	netID, _ := addrFixture(t, seededProjectID, "spec025-count-net", "10.78.0.10")
 
@@ -135,7 +135,7 @@ func TestBatchedAddressesEmptyMap(t *testing.T) {
 func TestBatchedAddressesAttribution(t *testing.T) {
 	requireDB(t)
 	ctx := context.Background()
-	svc := NewService(testPool, "", "stub", nil)
+	svc := NewService(testPool, testRelease, "", "stub", nil)
 
 	netID, _ := addrFixture(t, seededProjectID, "spec025-attr-net", "10.79.0.10")
 	first := seedInstanceForAddresses(t, seededProjectID)
@@ -306,7 +306,7 @@ func TestServerListIPFilterRequiresThePortToBelongToTheServer(t *testing.T) {
 	intruderNet, _ := addrFixture(t, intruderProject, "spec025-ipf-intruder-net", "10.81.9.10")
 	attachPort(t, intruderNet, intruderProject, instanceID, "10.81.9.99")
 
-	svc := NewService(testPool, "", "stub", nil)
+	svc := NewService(testPool, testRelease, "", "stub", nil)
 	t.Cleanup(svc.Shutdown)
 	r := newNovaTestRouter()
 	hdr := testAuthHdr(seededProjectID, seededUserID)

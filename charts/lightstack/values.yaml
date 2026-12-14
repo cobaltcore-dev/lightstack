@@ -19,6 +19,12 @@ deploymentMode: single-node
 # -- Single-node stub replicas (all state in the DB). Real mode forces 1. FR-003b.
 replicaCount: 1
 
+# -- The OpenStack release the APIs present (SPEC-036): "actual" = 2026.2 Hibiscus (default),
+#    "previous" = 2026.1 Gazpacho. Passed to every pod as LIGHTSTACK_API_VERSION, which also
+#    overrides api_version in a secrets.existingSecret config; changing it rolls the pods.
+#    Do not set LIGHTSTACK_API_VERSION in extraEnv: the chart refuses it.
+apiVersion: actual
+
 # -- Database (REQUIRED). The url scheme selects the backend. FR-006.
 #    PostgreSQL (external; the chart deploys no DB): postgres://user:pass@host:5432/lightstack?sslmode=disable
 #    SQLite (single node, opt-in): sqlite:///<absolute path under realMode.hostStoragePath>,

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/cobaltcore-dev/lightstack/internal/apiversion"
 	"github.com/cobaltcore-dev/lightstack/internal/database"
 
 	"github.com/cobaltcore-dev/lightstack/internal/common"
@@ -18,13 +19,16 @@ import (
 // Service handles Keystone API endpoints
 type Service struct {
 	pool        database.DB
+	release     apiversion.Release // the OpenStack release the API presents (SPEC-036)
 	authService *AuthService
 }
 
 // NewService creates a new Keystone service
-func NewService(pool database.DB, authService *AuthService) *Service {
+// release is the OpenStack release the API presents (SPEC-036); the version documents read it.
+func NewService(pool database.DB, release apiversion.Release, authService *AuthService) *Service {
 	return &Service{
 		pool:        pool,
+		release:     release,
 		authService: authService,
 	}
 }
@@ -176,8 +180,8 @@ func (svc *Service) RegisterRoutes(r *gin.RouterGroup, authMiddleware gin.Handle
 func (svc *Service) GetVersion(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"version": gin.H{
-			"id":     "v3.14",
-			"status": "stable",
+			"id":     svc.release.Identity.ID,
+			"status": svc.release.Identity.Status,
 			"links": []gin.H{
 				{
 					"rel":  "self",

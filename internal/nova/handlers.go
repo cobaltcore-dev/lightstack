@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cobaltcore-dev/lightstack/internal/apiversion"
 	"github.com/cobaltcore-dev/lightstack/internal/common"
 	"github.com/cobaltcore-dev/lightstack/internal/console"
 	"github.com/cobaltcore-dev/lightstack/internal/database"
@@ -32,6 +33,7 @@ import (
 // Service handles Nova API endpoints
 type Service struct {
 	pool        database.DB
+	release     apiversion.Release // the OpenStack release the API presents (SPEC-036)
 	libvirtURI  string
 	libvirtMode string
 	vmManager   *hypervisor.VMManager
@@ -54,11 +56,6 @@ type Service struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 }
-
-const (
-	novaMinVersion     = "2.1"
-	novaCurrentVersion = "2.90"
-)
 
 // NeutronService defines the interface for Neutron operations Nova needs.
 type NeutronService interface {
@@ -104,7 +101,9 @@ type NeutronService interface {
 }
 
 // NewService creates a new Nova service
-func NewService(pool database.DB, libvirtURI, libvirtMode string, cacheInstance *cache.Cache) *Service {
+// release is the OpenStack release the API presents (SPEC-036): the version documents, the
+// negotiated range and its headers read it.
+func NewService(pool database.DB, release apiversion.Release, libvirtURI, libvirtMode string, cacheInstance *cache.Cache) *Service {
 	ctx, cancel := context.WithCancel(context.Background())
 	// The node's name, as Neutron's (neutron.NewService): its guests' ports are bound to it. A host
 	// without one binds none, and a boot that needs a binding fails.
@@ -115,6 +114,7 @@ func NewService(pool database.DB, libvirtURI, libvirtMode string, cacheInstance 
 	return &Service{
 		node:        node,
 		pool:        pool,
+		release:     release,
 		libvirtURI:  libvirtURI,
 		libvirtMode: libvirtMode,
 		cache:       cacheInstance,
@@ -387,7 +387,7 @@ func (svc *Service) RegisterRoutes(r *gin.RouterGroup) {
 	// applied version is reported on every response, and an out-of-range one is refused
 	// before any handler runs. Attached to the group rather than to the version documents,
 	// which are what previously carried the header — and always as the maximum.
-	v21 := r.Group("/v2.1", MicroversionMiddleware())
+	v21 := r.Group("/v2.1", svc.microversionMiddleware())
 	{
 		// Servers (instances)
 		v21.GET("/servers", svc.ListServers)
@@ -515,10 +515,10 @@ func (svc *Service) ListVersions(c *gin.Context) {
 	c.JSON(200, gin.H{
 		"versions": []gin.H{
 			{
-				"id":          "v2.1",
-				"status":      "CURRENT",
-				"version":     novaCurrentVersion,
-				"min_version": novaMinVersion,
+				"id":          svc.release.Compute.ID,
+				"status":      svc.release.Compute.Status,
+				"version":     svc.release.Compute.Max.String(),
+				"min_version": svc.release.Compute.Min.String(),
 				"links": []gin.H{
 					{"rel": "self", "href": fmt.Sprintf("%s/v2.1", common.BaseURL(c, 8774))},
 				},
@@ -536,14 +536,15 @@ func (svc *Service) ListVersions(c *gin.Context) {
 // SPEC-025 FR-001/FR-008). The version LIST at "/" always had links; this document,
 // which is the one discovery actually fetches, did not.
 func (svc *Service) GetVersion(c *gin.Context) {
-	c.Header("OpenStack-API-Version", "compute "+novaCurrentVersion)
-	c.Header("OpenStack-API-Minimum-Version", "compute "+novaMinVersion)
+	v := svc.release.Compute
+	c.Header("OpenStack-API-Version", "compute "+v.Max.String())
+	c.Header("OpenStack-API-Minimum-Version", "compute "+v.Min.String())
 	c.JSON(200, gin.H{
 		"version": gin.H{
-			"id":          "v2.1",
-			"status":      "CURRENT",
-			"version":     novaCurrentVersion,
-			"min_version": novaMinVersion,
+			"id":          v.ID,
+			"status":      v.Status,
+			"version":     v.Max.String(),
+			"min_version": v.Min.String(),
 			"links": []gin.H{
 				{"rel": "self", "href": fmt.Sprintf("%s/v2.1", common.BaseURL(c, 8774))},
 			},

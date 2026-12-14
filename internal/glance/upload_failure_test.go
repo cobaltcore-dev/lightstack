@@ -59,7 +59,7 @@ func TestUnreadableNormalizedImageCannotBecomeActive(t *testing.T) {
 	if _, err := testPool.Exec(t.Context(), "UPDATE images SET status='saving' WHERE id=$1", id); err != nil {
 		t.Fatal(err)
 	}
-	svc, err := NewService(testPool, "stub", "", "", storage.S3Options{}, nil)
+	svc, err := NewService(testPool, testRelease, "stub", "", "", storage.S3Options{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

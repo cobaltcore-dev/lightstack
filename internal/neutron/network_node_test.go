@@ -40,7 +40,7 @@ func TestUnitHolders(t *testing.T) {
 	})
 
 	t.Run("a single node is its own network node", func(t *testing.T) {
-		svc := NewService(testPool, "stub", nil)
+		svc := NewService(testPool, testRelease, "stub", nil)
 		if !svc.isNetworkNode() {
 			t.Errorf("a service with no node settings: network node %q, node %q; want itself", svc.networkNodeName(), svc.nodes.Name)
 		}
@@ -77,7 +77,7 @@ func TestNodeAddress(t *testing.T) {
 	}
 
 	// Without VXLAN there is no registry: there is no other node to reach.
-	single := NewService(testPool, "stub", nil)
+	single := NewService(testPool, testRelease, "stub", nil)
 	if got, err := single.nodeAddress(ctx, v4); err == nil {
 		t.Errorf("a single node's address of another node: %q; want the step to fail", got)
 	}

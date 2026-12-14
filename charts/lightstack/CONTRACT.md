@@ -34,6 +34,12 @@ Guarantees:
 - **`version` = `image.tag`.** The product version you deploy is `image.tag` (defaults to the
   chart's `appVersion`). It is an open-ended registry string (no enum). `multiNode.minProductVersion`
   is a *separate, advisory-only* compatibility floor (not enforced; tied to deferred multi-node, #52).
+- **`apiVersion` selects the OpenStack release.** `actual` (default, 2026.2 Hibiscus) or `previous`
+  (2026.1 Gazpacho); any other value fails validation. It reaches every Lightstack pod as
+  `LIGHTSTACK_API_VERSION`, one value for every pod, with the chart's configuration and with
+  `secrets.existingSecret` alike: it overrides any `api_version` in the mounted file, and changing it
+  rolls the pods. `extraEnv` must not set `LIGHTSTACK_API_VERSION`: a second entry would override
+  `apiVersion` silently, so the chart refuses it.
 - **Credentials are validated for presence only.** The schema does not enforce length/complexity;
   use strong secrets (guidance, not enforcement). Values provided via `existingSecret` are never
   seen or validated by the chart.
@@ -129,8 +135,9 @@ openstack catalog list      # identity, compute, placement, network, volumev3, i
 - The **metadata** endpoint (`:8775`) is node-local (reached by VMs over link-local), not a Service,
   not in the catalog — excluded.
 
-API versions (OpenStack Flamingo): Identity v3, Compute v2.1, Network v2.0, Block Storage v3,
-Image v2, Placement v1.0.
+API versions follow `apiVersion`: the selected OpenStack release's (2026.2 Hibiscus for `actual`,
+2026.1 Gazpacho for `previous`), for Identity v3, Compute v2.1, Network v2.0, Block Storage v3,
+Image v2 and Placement v1.0. Each service's version documents name its exact versions.
 
 ## Versioning & compatibility
 

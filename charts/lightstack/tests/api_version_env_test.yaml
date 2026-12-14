@@ -1,0 +1,71 @@
+# helm-unittest specs for the OpenStack release selection (SPEC-036 FR-015). apiVersion reaches every
+# Lightstack pod as LIGHTSTACK_API_VERSION, in Deployment and DaemonSet mode, with the chart's config
+# Secret and with secrets.existingSecret alike: the variable overrides the mounted file, and being part
+# of the pod template, a change to it rolls the pods even where no config checksum is rendered.
+suite: apiVersion environment
+set:
+  image.repository: ghcr.io/lightstack/lightstack
+  secrets.jwtSecret: jwt
+  secrets.adminPassword: pw
+  database.url: postgres://lightstack@db/lightstack
+tests:
+  - it: passes actual by default (Deployment)
+    template: templates/deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: LIGHTSTACK_API_VERSION, value: actual }
+  - it: passes previous (Deployment)
+    template: templates/deployment.yaml
+    set:
+      apiVersion: previous
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: LIGHTSTACK_API_VERSION, value: previous }
+  - it: passes actual by default under secrets.existingSecret (Deployment)
+    template: templates/deployment.yaml
+    set:
+      secrets.existingSecret: operator-config
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: LIGHTSTACK_API_VERSION, value: actual }
+  - it: passes previous under secrets.existingSecret (Deployment)
+    template: templates/deployment.yaml
+    set:
+      secrets.existingSecret: operator-config
+      apiVersion: previous
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: LIGHTSTACK_API_VERSION, value: previous }
+  - it: passes previous (DaemonSet)
+    template: templates/daemonset.yaml
+    set:
+      deploymentMode: multi-node
+      neutron.networkNode: node-a
+      apiVersion: previous
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: LIGHTSTACK_API_VERSION, value: previous }
+  - it: passes actual by default under secrets.existingSecret (DaemonSet)
+    template: templates/daemonset.yaml
+    set:
+      deploymentMode: multi-node
+      secrets.existingSecret: operator-config
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: LIGHTSTACK_API_VERSION, value: actual }
+  - it: passes previous under secrets.existingSecret (DaemonSet)
+    template: templates/daemonset.yaml
+    set:
+      deploymentMode: multi-node
+      secrets.existingSecret: operator-config
+      apiVersion: previous
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: { name: LIGHTSTACK_API_VERSION, value: previous }

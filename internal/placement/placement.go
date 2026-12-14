@@ -3,21 +3,19 @@ package placement
 import (
 	"net/http"
 
+	"github.com/cobaltcore-dev/lightstack/internal/apiversion"
 	"github.com/cobaltcore-dev/lightstack/internal/common"
 	"github.com/gin-gonic/gin"
 )
 
 // Service handles Placement API endpoints (stub implementation)
-type Service struct{}
+type Service struct {
+	release apiversion.Release // the OpenStack release the API presents (SPEC-036)
+}
 
-const (
-	placementMinVersion = "1.0"
-	placementMaxVersion = "1.40"
-)
-
-// NewService creates a new Placement service
-func NewService() *Service {
-	return &Service{}
+// NewService creates a new Placement service presenting release.
+func NewService(release apiversion.Release) *Service {
+	return &Service{release: release}
 }
 
 // RegisterRoutes registers Placement routes
@@ -40,13 +38,14 @@ func (svc *Service) GetVersions(c *gin.Context) {
 	// Shared rule: a hardcoded scheme ignores LIGHTSTACK_ENDPOINT_SCHEME and TLS
 	// terminated ahead of the service (SPEC-025 FR-005/FR-007a).
 	baseURL := common.BaseURL(c, 8778) + "/"
+	v := svc.release.Placement
 	c.JSON(http.StatusOK, gin.H{
 		"versions": []gin.H{
 			{
-				"id":          "v1.0",
-				"status":      "CURRENT",
-				"min_version": placementMinVersion,
-				"max_version": placementMaxVersion,
+				"id":          v.ID,
+				"status":      v.Status,
+				"min_version": v.Min.String(),
+				"max_version": v.Max.String(),
 				"links": []gin.H{
 					{
 						"rel":  "self",
@@ -63,12 +62,13 @@ func (svc *Service) GetVersion(c *gin.Context) {
 	// Shared rule: a hardcoded scheme ignores LIGHTSTACK_ENDPOINT_SCHEME and TLS
 	// terminated ahead of the service (SPEC-025 FR-005/FR-007a).
 	baseURL := common.BaseURL(c, 8778) + "/"
+	v := svc.release.Placement
 	c.JSON(http.StatusOK, gin.H{
 		"version": gin.H{
-			"id":          "v1.0",
-			"status":      "CURRENT",
-			"min_version": placementMinVersion,
-			"max_version": placementMaxVersion,
+			"id":          v.ID,
+			"status":      v.Status,
+			"min_version": v.Min.String(),
+			"max_version": v.Max.String(),
 			"links": []gin.H{
 				{
 					"rel":  "self",

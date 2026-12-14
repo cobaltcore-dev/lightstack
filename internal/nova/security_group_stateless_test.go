@@ -101,7 +101,7 @@ func TestInterfaceAttach_OtherKindKeepsItsGroups(t *testing.T) {
 // port: the server ends ERROR with a fault.
 func TestBootWithMixedStatefulnessEndsInError(t *testing.T) {
 	requireDB(t)
-	network := neutron.NewService(testPool, "stub", nil)
+	network := neutron.NewService(testPool, testRelease, "stub", nil)
 	_, r := newBootService(t, network)
 	netID, _ := createTestNetwork(t, seededProjectID)
 	web := createTestGroup(t, seededProjectID, "spec033-boot-sf-"+uuid.NewString()[:6])

@@ -170,7 +170,7 @@ func TestAnUnreadableGuestStateDoesNotBecomeAConflict(t *testing.T) {
 // past the deadline has its connection closed by net/http with no response written, so
 // a stop that worked reports nothing at all and the client retries into a 409.
 func TestGuestShutdownGraceCannotOutliveTheWriteDeadline(t *testing.T) {
-	svc := NewService(testPool, "", "real", nil)
+	svc := NewService(testPool, testRelease, "", "real", nil)
 	t.Cleanup(svc.Shutdown)
 
 	t.Run("unset uses the default", func(t *testing.T) {

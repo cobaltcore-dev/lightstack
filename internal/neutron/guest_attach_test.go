@@ -54,7 +54,7 @@ func TestGuestAttachRuleMatchesUpstreamAndBothPathsAgree(t *testing.T) {
 	requireDB(t)
 	requireSecondProject(t)
 	ctx := context.Background()
-	svc := NewService(testPool, "stub", nil)
+	svc := NewService(testPool, testRelease, "stub", nil)
 
 	type outcome string
 	const (
@@ -142,7 +142,7 @@ func TestAllocationFailuresMarkWhatATenantMaySee(t *testing.T) {
 	requireDB(t)
 	requireSecondProject(t)
 	ctx := context.Background()
-	svc := NewService(testPool, "stub", nil)
+	svc := NewService(testPool, testRelease, "stub", nil)
 
 	noSubnet := seedNetwork(t, "spec025-visible-nosubnet")
 	foreignExternal := seedAttachNetwork(t, "spec025-visible-external", otherProjectID, false, true)

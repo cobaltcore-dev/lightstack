@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/cobaltcore-dev/lightstack/internal/apiversion"
 	"github.com/cobaltcore-dev/lightstack/internal/database"
 
 	"github.com/cobaltcore-dev/lightstack/internal/common"
@@ -29,6 +30,7 @@ import (
 // Service handles Glance API endpoints
 type Service struct {
 	pool        database.DB
+	release     apiversion.Release // the OpenStack release the API presents (SPEC-036)
 	mode        string
 	storageMode string
 	cephPool    string
@@ -49,13 +51,15 @@ const defaultMaxImageUploadBytes int64 = 10 << 30
 // in a way that cannot be served by a hybrid fallback (e.g. mode == "s3"
 // with no AWS credentials). See storage.NewImageStore for the per-mode
 // failure policy.
-func NewService(pool database.DB, mode, cephPool, cephConf string, s3opts storage.S3Options, cacheInstance *cache.Cache) (*Service, error) {
+// release is the OpenStack release the API presents (SPEC-036); the version documents read it.
+func NewService(pool database.DB, release apiversion.Release, mode, cephPool, cephConf string, s3opts storage.S3Options, cacheInstance *cache.Cache) (*Service, error) {
 	imageStore, err := storage.NewImageStore(mode, cephPool, cephConf, s3opts)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize Glance image store: %w", err)
 	}
 	return &Service{
 		pool:        pool,
+		release:     release,
 		mode:        mode,
 		storageMode: mode, // storageMode same as mode for backward compatibility
 		cephPool:    cephPool,
@@ -168,33 +172,31 @@ type CreateImageRequest struct {
 	Tags            []string `json:"tags"`
 }
 
-// GetVersions returns all available API versions
+// GetVersions returns all available API versions: the selected release's list, in order
+// (SPEC-036).
 func (svc *Service) GetVersions(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{
-		"versions": []gin.H{
-			{
-				"id":     "v2.9",
-				"status": "CURRENT",
-				"links": []gin.H{
-					{
-						"rel": "self",
-						// Must include the /v2/ path: clients do version discovery
-						// against the unversioned catalog endpoint and use this href
-						// as the base, so omitting it sends requests to /images (404).
-						"href": fmt.Sprintf("%s/v2/", common.BaseURL(c, 9292)),
-					},
-				},
-			},
-		},
-	})
+	// Must include the /v2/ path: clients do version discovery against the unversioned catalog
+	// endpoint and use this href as the base, so omitting it sends requests to /images (404).
+	self := fmt.Sprintf("%s/v2/", common.BaseURL(c, 9292))
+	versions := make([]gin.H, 0, len(svc.release.Image))
+	for _, v := range svc.release.Image {
+		versions = append(versions, gin.H{
+			"id":     v.ID,
+			"status": v.Status,
+			"links":  []gin.H{{"rel": "self", "href": self}},
+		})
+	}
+	c.JSON(http.StatusOK, gin.H{"versions": versions})
 }
 
-// GetVersionV2 returns v2 API version details
+// GetVersionV2 returns v2 API version details: the first version the selected release lists, the
+// CURRENT one.
 func (svc *Service) GetVersionV2(c *gin.Context) {
+	v := svc.release.Image[0]
 	c.JSON(http.StatusOK, gin.H{
 		"version": gin.H{
-			"id":     "v2.9",
-			"status": "CURRENT",
+			"id":     v.ID,
+			"status": v.Status,
 			"links": []gin.H{
 				{
 					"rel":  "self",
