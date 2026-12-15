@@ -127,20 +127,9 @@ func createMemberUser(t *testing.T, client *gophercloud.ServiceClient, projectID
 	require.Truef(t, acode == http.StatusNoContent || acode == http.StatusOK, "assign role: %d %s", acode, ares)
 
 	// Authenticate as the new user, scoped to the project, and return the token.
-	ath, _ := json.Marshal(map[string]any{"auth": map[string]any{
-		"identity": map[string]any{"methods": []string{"password"}, "password": map[string]any{
-			"user": map[string]any{"name": name, "domain": map[string]any{"id": admin.User.DomainID}, "password": password}}},
-		"scope": map[string]any{"project": map[string]any{"id": projectID}},
-	}})
-	req, err := http.NewRequest("POST", client.ServiceURL("auth", "tokens"), bytes.NewReader(ath))
-	require.NoError(t, err)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
-	require.NoError(t, err)
-	defer resp.Body.Close()
-	require.Equal(t, http.StatusCreated, resp.StatusCode, "authenticate as new user")
-	token := resp.Header.Get("X-Subject-Token")
-	require.NotEmpty(t, token, "new user's token")
+	auth := passwordIdentity(name, map[string]any{"id": admin.User.DomainID}, password)
+	auth["scope"] = map[string]any{"project": map[string]any{"id": projectID}}
+	token, _ := issueToken(t, client, auth)
 	return cu.User.ID, token
 }
 

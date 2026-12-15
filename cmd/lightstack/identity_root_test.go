@@ -21,7 +21,7 @@ func TestIdentityRootDocument(t *testing.T) {
 			auth := keystone.NewAuthService(nil, "test", 0)
 			srv := createKeystoneServer(cfg, keystone.NewService(nil, rel, auth), auth, health.New(zerolog.Nop()), rel)
 			body := apiversiontest.Get(srv.Handler, "/", nil).Body.Bytes()
-			apiversiontest.AssertDocument(t, label+" GET /", body, apiversiontest.IdentityRoot(rel.Identity))
+			apiversiontest.AssertDocument(t, label+" GET /", body, apiversiontest.IdentityRoot(rel.Identity.Version))
 			var doc struct {
 				Versions struct {
 					Values []struct {

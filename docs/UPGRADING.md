@@ -374,3 +374,41 @@ and the new top-level setting `api_version` chooses which:
   `3.71`, as its `/v3` document already did. Before, it said `3.70`. Every other version document is
   unchanged in this release; each service's values for Hibiscus and Gazpacho arrive with that
   service's own changes.
+
+### Identity: `GET /v3/application_credentials/{id}` is gone
+
+No OpenStack release has this path; Lightstack did. It now answers `404` under both `api_version`
+values. Read an application credential where upstream serves it:
+`GET /v3/users/{user_id}/application_credentials/{id}`. The OpenStack CLI, gophercloud, Terraform and
+Horizon already use that form.
+
+### Identity: revoking a token ends what was derived from it (`actual`)
+
+Under `api_version: actual` (Hibiscus), `DELETE /v3/auth/tokens` (`openstack token revoke`) revokes
+the token **and every token obtained from it** with the `token` method — rescoped tokens, directly
+or in a chain. To revoke the one token only, as before, send `?cascade=false`. Under `previous`
+nothing changes.
+
+Also under `actual`, `DELETE /v3/users/{user_id}/tokens` ends every session of a user: the user
+themselves or an administrator may call it. It is the only way to end every session at once; a
+password change still revokes nothing.
+
+Every token body now carries `audit_ids` (`[own]`, or `[own, root]`), the `/v3/s3tokens` and
+`/v3/ec2tokens` answers included, under both values. Clients ignore what they do not read.
+
+On a multi-node deployment, chain and user revocations compare each token's issue instant with the
+revocation's, each read from its own node's clock, as upstream does. Keep the nodes' clocks
+synchronised (NTP). Revoking a single token does not depend on clocks.
+
+### Identity: a credential update takes `blob` only
+
+`PATCH /v3/credentials/{id}` accepts `{"credential": {"blob": "…"}}` and nothing else, under both
+values, as Gazpacho and Hibiscus do. A body that also names `type`, `user_id`, `project_id` or any
+other key is refused with `400` naming them — before, Lightstack updated the blob and silently
+dropped the rest. The body is checked before authorization, so an invalid body answers `400` even to
+a caller who may not update the credential.
+
+`openstack credential set` sends `type` with the blob (python-openstackclient 10.4.0 requires
+`--user`, `--type` and `--data`) and is therefore refused, `('type' was unexpected)`, as against
+upstream. To change a credential's secret, send the `PATCH` with `blob` alone; to change anything
+else, delete the credential and create it again.

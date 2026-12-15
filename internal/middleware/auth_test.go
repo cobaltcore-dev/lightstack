@@ -30,10 +30,12 @@ const (
 func mintToken(t *testing.T, secret, userID, projectID string, roles []string, ttl time.Duration) string {
 	t.Helper()
 	claims := &keystone.TokenClaims{
-		UserID:    userID,
-		UserName:  "auth-test",
-		ProjectID: projectID,
-		Roles:     roles,
+		UserID:         userID,
+		UserName:       "auth-test",
+		ProjectID:      projectID,
+		Roles:          roles,
+		AuditIDs:       []string{"bWlkZGxld2FyZS10ZXN0Lg"}, // every token carries its audit chain (SPEC-037)
+		IssuedAtMicros: time.Now().UnixMicro(),
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(ttl)),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),

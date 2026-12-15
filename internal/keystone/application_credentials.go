@@ -351,66 +351,6 @@ func (svc *Service) DeleteApplicationCredential(c *gin.Context) {
 	c.Status(204)
 }
 
-// GetApplicationCredentialByID returns an application credential by ID only
-func (svc *Service) GetApplicationCredentialByID(c *gin.Context) {
-	credID := c.Param("id")
-
-	var id, userID, name string
-	var projectID, description *string
-	var expiresAt *time.Time
-	var unrestricted bool
-
-	err := svc.pool.QueryRow(c.Request.Context(), `
-		SELECT id, user_id, project_id, name, description, expires_at, unrestricted
-		FROM application_credentials
-		WHERE id = $1
-	`, credID).Scan(&id, &userID, &projectID, &name, &description, &expiresAt, &unrestricted)
-
-	if errors.Is(err, database.ErrNoRows) {
-		common.SendError(c, common.NewIdentityNotFoundError("Application Credential", credID))
-		return
-	}
-	if err != nil {
-		log.Error().Err(err).Str("operation", "get_application_credential_by_id").Str("cred_id", credID).Msg("Failed to query application credential")
-		common.SendError(c, common.NewInternalServerError("failed to query application credential"))
-		return
-	}
-
-	// Owner-or-admin: a foreign credential answers
-	// 404 rather than 403 so the id-only lookup does not leak existence.
-	if userID != c.GetString("user_id") && !common.HasRole(c, common.RoleAdmin) {
-		common.SendError(c, common.NewIdentityNotFoundError("Application Credential", credID))
-		return
-	}
-
-	credential := map[string]any{
-		"id":           id,
-		"user_id":      userID,
-		"name":         name,
-		"unrestricted": unrestricted,
-	}
-
-	if projectID != nil {
-		credential["project_id"] = *projectID
-	}
-	if description != nil {
-		credential["description"] = *description
-	}
-	if expiresAt != nil {
-		credential["expires_at"] = expiresAt.Format(time.RFC3339)
-	}
-
-	roles, err := svc.credentialRoles(c.Request.Context(), id)
-	if err != nil {
-		log.Error().Err(err).Str("application_credential_id", id).Msg("failed to read application credential roles")
-		common.SendError(c, common.NewInternalServerError("failed to read application credential roles"))
-		return
-	}
-	credential["roles"] = roles
-
-	c.JSON(200, gin.H{"application_credential": credential})
-}
-
 // credentialRoles returns the roles a credential carries, including an empty slice when there are none.
 func (svc *Service) credentialRoles(ctx context.Context, id string) ([]map[string]any, error) {
 	rows, err := svc.pool.Query(ctx, `

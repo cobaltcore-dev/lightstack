@@ -40,7 +40,6 @@ func TestIdentityMalformedNeverServerError(t *testing.T) {
 		{"DELETE", "/v3/endpoints/" + bad},
 		{"GET", "/v3/credentials/" + bad},
 		{"DELETE", "/v3/credentials/" + bad},
-		{"GET", "/v3/application_credentials/" + bad},
 		{"GET", "/v3/projects/" + bad + "/users/" + bad + "/roles/" + bad},
 		{"DELETE", "/v3/groups/" + bad + "/users/" + bad},
 	}

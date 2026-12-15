@@ -160,6 +160,44 @@ func TestKeystoneUpdateCredential_Contract(t *testing.T) {
 	cleanupTestCredential(t, client, credID)
 }
 
+// TestKeystoneUpdateCredentialRefusesOtherKeys_Contract pins SPEC-037 US2 under both values: a PATCH
+// naming anything besides blob answers 400 with keystone's schema message naming the key, and the
+// credential reads back unchanged (FR-010).
+func TestKeystoneUpdateCredentialRefusesOtherKeys_Contract(t *testing.T) {
+	skipIfLightstackNotRunning(t)
+	client := setupKeystoneClient(t)
+	credID := createTestCredential(t, client)
+	defer cleanupTestCredential(t, client, credID)
+	url := client.ServiceURL("credentials", credID)
+
+	read := func() map[string]any {
+		code, b := doJSON(t, http.MethodGet, url, client.TokenID, nil)
+		require.Equalf(t, http.StatusOK, code, "show credential: %s", b)
+		var r struct {
+			Credential map[string]any `json:"credential"`
+		}
+		require.NoError(t, json.Unmarshal(b, &r))
+		return r.Credential
+	}
+	before := read()
+
+	code, b := doJSON(t, http.MethodPatch, url, client.TokenID,
+		[]byte(`{"credential":{"blob":"moved","project_id":"00000000-0000-0000-0000-0000000000ff"}}`))
+	require.Equalf(t, http.StatusBadRequest, code, "PATCH with project_id: %s", b)
+	var env struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	require.NoError(t, json.Unmarshal(b, &env))
+	assert.Equal(t, "Invalid input for field 'credential': Additional properties are not allowed "+
+		"('project_id' was unexpected)", env.Error.Message)
+
+	after := read()
+	assert.Equal(t, before["blob"], after["blob"], "blob must be unchanged")
+	assert.Equal(t, before["project_id"], after["project_id"], "project must be unchanged")
+}
+
 // TestKeystoneDeleteCredential_Contract tests DELETE /v3/credentials/:id
 func TestKeystoneDeleteCredential_Contract(t *testing.T) {
 	skipIfLightstackNotRunning(t)

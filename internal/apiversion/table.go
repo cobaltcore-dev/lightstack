@@ -10,7 +10,8 @@ package apiversion
 //
 // The entries are named after what api_version selects: actual, the newest stable OpenStack release,
 // and previous, the one before it. Adopting a newer release: rename actual to previous and previous to
-// actual, then give the new actual the new release's name and values.
+// actual, then give the new actual the new release's name and values. Per-release behaviour (Identity's
+// flags) moves with the entry it belongs to.
 
 var identity = Version{ID: "v3.14", Status: "stable"}
 
@@ -56,7 +57,7 @@ var placement = Version{
 // actual is the newest stable OpenStack release.
 var actual = Release{
 	Name:         "2026.2 Hibiscus",
-	Identity:     identity,
+	Identity:     Identity{Version: identity, CascadeRevocation: true, UserTokens: true},
 	Compute:      compute,
 	Network:      network,
 	BlockStorage: blockStorage,
@@ -67,7 +68,7 @@ var actual = Release{
 // previous is the stable OpenStack release before actual.
 var previous = Release{
 	Name:         "2026.1 Gazpacho",
-	Identity:     identity,
+	Identity:     Identity{Version: identity},
 	Compute:      compute,
 	Network:      network,
 	BlockStorage: blockStorage,

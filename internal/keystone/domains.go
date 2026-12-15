@@ -220,12 +220,7 @@ func (svc *Service) UpdateDomain(c *gin.Context) {
 	}
 
 	// Verify domain exists
-	var exists bool
-	err := svc.pool.QueryRow(c.Request.Context(), `
-		SELECT EXISTS(SELECT 1 FROM domains WHERE id = $1)
-	`, domainID).Scan(&exists)
-
-	if existsOr404(c, err, exists, "domain", domainID) {
+	if svc.rowExistsOr404(c, domainExistsQuery, "domain", domainID) {
 		return
 	}
 
@@ -256,7 +251,7 @@ func (svc *Service) UpdateDomain(c *gin.Context) {
 	if changed { // more than just updated_at
 		query := "UPDATE domains SET " + u.Assignments() + " WHERE id = " + u.Arg(domainID)
 
-		_, err = svc.pool.Exec(c.Request.Context(), query, u.Args()...)
+		_, err := svc.pool.Exec(c.Request.Context(), query, u.Args()...)
 		if err != nil {
 			log.Error().Err(err).Str("operation", "update_domain").Str("domain_id", domainID).Msg("Failed to update domain")
 			common.SendError(c, common.NewInternalServerError("failed to update domain"))
@@ -270,7 +265,7 @@ func (svc *Service) UpdateDomain(c *gin.Context) {
 	var description *string
 	var enabled bool
 
-	err = svc.pool.QueryRow(c.Request.Context(), `
+	err := svc.pool.QueryRow(c.Request.Context(), `
 		SELECT id, name, description, enabled
 		FROM domains
 		WHERE id = $1
@@ -361,12 +356,7 @@ func (svc *Service) GetDomainConfig(c *gin.Context) {
 	}
 
 	// Verify domain exists
-	var exists bool
-	err := svc.pool.QueryRow(c.Request.Context(), `
-		SELECT EXISTS(SELECT 1 FROM domains WHERE id = $1)
-	`, domainID).Scan(&exists)
-
-	if existsOr404(c, err, exists, "domain", domainID) {
+	if svc.rowExistsOr404(c, domainExistsQuery, "domain", domainID) {
 		return
 	}
 

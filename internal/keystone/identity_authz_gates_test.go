@@ -65,6 +65,39 @@ func TestIdentityManagementAuthz_Gates(t *testing.T) {
 	}
 }
 
+// TestSelfOrAdminRefusalIsNeutral pins the 403 every user sub-resource guarded by
+// denyIfNotSelfOrAdmin answers — EC2 credentials, application credentials, user tokens — with one
+// message that names none of them (SPEC-037 R7).
+func TestSelfOrAdminRefusalIsNeutral(t *testing.T) {
+	requireDB(t)
+	r := newTokenRouter(testRelease, nil)
+	const adminUID = "00000000-0000-0000-0000-000000000001"
+	for _, tc := range []struct{ method, path, body string }{
+		{"GET", "/v3/users/" + adminUID + "/credentials/OS-EC2", ""},
+		{"POST", "/v3/users/" + adminUID + "/application_credentials", `{"application_credential":{"name":"x"}}`},
+		{"DELETE", "/v3/users/" + adminUID + "/tokens", ""},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		if tc.body != "" {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.Header.Set("X-Test-Roles", "member")
+		req.Header.Set("X-Test-User", "00000000-0000-0000-0000-0000000000aa")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		var env struct {
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		_ = json.Unmarshal(w.Body.Bytes(), &env)
+		if w.Code != http.StatusForbidden || env.Error.Message != "cannot manage another user's resources" {
+			t.Errorf("%s %s: code=%d message=%q; want 403 \"cannot manage another user's resources\"",
+				tc.method, tc.path, w.Code, env.Error.Message)
+		}
+	}
+}
+
 // TestIdentitySelfServiceStillWorks is the complement: the gates must not lock
 // a member out of their own record — PATCH of one's own profile fields (name,
 // email) stays allowed, while the admin-only fields on the same route

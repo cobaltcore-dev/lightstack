@@ -140,7 +140,7 @@ Canonical group list from the OpenStack Identity v3 api-ref (core operations + C
 |---|:--:|---|
 | Authentication & token mgmt | ⚠️ | `POST`/`GET`/`DELETE /v3/auth/tokens` + `GET /v3/auth/projects`. Missing `HEAD /auth/tokens` (check), `GET /auth/catalog`, `GET /auth/system`/`domains`, MFA auth-receipts |
 | Users | ✅ | CRUD + `password` + `/users/:id/projects` + `/users/:id/groups` |
-| Application credentials | ✅ | create / list / get / delete (+ `GET /application_credentials/:id`) |
+| Application credentials | ✅ | create / list / get / delete |
 | Credentials | ✅ | full CRUD |
 | Groups | ✅ | CRUD + membership (`/groups/:id/users`, add/remove) |
 | Projects | ✅ | CRUD |

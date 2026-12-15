@@ -40,7 +40,7 @@ func doReqBody(r *gin.Engine, method, path, body string, headers map[string]stri
 func newIdentityConformanceRouter() (*gin.Engine, *AuthService) {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	authSvc := NewAuthService(testPool, "spec031-test-secret", time.Hour)
+	authSvc := NewAuthService(testPool, rgwCompatTestSecret, time.Hour)
 	NewService(testPool, testRelease, authSvc).RegisterRoutes(&r.RouterGroup, func(c *gin.Context) {
 		if roles := c.GetHeader("X-Test-Roles"); roles != "" {
 			c.Set("roles", strings.Split(roles, ","))
@@ -368,15 +368,12 @@ func TestTokenRevokeUnknownToken(t *testing.T) {
 	}
 
 	// A well-formed, validly signed, unexpired token: revoked with 204.
-	tok, err := jwt.NewWithClaims(jwt.SigningMethodHS256, &TokenClaims{
+	tok := mintTestToken(t, &TokenClaims{
 		UserID: "00000000-0000-0000-0000-00000000a0a0",
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
 		},
-	}).SignedString([]byte("spec031-test-secret"))
-	if err != nil {
-		t.Fatalf("mint token: %v", err)
-	}
+	})
 	if _, err := authSvc.ValidateToken(tok); err != nil {
 		t.Fatalf("minted token must validate: %v", err)
 	}

@@ -267,6 +267,9 @@ func (svc *Service) renderS3Token(c *gin.Context, userID, projectID string) {
 	now := time.Now().UTC()
 	c.JSON(200, gin.H{
 		"token": gin.H{
+			// A fresh audit id per answer, as upstream's EC2_S3_Resource issues a token of its own;
+			// nothing stores or revokes it (SPEC-037 FR-003a).
+			"audit_ids":  []string{newAuditID()},
 			"methods":    []string{"s3"},
 			"issued_at":  now.Format(ksTime),
 			"expires_at": now.Add(5 * time.Minute).Format(ksTime),
