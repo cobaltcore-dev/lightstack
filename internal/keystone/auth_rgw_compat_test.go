@@ -568,9 +568,20 @@ func TestTokenProjectIDRGWCompatValidationUnscoped(t *testing.T) {
 }
 
 // mintTestToken signs a TokenClaims JWT with the router's secret, reaching
-// states the HTTP issue paths never produce (missing or past expiry).
+// states the HTTP issue paths never produce (missing or past expiry). A claim
+// set without an audit chain gets one, as every issued token has (SPEC-037):
+// its own audit id, and iat_us from iat (else now).
 func mintTestToken(t *testing.T, claims *TokenClaims) string {
 	t.Helper()
+	if len(claims.AuditIDs) == 0 {
+		claims.AuditIDs = []string{newAuditID()}
+	}
+	if claims.IssuedAtMicros == 0 {
+		claims.IssuedAtMicros = time.Now().UnixMicro()
+		if claims.IssuedAt != nil {
+			claims.IssuedAtMicros = claims.IssuedAt.UnixMicro()
+		}
+	}
 	signed, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString([]byte(rgwCompatTestSecret))
 	if err != nil {
 		t.Fatalf("mint test token: %v", err)

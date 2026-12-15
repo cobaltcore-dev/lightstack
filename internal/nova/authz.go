@@ -165,7 +165,7 @@ func recordInstanceAction(c *gin.Context, pool database.DB, instanceID, project,
 	_, err := pool.Exec(c.Request.Context(), `
 		INSERT INTO instance_actions (instance_id, action, request_id, user_id, project_id, start_time, message)
 		VALUES ($1, $2, $3, $4, $5, NOW(), $6)
-	`, instanceID, action, requestID(c), nullableUUID(c.GetString("user_id")), project,
+	`, instanceID, action, requestID(c), common.NullIfEmpty(c.GetString("user_id")), project,
 		"Action "+action+" requested")
 	if err != nil {
 		log.Debug().Err(err).Str("instance_id", instanceID).Str("action", action).
@@ -195,15 +195,6 @@ func requestID(c *gin.Context) string {
 	id := "req-" + uuid.NewString()
 	c.Set("request_id", id)
 	return id
-}
-
-// nullableUUID converts an empty string to nil so a missing user id stores NULL
-// rather than failing the insert against a uuid-typed column.
-func nullableUUID(s string) any {
-	if s == "" {
-		return nil
-	}
-	return s
 }
 
 // The recorded action name is no longer derived separately from the request

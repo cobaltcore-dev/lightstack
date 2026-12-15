@@ -73,7 +73,6 @@ func TestIdentityNotFound_Surface(t *testing.T) {
 		{"GET", "/v3/domains/%s/config", "domain"},
 		{"GET", "/v3/services/%s", "service"},
 		{"GET", "/v3/credentials/%s", "credential"},
-		{"GET", "/v3/application_credentials/%s", "Application Credential"},
 		{"GET", "/v3/users/%s/projects", "user"},
 		{"DELETE", "/v3/endpoints/%s", "endpoint"},
 	} {

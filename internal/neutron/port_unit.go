@@ -368,7 +368,7 @@ func (svc *Service) BindPort(ctx context.Context, portID, node string) error {
 		if err := tx.QueryRow(ctx, "SELECT binding_host_id FROM ports WHERE id::text = $1 FOR UPDATE", portID).Scan(&before); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, "UPDATE ports SET binding_host_id = $1, updated_at = $2 WHERE id::text = $3", nullIfEmpty(node), time.Now(), portID)
+		_, err := tx.Exec(ctx, "UPDATE ports SET binding_host_id = $1, updated_at = $2 WHERE id::text = $3", common.NullIfEmpty(node), time.Now(), portID)
 		return err
 	})
 	if errors.Is(err, database.ErrNoRows) {
@@ -382,7 +382,7 @@ func (svc *Service) BindPort(ctx context.Context, portID, node string) error {
 		ctx := context.WithoutCancel(ctx)
 		if _, uerr := svc.pool.Exec(ctx,
 			"UPDATE ports SET binding_host_id = $1, updated_at = $2 WHERE id::text = $3 AND COALESCE(binding_host_id, '') = $4",
-			nullIfEmpty(old), time.Now(), portID, node); uerr != nil {
+			common.NullIfEmpty(old), time.Now(), portID, node); uerr != nil {
 			log.Error().Err(uerr).Str("port_id", portID).Msg("put a port's binding back; the reconciliation pass converges its nodes")
 		}
 		if rerr := svc.convergeBinding(ctx, portID, node, old); rerr != nil {
@@ -580,12 +580,4 @@ func (svc *Service) reapplyPortCreate(ctx context.Context, networkID string, dhc
 	if err := svc.convergePorts(context.WithoutCancel(ctx), portChange{members: groups}); err != nil {
 		log.Error().Err(err).Strs("groups", groups).Msg("converge the ports of a port's groups again; the reconciliation pass converges them")
 	}
-}
-
-// nullIfEmpty stores "" as NULL.
-func nullIfEmpty(s string) any {
-	if s == "" {
-		return nil
-	}
-	return s
 }

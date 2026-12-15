@@ -15,7 +15,7 @@ func TestIdentityVersionDocument(t *testing.T) {
 			svc := NewService(nil, rel, NewAuthService(nil, "test", 0))
 			r := apiversiontest.Engine(map[string]gin.HandlerFunc{"/v3": svc.GetVersion})
 			apiversiontest.AssertDocument(t, label+" GET /v3", apiversiontest.Get(r, "/v3", nil).Body.Bytes(),
-				apiversiontest.IdentityV3(rel.Identity))
+				apiversiontest.IdentityV3(rel.Identity.Version))
 		})
 	}
 }

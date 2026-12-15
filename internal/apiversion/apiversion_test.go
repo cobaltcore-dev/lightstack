@@ -10,11 +10,12 @@ import (
 
 // today is what every service advertised before the table existed (SPEC-036 T001), with Block
 // Storage's root maximum raised to the 3.71 its /v3 document already showed (FR-011). Both entries
-// start here; each service ticket of epic #672 changes its own values.
-func today(name string) apiversion.Release {
+// start here; each service ticket of epic #672 changes its own values. identity carries the
+// per-release Identity behaviour (SPEC-037).
+func today(name string, identity apiversion.Identity) apiversion.Release {
 	return apiversion.Release{
 		Name:     name,
-		Identity: apiversion.Version{ID: "v3.14", Status: "stable"},
+		Identity: identity,
 		Compute: apiversion.Version{ID: "v2.1", Status: "CURRENT",
 			Min: apiversion.Microversion{Major: 2, Minor: 1}, Max: apiversion.Microversion{Major: 2, Minor: 90}},
 		Network: apiversion.Network{
@@ -31,20 +32,30 @@ func today(name string) apiversion.Release {
 	}
 }
 
+// wantIdentity is Identity per entry: both advertise v3.14; Hibiscus adds the cascade on
+// DELETE /v3/auth/tokens and DELETE /v3/users/{id}/tokens, Gazpacho has neither (SPEC-037 R5).
+var wantIdentity = map[string]apiversion.Identity{
+	apiversion.Actual: {Version: apiversion.Version{ID: "v3.14", Status: "stable"},
+		CascadeRevocation: true, UserTokens: true},
+	apiversion.Previous: {Version: apiversion.Version{ID: "v3.14", Status: "stable"}},
+}
+
 func TestSelect(t *testing.T) {
+	hibiscus, gazpacho := wantIdentity[apiversion.Actual], wantIdentity[apiversion.Previous]
 	for _, tc := range []struct {
 		name, release string
+		identity      apiversion.Identity
 	}{
-		{"", "2026.2 Hibiscus"}, // absent or empty means actual (FR-002)
-		{"actual", "2026.2 Hibiscus"},
-		{"previous", "2026.1 Gazpacho"},
+		{"", "2026.2 Hibiscus", hibiscus}, // absent or empty means actual (FR-002)
+		{"actual", "2026.2 Hibiscus", hibiscus},
+		{"previous", "2026.1 Gazpacho", gazpacho},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := apiversion.Select(tc.name)
 			if err != nil {
 				t.Fatalf("Select(%q): %v", tc.name, err)
 			}
-			if want := today(tc.release); !reflect.DeepEqual(got, want) {
+			if want := today(tc.release, tc.identity); !reflect.DeepEqual(got, want) {
 				t.Errorf("Select(%q) =\n%+v\nwant today's values:\n%+v", tc.name, got, want)
 			}
 		})
@@ -81,7 +92,7 @@ func TestEntryInvariants(t *testing.T) {
 				t.Error("entry has no release name")
 			}
 			versions := map[string]apiversion.Version{
-				"Identity": r.Identity, "Compute": r.Compute, "Network": r.Network.Version,
+				"Identity": r.Identity.Version, "Compute": r.Compute, "Network": r.Network.Version,
 				"BlockStorage": r.BlockStorage, "Placement": r.Placement,
 			}
 			if len(r.Image) == 0 {
@@ -162,7 +173,7 @@ func TestSyntheticDiffersEverywhere(t *testing.T) {
 			"Placement.Max":     {s.Placement.Max, r.Placement.Max},
 			"Release name":      {s.Name, r.Name},
 			"Network.Ext[0]":    {s.Network.Extensions[0], r.Network.Extensions[0]},
-			"Identity (whole)":  {s.Identity, r.Identity},
+			"Identity (whole)":  {s.Identity.Version, r.Identity.Version},
 			"Placement (whole)": {s.Placement, r.Placement},
 		}
 		for field, p := range pairs {
@@ -186,7 +197,7 @@ func TestSelectReturnsACopy(t *testing.T) {
 	r.Compute.Max = apiversion.Microversion{Major: 9, Minor: 9}
 	for _, name := range apiversion.Names() {
 		got, _ := apiversion.Select(name)
-		want := today(got.Name)
+		want := today(got.Name, wantIdentity[name])
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("after changing a selected entry, Select(%q) =\n%+v\nwant today's values:\n%+v", name, got, want)
 		}

@@ -44,10 +44,20 @@ type Extension struct {
 	Alias, Name, Description, Updated string
 }
 
+// Identity is Identity's version and the behaviour that differs between releases (SPEC-037).
+type Identity struct {
+	Version
+	// CascadeRevocation: DELETE /v3/auth/tokens also revokes every token rooted at the revoked one,
+	// unless ?cascade reads false (Hibiscus).
+	CascadeRevocation bool
+	// UserTokens: DELETE /v3/users/{user_id}/tokens exists (Hibiscus).
+	UserTokens bool
+}
+
 // Release is one entry of the table: one OpenStack release and what each service advertises in it.
 type Release struct {
 	Name         string // "2026.2 Hibiscus"
-	Identity     Version
+	Identity     Identity
 	Compute      Version
 	Network      Network
 	BlockStorage Version

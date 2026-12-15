@@ -47,8 +47,8 @@ func TestVersionDocumentsServeTheSelectedRelease(t *testing.T) {
 		url  string
 		want any
 	}{
-		{"Identity /", at("35357", "/"), apiversiontest.IdentityRoot(rel.Identity)},
-		{"Identity /v3", at("35357", "/v3"), apiversiontest.IdentityV3(rel.Identity)},
+		{"Identity /", at("35357", "/"), apiversiontest.IdentityRoot(rel.Identity.Version)},
+		{"Identity /v3", at("35357", "/v3"), apiversiontest.IdentityV3(rel.Identity.Version)},
 		{"Compute /", at("8774", "/"), map[string]any{"versions": []any{apiversiontest.ComputeVersion(rel.Compute)}}},
 		{"Compute /v2.1", at("8774", "/v2.1"), map[string]any{"version": apiversiontest.ComputeVersion(rel.Compute)}},
 		{"Network /", at("9696", "/"), map[string]any{"versions": []any{apiversiontest.NetworkVersion(rel.Network.Version)}}},

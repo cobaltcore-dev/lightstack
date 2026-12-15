@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/cobaltcore-dev/lightstack/internal/apiversion"
@@ -93,6 +94,11 @@ func (svc *Service) RegisterRoutes(r *gin.RouterGroup, authMiddleware gin.Handle
 	mgmt.GET("/users/:id/application_credentials", svc.ListApplicationCredentials)              // self-or-admin
 	mgmt.GET("/users/:id/application_credentials/:cred_id", svc.GetApplicationCredential)       // self-or-admin
 	mgmt.DELETE("/users/:id/application_credentials/:cred_id", svc.DeleteApplicationCredential) // self-or-admin
+	// Revoke every token of a user (Hibiscus): registered only where the release has it, so
+	// previous answers the path as one it does not have (SPEC-037 FR-009, FR-014).
+	if svc.release.Identity.UserTokens {
+		mgmt.DELETE("/users/:id/tokens", svc.RevokeUserTokens) // authz-gated (self-or-admin)
+	}
 	// EC2/S3 credentials — authz-gated (self-or-admin via denyIfNotSelfOrAdmin);
 	// the :id (user) is validated in-handler after that check (SPEC-014 FR-005).
 	mgmt.POST("/users/:id/credentials/OS-EC2", svc.CreateEC2Credential)
@@ -171,9 +177,6 @@ func (svc *Service) RegisterRoutes(r *gin.RouterGroup, authMiddleware gin.Handle
 	val.GET("/credentials/:id", svc.GetCredential)
 	val.PATCH("/credentials/:id", svc.UpdateCredential)
 	val.DELETE("/credentials/:id", svc.DeleteCredential)
-
-	// Application Credentials (lookup by ID without user_id)
-	val.GET("/application_credentials/:id", svc.GetApplicationCredentialByID)
 }
 
 // GetVersion returns Keystone API version info
@@ -332,37 +335,66 @@ func (svc *Service) ValidateToken(c *gin.Context) {
 // RevokeToken revokes a token (DELETE /v3/auth/tokens)
 func (svc *Service) RevokeToken(c *gin.Context) {
 	// Upstream validates the subject token and answers 404 when it names
-	// nothing revocable. Persist its hash until expiry so every instance
-	// rejects the token immediately after this endpoint returns (SPEC-031).
-	tokenString := c.GetHeader("X-Subject-Token")
-	if tokenString == "" {
-		common.SendError(c, common.NewBadRequestError("X-Subject-Token header required"))
+	// nothing revocable. The revocation is an event in the shared database, so
+	// every instance rejects the token immediately after this endpoint returns
+	// (SPEC-031, SPEC-037).
+	claims, ok := svc.revocableSubject(c)
+	if !ok {
 		return
 	}
-	claims, err := svc.authService.ValidateTokenContext(c.Request.Context(), tokenString)
-	if err != nil {
-		var osErr *common.OpenStackError
-		if errors.As(err, &osErr) {
-			if osErr.StatusCode == http.StatusUnauthorized {
-				common.SendError(c, common.NewIdentityNotFoundError("token", "requested"))
-			} else {
-				common.SendError(c, osErr)
-			}
-		} else {
-			common.SendError(c, common.NewInternalServerError("failed to validate token"))
-		}
-		return
-	}
-	if err := svc.authService.revokeToken(c.Request.Context(), tokenString, claims.ExpiresAt.Time); err != nil {
-		var osErr *common.OpenStackError
-		if errors.As(err, &osErr) {
-			common.SendError(c, osErr)
-		} else {
-			common.SendError(c, common.NewInternalServerError("failed to revoke token"))
-		}
+	if err := svc.authService.revoke(c.Request.Context(), svc.revocationEvents(claims, c.Query("cascade"))...); err != nil {
+		common.SendError(c, err)
 		return
 	}
 	c.Status(http.StatusNoContent)
+}
+
+// revocableSubject returns the claims of the request's X-Subject-Token. A token that does not
+// validate names nothing revocable, which upstream answers with 404; it answers the request and
+// returns false.
+func (svc *Service) revocableSubject(c *gin.Context) (*TokenClaims, bool) {
+	tokenString := c.GetHeader("X-Subject-Token")
+	if tokenString == "" {
+		common.SendError(c, common.NewBadRequestError("X-Subject-Token header required"))
+		return nil, false
+	}
+	claims, err := svc.authService.ValidateTokenContext(c.Request.Context(), tokenString)
+	var osErr *common.OpenStackError
+	switch {
+	case err == nil:
+		return claims, true
+	case !errors.As(err, &osErr):
+		common.SendError(c, common.NewInternalServerError("failed to validate token"))
+	case osErr.StatusCode == http.StatusUnauthorized:
+		common.SendError(c, common.NewIdentityNotFoundError("token", "requested"))
+	default:
+		common.SendError(c, osErr)
+	}
+	return nil, false
+}
+
+// revocationEvents is what revoking claims writes: the token itself, and under a release with the
+// cascade (Hibiscus) every token rooted at it, unless cascade reads false. A token in the middle of a
+// chain is no descendant's root, so its chain event covers nothing more, as upstream's revoke_token
+// says (SPEC-037 FR-004, FR-005).
+func (svc *Service) revocationEvents(claims *TokenClaims, cascade string) []revocationEvent {
+	own := claims.AuditIDs[0]
+	events := []revocationEvent{{AuditID: own}}
+	if svc.release.Identity.CascadeRevocation && cascadeRequested(cascade) {
+		events = append(events, revocationEvent{AuditChainID: own})
+	}
+	return events
+}
+
+// cascadeRequested reads ?cascade as upstream's strutils.bool_from_string(v, default=True) does:
+// its false strings, in any case and with surrounding space, select the one token; anything else,
+// absent included, cascades (SPEC-037 R6).
+func cascadeRequested(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "0", "f", "false", "n", "no", "off":
+		return false
+	}
+	return true
 }
 
 // ListAuthProjects lists projects available to the authenticated user (GET /v3/auth/projects)
@@ -1476,13 +1508,7 @@ func (svc *Service) UpdateUser(c *gin.Context) {
 	}
 
 	// Check if user exists
-	var exists bool
-	err := svc.pool.QueryRow(c.Request.Context(),
-		"SELECT EXISTS(SELECT 1 FROM users WHERE id = $1)",
-		userID,
-	).Scan(&exists)
-
-	if existsOr404(c, err, exists, "user", userID) {
+	if svc.rowExistsOr404(c, userExistsQuery, "user", userID) {
 		return
 	}
 
@@ -1521,7 +1547,7 @@ func (svc *Service) UpdateUser(c *gin.Context) {
 
 	// Execute update
 	query := "UPDATE users SET " + u.Assignments() + " WHERE id = " + u.Arg(userID)
-	_, err = svc.pool.Exec(c.Request.Context(), query, u.Args()...)
+	_, err := svc.pool.Exec(c.Request.Context(), query, u.Args()...)
 
 	if err != nil {
 		log.Error().Err(err).Str("operation", "update_user").Str("user_id", userID).Msg("Failed to update user")
@@ -1680,13 +1706,7 @@ func (svc *Service) GetUserProjects(c *gin.Context) {
 	}
 
 	// Check if user exists
-	var exists bool
-	err := svc.pool.QueryRow(c.Request.Context(),
-		"SELECT EXISTS(SELECT 1 FROM users WHERE id = $1)",
-		userID,
-	).Scan(&exists)
-
-	if existsOr404(c, err, exists, "user", userID) {
+	if svc.rowExistsOr404(c, userExistsQuery, "user", userID) {
 		return
 	}
 
@@ -1746,13 +1766,7 @@ func (svc *Service) GetUserGroups(c *gin.Context) {
 	}
 
 	// Check if user exists
-	var exists bool
-	err := svc.pool.QueryRow(c.Request.Context(),
-		"SELECT EXISTS(SELECT 1 FROM users WHERE id = $1)",
-		userID,
-	).Scan(&exists)
-
-	if existsOr404(c, err, exists, "user", userID) {
+	if svc.rowExistsOr404(c, userExistsQuery, "user", userID) {
 		return
 	}
 

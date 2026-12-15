@@ -104,3 +104,26 @@ func TestRegisterRoutesMiddlewareWiring(t *testing.T) {
 		}
 	}
 }
+
+// TestUserTokensRoutePerRelease pins SPEC-037 FR-009 and FR-014: DELETE /v3/users/{user_id}/tokens is
+// registered exactly when the entry says the release has it (Hibiscus), never by the setting's name.
+func TestUserTokensRoutePerRelease(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for name, rel := range bothReleases(t) {
+		r := gin.New()
+		NewService(nil, rel, nil).RegisterRoutes(&r.RouterGroup, func(c *gin.Context) { c.Next() })
+		registered := false
+		for _, route := range r.Routes() {
+			if route.Method == http.MethodDelete && route.Path == "/v3/users/:id/tokens" {
+				registered = true
+			}
+		}
+		if registered != rel.Identity.UserTokens {
+			t.Errorf("%s: DELETE /v3/users/:id/tokens registered=%v; want %v (Identity.UserTokens)",
+				name, registered, rel.Identity.UserTokens)
+		}
+	}
+	if !testRelease.Identity.UserTokens || previousRelease(t).Identity.UserTokens {
+		t.Error("actual must have the user-token endpoint and previous must not (SPEC-037 R5)")
+	}
+}

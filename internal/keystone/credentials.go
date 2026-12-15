@@ -1,7 +1,10 @@
 package keystone
 
 import (
+	"encoding/json"
 	"errors"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/cobaltcore-dev/lightstack/internal/database"
@@ -186,52 +189,92 @@ func (svc *Service) GetCredential(c *gin.Context) {
 	c.JSON(200, gin.H{"credential": credential})
 }
 
-// UpdateCredential updates a credential
+// UpdateCredential updates a credential's blob, the only field upstream lets a PATCH change
+// (Gazpacho's update_request_body, SPEC-037 US2). The body is checked before authorization, as
+// upstream's schema decorator runs before enforce_call; a refusal changes nothing.
 func (svc *Service) UpdateCredential(c *gin.Context) {
 	credID := c.Param("id")
-
-	if !svc.credentialOwnerOrViewer(c, credID) {
+	blob, refusal := credentialUpdateBlob(c)
+	if refusal != "" {
+		common.SendError(c, common.NewBadRequestError(refusal))
 		return
 	}
-
-	var req struct {
-		Credential map[string]any `json:"credential"`
+	if svc.credentialOwnerOrViewer(c, credID) && svc.storeCredentialBlob(c, credID, blob) {
+		svc.GetCredential(c)
 	}
+}
 
-	if err := c.ShouldBindJSON(&req); err != nil {
-		common.SendError(c, common.NewBadRequestError("invalid request body"))
-		return
-	}
-
-	// Build dynamic update query
-	u := &common.SQLUpdate{}
-
-	if blob, ok := req.Credential["blob"].(string); ok {
-		u.Set("blob", blob)
-	}
-
-	if u.Empty() {
-		common.SendError(c, common.NewBadRequestError("no fields to update"))
-		return
-	}
-
-	u.Set("updated_at", time.Now())
-	query := "UPDATE credentials SET " + u.Assignments() + " WHERE id = " + u.Arg(credID)
-
-	result, err := svc.pool.Exec(c.Request.Context(), query, u.Args()...)
+// storeCredentialBlob writes blob into the credential. When it cannot, it answers the request (500,
+// or 404 for a credential deleted since the owner check) and returns false.
+func (svc *Service) storeCredentialBlob(c *gin.Context, credID, blob string) bool {
+	result, err := svc.pool.Exec(c.Request.Context(),
+		"UPDATE credentials SET blob = $1, updated_at = $2 WHERE id = $3", blob, time.Now(), credID)
 	if err != nil {
 		log.Error().Err(err).Str("operation", "update_credential").Str("cred_id", credID).Msg("Failed to update credential")
 		common.SendError(c, common.NewInternalServerError("failed to update credential"))
-		return
+		return false
 	}
-
 	if result.RowsAffected() == 0 {
 		common.SendError(c, common.NewIdentityNotFoundError("credential", credID))
-		return
+		return false
 	}
+	return true
+}
 
-	// Return updated credential
-	svc.GetCredential(c)
+// credentialUpdateBlob reads a credential PATCH body and returns its blob, or keystone's refusal of
+// the first rule it breaks, in upstream's order (research.md R8): keystone's json_body, then the
+// schema's keywords in the order they are written — credential required and an object, blob a
+// string, no other key, blob required.
+func credentialUpdateBlob(c *gin.Context) (blob, refusal string) {
+	body, ok := requestObject(c)
+	if !ok {
+		return "", invalidJSONBody
+	}
+	credRaw, ok := body["credential"]
+	if !ok {
+		return "", "'credential' is a required property"
+	}
+	var cred map[string]json.RawMessage
+	if json.Unmarshal(credRaw, &cred) != nil || cred == nil {
+		return "", schemaFieldMessage("credential", notOfType(credRaw, "object"))
+	}
+	blobRaw, hasBlob := cred["blob"]
+	if blob, ok = jsonString(blobRaw); hasBlob && !ok {
+		return "", schemaFieldMessage("credential/blob", notOfType(blobRaw, "string"))
+	}
+	if extra := slices.DeleteFunc(slices.Sorted(maps.Keys(cred)), func(k string) bool { return k == "blob" }); len(extra) > 0 {
+		return "", schemaFieldMessage("credential", additionalProperties(extra))
+	}
+	if !hasBlob {
+		return "", schemaFieldMessage("credential", "'blob' is a required property")
+	}
+	return blob, ""
+}
+
+// requestObject reads the request body as keystone's json_body does: a JSON object, an empty body
+// counting as {}. Anything else, an unreadable body included, is not one.
+func requestObject(c *gin.Context) (map[string]json.RawMessage, bool) {
+	raw, err := c.GetRawData()
+	if err != nil {
+		return nil, false
+	}
+	if len(raw) == 0 {
+		return map[string]json.RawMessage{}, true
+	}
+	var body map[string]json.RawMessage
+	if json.Unmarshal(raw, &body) != nil || body == nil {
+		return nil, false
+	}
+	return body, true
+}
+
+// jsonString decodes raw when it is a JSON string; null, a number or any other value is not one.
+func jsonString(raw json.RawMessage) (string, bool) {
+	var s string
+	if len(raw) == 0 || raw[0] != '"' || json.Unmarshal(raw, &s) != nil {
+		return "", false
+	}
+	return s, true
 }
 
 // DeleteCredential deletes a credential

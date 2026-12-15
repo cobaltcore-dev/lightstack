@@ -146,41 +146,6 @@ func TestKeystoneDeleteApplicationCredential_Contract(t *testing.T) {
 	assert.Equal(t, http.StatusNoContent, resp.StatusCode)
 }
 
-// TestKeystoneGetApplicationCredentialByID_Contract tests GET /v3/application_credentials/:id
-func TestKeystoneGetApplicationCredentialByID_Contract(t *testing.T) {
-	skipIfLightstackNotRunning(t)
-
-	client := setupKeystoneClient(t)
-
-	// Create test credential
-	userID := "00000000-0000-0000-0000-000000000001"
-	credID := createTestApplicationCredential(t, client, userID)
-
-	url := client.ServiceURL("application_credentials", credID)
-	req, err := http.NewRequest("GET", url, nil)
-	require.NoError(t, err)
-
-	req.Header.Set("X-Auth-Token", client.TokenID)
-
-	resp, err := http.DefaultClient.Do(req)
-	require.NoError(t, err)
-	defer resp.Body.Close()
-
-	assert.Equal(t, http.StatusOK, resp.StatusCode)
-
-	respBody, _ := io.ReadAll(resp.Body)
-	var result struct {
-		ApplicationCredential map[string]interface{} `json:"application_credential"`
-	}
-	err = json.Unmarshal(respBody, &result)
-	require.NoError(t, err)
-
-	assert.Equal(t, credID, result.ApplicationCredential["id"])
-
-	// Cleanup
-	cleanupTestApplicationCredential(t, client, userID, credID)
-}
-
 // Helper to create test application credential
 func createTestApplicationCredential(t *testing.T, client *gophercloud.ServiceClient, userID string) string {
 	t.Helper()

@@ -1,11 +1,13 @@
 package keystone
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha1" // #nosec G505 -- testing the SigV2 path, which mandates HMAC-SHA1
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -103,5 +105,55 @@ func TestVerifyS3Signature_SigV2(t *testing.T) {
 func TestVerifyS3Signature_SigV4MalformedScope(t *testing.T) {
 	if verifyS3Signature("s", "AWS4-HMAC-SHA256\n20240101T000000Z\nbroken-scope\nhash", "anything") {
 		t.Fatal("malformed SigV4 scope must fail closed")
+	}
+}
+
+// SPEC-037 FR-003a: the token body /v3/s3tokens and /v3/ec2tokens answer carries audit_ids with one
+// fresh audit id, as upstream's EC2_S3_Resource issues a token of its own. Nothing is stored: the body
+// is not a token anything validates or revokes.
+func TestS3TokensBodyCarriesFreshAuditID(t *testing.T) {
+	requireDB(t)
+	access, secret := seedS3DisabledIdentity(t) // an enabled user with an EC2 credential
+	ctx := context.Background()
+	var eventsBefore int
+	if err := testPool.QueryRow(ctx, "SELECT COUNT(*) FROM token_revocation_events").Scan(&eventsBefore); err != nil {
+		t.Fatal(err)
+	}
+
+	r := newRGWCompatRouter(false)
+	seen := map[string]bool{}
+	for _, path := range []string{"/v3/s3tokens", "/v3/s3tokens", "/v3/ec2tokens"} {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(signedS3TokensBody(access, secret)))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: code=%d body=%s; want 200", path, w.Code, w.Body.String())
+		}
+		var body struct {
+			Token struct {
+				AuditIDs []string `json:"audit_ids"`
+			} `json:"token"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+			t.Fatalf("%s: decode: %v", path, err)
+		}
+		if len(body.Token.AuditIDs) != 1 {
+			t.Fatalf("%s: audit_ids = %v; want one fresh id", path, body.Token.AuditIDs)
+		}
+		id := body.Token.AuditIDs[0]
+		assertAuditID(t, id)
+		if seen[id] {
+			t.Errorf("%s: audit id %s repeated; want a fresh one on every answer", path, id)
+		}
+		seen[id] = true
+	}
+
+	var eventsAfter int
+	if err := testPool.QueryRow(ctx, "SELECT COUNT(*) FROM token_revocation_events").Scan(&eventsAfter); err != nil {
+		t.Fatal(err)
+	}
+	if eventsAfter > eventsBefore {
+		t.Errorf("s3tokens/ec2tokens wrote %d revocation events; want none", eventsAfter-eventsBefore)
 	}
 }

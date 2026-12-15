@@ -9,7 +9,7 @@ import "github.com/cobaltcore-dev/lightstack/internal/apiversion"
 func Synthetic() apiversion.Release {
 	return apiversion.Release{
 		Name:     "synthetic",
-		Identity: apiversion.Version{ID: "v9.1", Status: "SUPPORTED"},
+		Identity: apiversion.Identity{Version: apiversion.Version{ID: "v9.1", Status: "SUPPORTED"}},
 		Compute: apiversion.Version{
 			ID:     "v2.1",
 			Status: "SUPPORTED",

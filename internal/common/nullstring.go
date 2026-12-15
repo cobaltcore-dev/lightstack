@@ -13,3 +13,12 @@ func NullString(ns sql.NullString) any {
 	}
 	return ns.String
 }
+
+// NullIfEmpty binds "" as NULL: an optional column left unset stores NULL, not "", which a uuid
+// column would refuse and a text column would keep as a value.
+func NullIfEmpty(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
