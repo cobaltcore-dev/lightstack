@@ -1,11 +1,11 @@
 package cinder
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"testing"
 
+	"github.com/cobaltcore-dev/lightstack/internal/database/dbtest"
 	"github.com/google/uuid"
 )
 
@@ -92,7 +92,7 @@ func TestOsQuotaSetsAliasMatchesQuotaSets(t *testing.T) {
 		t.Fatalf("seeding project: %v", err)
 	}
 	t.Cleanup(func() {
-		_, _ = testPool.Exec(context.Background(), "DELETE FROM projects WHERE id = $1", projectID)
+		dbtest.DeleteProject(t, testPool, projectID)
 	})
 	hdr := cinderAuthHdr(projectID, seededUserID)
 

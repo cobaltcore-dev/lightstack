@@ -3,7 +3,7 @@ version: "3.8"
 services:
   # PostgreSQL Database
   postgres:
-    image: postgres:18.4-alpine
+    image: postgres:18.7-alpine
     container_name: lightstack-postgres
     environment:
       # Read from the environment so an upgrade onto a retained volume can keep the
@@ -39,11 +39,15 @@ services:
       - "9696:9696" # Neutron (Network)
       - "8776:8776" # Cinder (Block Storage)
       - "9292:9292" # Glance (Image)
+      - "8778:8778" # Placement (version documents: SPEC-036 contract test)
       - "8775:8775" # Metadata Service
     environment:
       LIGHTSTACK_DB_URL: "postgres://${POSTGRES_USER:-lightstack}:${POSTGRES_PASSWORD:-secret}@postgres:5432/${POSTGRES_DB:-lightstack}?sslmode=disable"
       LIGHTSTACK_JWT_SECRET: "${LIGHTSTACK_JWT_SECRET:-change-me-in-production}"
       LIGHTSTACK_ENDPOINT_HOST: "localhost" # Use localhost for service catalog URLs (accessible from host)
+      # The OpenStack release the APIs present (SPEC-036): actual or previous. Empty keeps the
+      # config file's api_version (absent there: actual). CI runs its jobs once per value.
+      LIGHTSTACK_API_VERSION: "${LIGHTSTACK_API_VERSION:-}"
       # Why this exists: tests run outside any guest, so they name the instance they ask
       # the metadata service about with the X-Instance-ID header (test/contract/ws4_*,
       # test/metadata_test.sh). By default that header is believed only from loopback,

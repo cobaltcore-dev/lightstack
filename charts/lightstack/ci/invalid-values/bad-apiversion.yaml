@@ -1,0 +1,9 @@
+# INVALID: apiVersion outside actual and previous (SPEC-036 FR-015). MUST be rejected by the enum.
+image:
+  repository: ghcr.io/lightstack/lightstack
+secrets:
+  jwtSecret: x
+  adminPassword: x
+database:
+  url: postgres://lightstack@db/lightstack
+apiVersion: bogus

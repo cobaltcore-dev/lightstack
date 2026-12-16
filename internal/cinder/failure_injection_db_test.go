@@ -21,7 +21,7 @@ func TestCreateSnapshotVolumeLookupError(t *testing.T) {
 	requireDB(t)
 	project := cinderProject(t, nil)
 	volume := seedAvailableVolume(t, project)
-	r := cinderRouter(NewService(testPool, "stub", "", "", testNodeName))
+	r := cinderRouter(NewService(testPool, testRelease, "stub", "", "", testNodeName))
 	release := dbtest.Unavailable(t, testPool, "volumes")
 	defer release()
 
@@ -39,7 +39,7 @@ func TestManageSnapshotVolumeLookupError(t *testing.T) {
 	requireDB(t)
 	project := cinderProject(t, nil)
 	volume := seedAvailableVolume(t, project)
-	r := cinderRouter(NewService(testPool, "stub", "", "", testNodeName))
+	r := cinderRouter(NewService(testPool, testRelease, "stub", "", "", testNodeName))
 	release := dbtest.Unavailable(t, testPool, "volumes")
 	defer release()
 
@@ -56,7 +56,7 @@ func TestManageSnapshotVolumeLookupError(t *testing.T) {
 // proceeding to delete a backing with an empty volume id.
 func TestDeleteSnapshotLookupError(t *testing.T) {
 	requireDB(t)
-	r := cinderRouter(NewService(testPool, "stub", "", "", testNodeName))
+	r := cinderRouter(NewService(testPool, testRelease, "stub", "", "", testNodeName))
 	release := dbtest.Unavailable(t, testPool, "snapshots")
 	defer release()
 

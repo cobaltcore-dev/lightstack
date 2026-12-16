@@ -4,7 +4,7 @@
 
 
 **lightstack Version**: v0.5.0+
-**OpenStack Release**: Flamingo (2025.2)
+**OpenStack APIs**: 2026.2 Hibiscus or 2026.1 Gazpacho, selected by `api_version`; Horizon: Flamingo (2025.2)
 **Last Updated**: 2026-03-13
 **Status**: Production Ready
 

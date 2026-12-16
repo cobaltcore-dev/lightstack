@@ -17,6 +17,10 @@ import (
 // objects, Ceph's default.
 const rbdObjectOrder = 22
 
+// Snapshot metadata work can legitimately take longer than connection setup.
+// Keep monitor and disk operations bounded without cutting them off after one second.
+const rbdOperationTimeout = 10 * time.Second
+
 // radosConn returns the connection set by initCephConnection. The fields are
 // typed `any` so the package builds without the ceph tag; this file is the only
 // place that knows the concrete types.
@@ -38,7 +42,7 @@ func (c *CephClient) acquireRBDReadLock(ctx context.Context) (func(), error) {
 		return nil, err
 	}
 	if !c.mu.TryRLock() {
-		return nil, fmt.Errorf("Ceph client is closing or initializing")
+		return nil, errors.New("ceph client is closing or initializing")
 	}
 	if err := ctx.Err(); err != nil {
 		c.mu.RUnlock()
@@ -56,7 +60,7 @@ func (c *CephClient) acquireRBDContext(ctx context.Context) (*rados.IOContext, f
 	ioctx, ok := c.radosIOContext()
 	if !ok {
 		release()
-		return nil, nil, fmt.Errorf("Ceph connection not initialized")
+		return nil, nil, errors.New("ceph connection not initialized")
 	}
 	return ioctx, release, nil
 }
@@ -68,44 +72,53 @@ func (c *CephClient) configureCephTimeouts(conn *rados.Conn) error {
 	if timeout <= 0 || timeout > time.Second {
 		timeout = time.Second
 	}
-	for _, option := range []string{"client_mount_timeout", "rados_mon_op_timeout", "rados_osd_op_timeout"} {
-		if err := conn.SetConfigOption(option, fmt.Sprintf("%g", timeout.Seconds())); err != nil {
-			return fmt.Errorf("failed to configure Ceph timeout %s: %w", option, err)
+	for _, option := range []struct {
+		name    string
+		timeout time.Duration
+	}{
+		{"client_mount_timeout", timeout},
+		{"rados_mon_op_timeout", rbdOperationTimeout},
+		{"rados_osd_op_timeout", rbdOperationTimeout},
+	} {
+		if err := conn.SetConfigOption(option.name, fmt.Sprintf("%g", option.timeout.Seconds())); err != nil {
+			return fmt.Errorf("failed to configure Ceph timeout %s: %w", option.name, err)
 		}
 	}
 	return nil
 }
 
 // initCephConnection initializes connection to Ceph cluster (build tag: ceph)
-func (c *CephClient) initCephConnection() error {
+func (c *CephClient) initCephConnection() (err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	conn, err := rados.NewConn()
 	if err != nil {
 		return fmt.Errorf("failed to create RADOS connection: %w", err)
 	}
+	// Every failed initialization after allocation releases the native connection.
+	defer func() {
+		if err != nil {
+			conn.Shutdown()
+		}
+	}()
 
 	// Read config file
-	if err := conn.ReadConfigFile(c.confFile); err != nil {
-		conn.Shutdown()
+	if err = conn.ReadConfigFile(c.confFile); err != nil {
 		return fmt.Errorf("failed to read Ceph config file %s: %w", c.confFile, err)
 	}
 
-	if err := c.configureCephTimeouts(conn); err != nil {
-		conn.Shutdown()
+	if err = c.configureCephTimeouts(conn); err != nil {
 		return err
 	}
 
 	// Connect to cluster
-	if err := conn.Connect(); err != nil {
-		conn.Shutdown()
+	if err = conn.Connect(); err != nil {
 		return fmt.Errorf("failed to connect to Ceph cluster: %w", err)
 	}
 
 	// Open IO context for pool
 	ioctx, err := conn.OpenIOContext(c.pool)
 	if err != nil {
-		conn.Shutdown()
 		return fmt.Errorf("failed to open pool %s: %w", c.pool, err)
 	}
 
@@ -295,12 +308,12 @@ func (c *CephClient) HealthRBD(ctx context.Context) error {
 	defer release()
 	conn, ok := c.radosConn()
 	if !ok {
-		return fmt.Errorf("Ceph connection not initialized")
+		return errors.New("ceph connection not initialized")
 	}
 
 	// Query the connected cluster rather than pinging an unspecified monitor.
 	if _, err := conn.GetClusterStats(); err != nil {
-		return fmt.Errorf("Ceph cluster health check failed: %w", err)
+		return fmt.Errorf("ceph cluster health check failed: %w", err)
 	}
 
 	return nil

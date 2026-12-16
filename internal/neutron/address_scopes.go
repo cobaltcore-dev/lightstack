@@ -142,7 +142,7 @@ func (svc *Service) GetAddressScope(c *gin.Context) {
 	err := svc.pool.QueryRow(c.Request.Context(), `
 		SELECT project_id, name, ip_version, shared, created_at, updated_at
 		FROM address_scopes
-		WHERE id = $1 AND `+ownerOrAdmin("project_id", "$2", "$3")+`
+		WHERE id = $1 AND `+common.OwnerOrAdmin("project_id", "$2", "$3")+`
 	`, scopeID, projectID, isAdmin(c)).Scan(&projectID, &name, &ipVersion, &shared, &createdAt, &updatedAt)
 
 	if errors.Is(err, database.ErrNoRows) {
@@ -189,7 +189,7 @@ func (svc *Service) UpdateAddressScope(c *gin.Context) {
 	// Check if scope exists
 	var exists bool
 	err := svc.pool.QueryRow(c.Request.Context(),
-		"SELECT EXISTS(SELECT 1 FROM address_scopes WHERE id = $1 AND "+ownerOrAdmin("project_id", "$2", "$3")+")",
+		"SELECT EXISTS(SELECT 1 FROM address_scopes WHERE id = $1 AND "+common.OwnerOrAdmin("project_id", "$2", "$3")+")",
 		scopeID, projectID, isAdmin(c),
 	).Scan(&exists)
 
@@ -204,7 +204,7 @@ func (svc *Service) UpdateAddressScope(c *gin.Context) {
 		SET name = COALESCE($1, name),
 		    shared = COALESCE($2, shared),
 		    updated_at = $3
-		WHERE id = $4 AND `+ownerOrAdmin("project_id", "$5", "$6")+`
+		WHERE id = $4 AND `+common.OwnerOrAdmin("project_id", "$5", "$6")+`
 	`, req.AddressScope.Name, req.AddressScope.Shared, time.Now(), scopeID, projectID, isAdmin(c))
 
 	if err != nil {
@@ -225,7 +225,7 @@ func (svc *Service) UpdateAddressScope(c *gin.Context) {
 	err = svc.pool.QueryRow(c.Request.Context(), `
 		SELECT project_id, name, ip_version, shared, created_at, updated_at
 		FROM address_scopes
-		WHERE id = $1 AND `+ownerOrAdmin("project_id", "$2", "$3")+`
+		WHERE id = $1 AND `+common.OwnerOrAdmin("project_id", "$2", "$3")+`
 	`, scopeID, projectID, isAdmin(c)).Scan(&projectID, &name, &ipVersion, &shared, &createdAt, &updatedAt)
 
 	if err != nil {
@@ -254,7 +254,7 @@ func (svc *Service) DeleteAddressScope(c *gin.Context) {
 	projectID := c.GetString("project_id")
 
 	result, err := svc.pool.Exec(c.Request.Context(),
-		"DELETE FROM address_scopes WHERE id = $1 AND "+ownerOrAdmin("project_id", "$2", "$3"),
+		"DELETE FROM address_scopes WHERE id = $1 AND "+common.OwnerOrAdmin("project_id", "$2", "$3"),
 		scopeID, projectID, isAdmin(c),
 	)
 

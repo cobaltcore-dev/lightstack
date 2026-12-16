@@ -123,10 +123,13 @@ The migrator follows that procedure for a `.sqlite` file whose **first line** is
 `-- lightstack:foreign-keys-off` (`internal/database/migrate_notx.go`): it turns foreign keys off on
 its connection, runs the file in a transaction of its own, runs `PRAGMA foreign_key_check` before
 that transaction commits, failing the file on a reference to a missing row, and turns foreign keys
-back on. The pre-squash `085_security_group_names` used it. A fragment cannot: the release migration
-it is assembled into starts with its header and checksum, and the migrator refuses the marker on any
-other line, naming it. The first fragment that needs such a rebuild brings that change to the
-assembly and to `freeze` with it.
+back on. The pre-squash `085_security_group_names` used it.
+
+A `.sqlite` fragment asks for the same by starting with the marker. The marker is not part of the
+fragment's body: the open release migration, and the release migration `freeze` writes, take it as
+their header line, above the checksum, whenever one of the backend's fragments carried it, so the
+whole migration runs that way. The marker is refused, naming the fragment, on a `.postgres` or plain
+fragment and on any line but a fragment's first. Mark both directions when both rebuild.
 
 One name is plain or backend-specific, never both, and every variant needs both its up and its
 down part.

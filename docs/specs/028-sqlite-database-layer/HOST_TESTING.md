@@ -295,7 +295,7 @@ sudo docker compose -p spec028 -f deployments/docker-compose-kvm.yml down
 sudo docker rm -f -v spec028-postgres >/dev/null 2>&1
 sudo rm -rf /var/lib/lightstack-spec028
 sudo install -d -m 0755 /var/lib/lightstack-spec028
-sudo docker run -d --rm --name spec028-postgres --network host -e POSTGRES_DB=lightstack_spec028 -e POSTGRES_USER=lightstack -e POSTGRES_PASSWORD=secret -e PGPORT=55028 docker.io/library/postgres:18.3 postgres -c listen_addresses=127.0.0.1
+sudo docker run -d --rm --name spec028-postgres --network host -e POSTGRES_DB=lightstack_spec028 -e POSTGRES_USER=lightstack -e POSTGRES_PASSWORD=secret -e PGPORT=55028 docker.io/library/postgres:18.7 postgres -c listen_addresses=127.0.0.1
 for i in $(seq 1 60); do sudo docker exec spec028-postgres pg_isready -h 127.0.0.1 -U lightstack -d lightstack_spec028 >/dev/null 2>&1 && break; sleep 1; done
 sudo docker exec spec028-postgres pg_isready -h 127.0.0.1 -U lightstack -d lightstack_spec028
 sudo env LIGHTSTACK_STATE_PATH=/var/lib/lightstack-spec028 LIGHTSTACK_CONFIG_DIR=/tmp/spec028/config LIGHTSTACK_DB_URL='postgres://lightstack:secret@127.0.0.1:55028/lightstack_spec028?sslmode=disable' docker compose -p spec028 -f deployments/docker-compose-kvm.yml up -d

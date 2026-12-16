@@ -70,13 +70,6 @@ func ownedOrShared(caller string) string {
 	return "(project_id = " + caller + " OR shared = true)"
 }
 
-// ownerOrAdmin renders "(column = project OR admin)": the condition under which a request reaches a
-// resource it addresses by id. project is the placeholder of the caller's project and admin the
-// placeholder bound to isAdmin(c).
-func ownerOrAdmin(column, project, admin string) string {
-	return "(" + column + " = " + project + " OR " + admin + ")"
-}
-
 // scopeOrAdmin is ownerOrAdmin for a resource whose member scope is wider than its own project.
 func scopeOrAdmin(memberScope, admin string) string {
 	return "(" + memberScope + " OR " + admin + ")"

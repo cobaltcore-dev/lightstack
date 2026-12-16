@@ -62,7 +62,7 @@ func NewCephClient(mode, pool, confFile string) *CephClient {
 		mode:        mode,
 		pool:        pool,
 		confFile:    confFile,
-		timeout:     1 * time.Second, // Fail-fast: 1 second timeout
+		timeout:     1 * time.Second, // Fail-fast connection timeout.
 		stubVolumes: make(map[string]*stubVolume),
 		localPath:   localPath,
 	}
@@ -75,7 +75,7 @@ func NewCephClient(mode, pool, confFile string) *CephClient {
 	// Initialize Ceph connection if RBD mode
 	if mode == "rbd" || mode == "local,rbd" {
 		if err := client.initCephConnection(); err != nil {
-			log.Warn().Err(err).Msg("failed to initialize Ceph connection; running in degraded mode")
+			log.Warn().Err(err).Msg("failed to initialize Ceph connection; RBD operations will fail until restart")
 		}
 	}
 

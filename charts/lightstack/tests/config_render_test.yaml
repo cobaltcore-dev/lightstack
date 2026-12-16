@@ -140,3 +140,13 @@ tests:
       - matchRegex:
           path: stringData["lightstack.yaml"]
           pattern: '(?m)^  network_node: "worker-1"$'
+  # SPEC-036 FR-015: apiVersion reaches the pods as LIGHTSTACK_API_VERSION (api_version_env_test.yaml),
+  # not through the config, so the config carries no api_version that the variable would contradict.
+  - it: renders no api_version into the config
+    set:
+      database.url: postgres://lightstack@db/lightstack
+      apiVersion: previous
+    asserts:
+      - notMatchRegex:
+          path: stringData["lightstack.yaml"]
+          pattern: 'api_version'

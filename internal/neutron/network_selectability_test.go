@@ -322,7 +322,7 @@ func TestSubnetReferenceIntegrity(t *testing.T) {
 // rows.Err check) did not hold — both were already logged — but the design point did.
 func TestNetworkSubnetIDsPropagatesFailure(t *testing.T) {
 	requireDB(t)
-	svc := NewService(testPool, "stub", nil)
+	svc := NewService(testPool, testRelease, "stub", nil)
 	ctx := context.Background()
 
 	// subnets is unavailable, a stand-in for any query/scan/iteration failure. Previously

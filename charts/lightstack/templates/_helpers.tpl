@@ -118,6 +118,11 @@ FR-006/006a/007/007a/008b/012e/018.
 {{-   if or (eq $e.name "LIGHTSTACK_DB_URL") (eq $e.name "LIGHTSTACK_DB_BACKEND") -}}
 {{- fail (printf "\n\nextraEnv must not set %s: the database backend and URL are configured only through database.url (or database.existingSecret), which drive validation, the hostPath mounts, startup and the teardown purge together. An override in extraEnv wins for the workload container but not for the mounts or the purge Job (which does not inherit extraEnv), so the database would diverge from where it is mounted and purged. Put the database settings in database.url; keep extraEnv for other variables.\n" $e.name) -}}
 {{-   end -}}
+{{- /* The OpenStack release is chosen through apiVersion, passed as LIGHTSTACK_API_VERSION
+       (SPEC-036 FR-015). A second entry in extraEnv would follow the chart's and win silently. */ -}}
+{{-   if eq $e.name "LIGHTSTACK_API_VERSION" -}}
+{{- fail "\n\nextraEnv must not set LIGHTSTACK_API_VERSION: it would silently override the release the chart sets from apiVersion. Set apiVersion (actual or previous) instead.\n" -}}
+{{-   end -}}
 {{- end -}}
 {{- /* SQLite single-node guards (SPEC-029 FR-002/003a/008/009). Keyed off database.url's
        scheme, so they never fire for PostgreSQL. Ordered: Secret conflict, path canonical,
@@ -497,6 +502,11 @@ containers:
       {{- . | nindent 6 }}
       {{- end }}
       {{- include "lightstack.dbBackendEnv" . | nindent 6 }}
+      # The OpenStack release the APIs present (SPEC-036 FR-015). An environment variable, not a
+      # config key, so it reaches the pods under secrets.existingSecret too, overrides whatever
+      # that file says, and rolls the pods when it changes.
+      - name: LIGHTSTACK_API_VERSION
+        value: {{ .Values.apiVersion | quote }}
       {{- if .Values.endpointHost }}
       - name: LIGHTSTACK_ENDPOINT_HOST
         value: {{ .Values.endpointHost | quote }}

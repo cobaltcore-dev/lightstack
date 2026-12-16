@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cobaltcore-dev/lightstack/internal/database/dbtest"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
@@ -149,7 +150,7 @@ func TestResolveProjectRefCanonicalisesIDs(t *testing.T) {
 		"spec028-resolve-"+uuid.NewString()[:8]).Scan(&id); err != nil {
 		t.Fatalf("seed project: %v", err)
 	}
-	t.Cleanup(func() { testPool.Exec(context.Background(), `DELETE FROM projects WHERE id = $1`, id) })
+	t.Cleanup(func() { dbtest.DeleteProject(t, testPool, id) })
 
 	dashFree := strings.ReplaceAll(id, "-", "")
 	for _, ref := range []string{id, dashFree, strings.ToUpper(id), strings.ToUpper(dashFree)} {

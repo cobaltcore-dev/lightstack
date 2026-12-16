@@ -46,6 +46,12 @@
       "minimum": 1,
       "description": "Single-node stub replicas. Real mode auto-pins to 1 (advisory)."
     },
+    "apiVersion": {
+      "type": "string",
+      "enum": ["actual", "previous"],
+      "default": "actual",
+      "description": "The OpenStack release the APIs present: actual (2026.2 Hibiscus) or previous (2026.1 Gazpacho). Rendered as api_version (SPEC-036)."
+    },
     "database": {
       "type": "object",
       "additionalProperties": false,

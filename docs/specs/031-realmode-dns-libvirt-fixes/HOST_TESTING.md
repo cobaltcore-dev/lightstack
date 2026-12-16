@@ -288,7 +288,7 @@ spec:
     spec:
       containers:
         - name: pg
-          image: docker.io/library/postgres:18.3
+          image: docker.io/library/postgres:18.7
           env:
             - name: POSTGRES_USER
               value: lightstack

@@ -119,14 +119,21 @@ func TestRBDNativeTimeoutsAreBounded(t *testing.T) {
 	if err := c.configureCephTimeouts(conn); err != nil {
 		t.Fatal(err)
 	}
-	for _, option := range []string{"client_mount_timeout", "rados_mon_op_timeout", "rados_osd_op_timeout"} {
-		value, err := conn.GetConfigOption(option)
+	for _, option := range []struct {
+		name     string
+		min, max float64
+	}{
+		{"client_mount_timeout", 0, 1},
+		{"rados_mon_op_timeout", 1, 10},
+		{"rados_osd_op_timeout", 1, 10},
+	} {
+		value, err := conn.GetConfigOption(option.name)
 		if err != nil {
 			t.Fatal(err)
 		}
 		seconds, err := strconv.ParseFloat(value, 64)
-		if err != nil || seconds <= 0 || seconds > 1 {
-			t.Errorf("native %s=%q; want a positive timeout of at most one second", option, value)
+		if err != nil || seconds <= option.min || seconds > option.max {
+			t.Errorf("native %s=%q; want timeout in (%g, %g] seconds", option.name, value, option.min, option.max)
 		}
 	}
 }

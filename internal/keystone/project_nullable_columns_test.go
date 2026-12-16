@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cobaltcore-dev/lightstack/internal/database/dbtest"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
@@ -37,7 +38,7 @@ func TestProjectReadsSurviveNullableColumns(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		_, _ = testPool.Exec(context.Background(), "DELETE FROM role_assignments WHERE project_id = $1", projectID)
-		_, _ = testPool.Exec(context.Background(), "DELETE FROM projects WHERE id = $1", projectID)
+		dbtest.DeleteProject(t, testPool, projectID)
 	})
 
 	// GET /v3/auth/projects reads the caller from its own token, so the service gets a real
@@ -45,7 +46,7 @@ func TestProjectReadsSurviveNullableColumns(t *testing.T) {
 	resetAdmin(t)
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
-	svc := NewService(testPool, NewAuthService(testPool, "null-columns-test-secret", time.Hour))
+	svc := NewService(testPool, testRelease, NewAuthService(testPool, "null-columns-test-secret", time.Hour))
 	svc.RegisterRoutes(&r.RouterGroup, func(c *gin.Context) {
 		c.Set("user_id", adminUserID)
 		c.Set("roles", []string{"admin"})

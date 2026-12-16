@@ -65,7 +65,7 @@ func (svc *Service) ListPortForwardings(c *gin.Context) {
 	// Verify floating IP exists and belongs to project
 	var exists bool
 	err := svc.pool.QueryRow(c.Request.Context(),
-		"SELECT EXISTS(SELECT 1 FROM floating_ips WHERE id = $1 AND "+ownerOrAdmin("project_id", "$2", "$3")+")",
+		"SELECT EXISTS(SELECT 1 FROM floating_ips WHERE id = $1 AND "+common.OwnerOrAdmin("project_id", "$2", "$3")+")",
 		floatingIPID, projectID, isAdmin(c),
 	).Scan(&exists)
 
@@ -272,7 +272,7 @@ func readForwardingFloatingIP(ctx context.Context, tx database.Tx, floatingIPID 
 	query := `
 		SELECT id::text, project_id::text, floating_network_id::text, floating_ip_address,
 		       COALESCE(port_id::text, ''), COALESCE(router_id::text, '')
-		  FROM floating_ips WHERE id::text = $1 AND ` + ownerOrAdmin("project_id", "$2", "$3")
+		  FROM floating_ips WHERE id::text = $1 AND ` + common.OwnerOrAdmin("project_id", "$2", "$3")
 	if forUpdate {
 		query += " FOR UPDATE"
 	}
@@ -421,7 +421,7 @@ func (svc *Service) GetPortForwarding(c *gin.Context) {
 		       external_port, internal_port, protocol, status, description,
 		       created_at, updated_at
 		FROM port_forwardings
-		WHERE id = $1 AND floatingip_id = $2 AND `+ownerOrAdmin("project_id", "$3", "$4")+`
+		WHERE id = $1 AND floatingip_id = $2 AND `+common.OwnerOrAdmin("project_id", "$3", "$4")+`
 	`, pfID, floatingIPID, projectID, isAdmin(c)).Scan(&pf.ID, &pf.ProjectID, &pf.FloatingIPID,
 		&pf.InternalPortID, &pf.InternalIPAddress, &pf.ExternalPort, &pf.InternalPort,
 		&pf.Protocol, &pf.Status, &pf.Description, &pf.CreatedAt, &pf.UpdatedAt)
@@ -567,7 +567,7 @@ func (svc *Service) DeletePortForwarding(c *gin.Context) {
 	var router sql.NullString
 	err := svc.pool.QueryRow(ctx, `
 		SELECT fi.router_id::text FROM port_forwardings pf JOIN floating_ips fi ON pf.floatingip_id = fi.id
-		 WHERE pf.id::text = $1 AND pf.floatingip_id::text = $2 AND `+ownerOrAdmin("pf.project_id", "$3", "$4"),
+		 WHERE pf.id::text = $1 AND pf.floatingip_id::text = $2 AND `+common.OwnerOrAdmin("pf.project_id", "$3", "$4"),
 		pfID, floatingIPID, projectID, isAdmin(c)).Scan(&router)
 	if errors.Is(err, database.ErrNoRows) {
 		common.SendError(c, common.NewNotFoundError("port forwarding"))

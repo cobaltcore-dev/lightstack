@@ -54,3 +54,14 @@ tests:
           value: SEKRET
     asserts:
       - notFailedTemplate: {}
+
+  # SPEC-036 FR-015: the release is chosen through apiVersion. An extraEnv override would win over the
+  # rendered api_version silently, so the chart refuses it and names the value to set instead.
+  - it: refuses extraEnv that overrides LIGHTSTACK_API_VERSION
+    set:
+      extraEnv:
+        - name: LIGHTSTACK_API_VERSION
+          value: previous
+    asserts:
+      - failedTemplate:
+          errorPattern: extraEnv must not set LIGHTSTACK_API_VERSION.*apiVersion

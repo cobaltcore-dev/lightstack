@@ -12,7 +12,7 @@ import (
 // produce a prepared manager — the fake libvirtd lives in pkg/hypervisor's tests, which cover
 // the prepared and sticky cases (VMManager.Ready) — so it pins the cases it can reach.
 func TestHypervisorReady(t *testing.T) {
-	svc := NewService(nil, "", "real", nil)
+	svc := NewService(nil, testRelease, "", "real", nil)
 	if err := svc.HypervisorReady(context.Background()); err == nil {
 		t.Error("ready with no hypervisor wired in")
 	}

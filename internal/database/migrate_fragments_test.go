@@ -2,6 +2,7 @@ package database
 
 import (
 	"io/fs"
+	"reflect"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -52,7 +53,7 @@ func TestParseFragment(t *testing.T) {
 		{"005_add_x.up.sql", false, fragment{}},
 	} {
 		got, ok := parseFragment(tc.file)
-		if ok != tc.ok || got != tc.want {
+		if ok != tc.ok || !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("parseFragment(%q) = %+v, %v; want %+v, %v", tc.file, got, ok, tc.want, tc.ok)
 		}
 	}

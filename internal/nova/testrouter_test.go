@@ -18,7 +18,7 @@ import (
 //
 // Nova's RegisterRoutes(r *gin.RouterGroup) takes no auth arg (unlike keystone's),
 // so the middleware is attached to the engine with r.Use before registering routes.
-// Stub mode: NewService(testPool, "", "stub", nil) leaves vmManager/cache/neutronSvc nil —
+// Stub mode: NewService(testPool, testRelease, "", "stub", nil) leaves vmManager/cache/neutronSvc nil —
 // all of which are nil-guarded on the server create/get/list paths under test
 // (svc.cache only in flavor paths; svc.neutronSvc only when networks are supplied).
 func newNovaTestRouter() *gin.Engine {
@@ -30,7 +30,7 @@ func novaRouterOn(db database.DB) *gin.Engine {
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
 	r.Use(testAuthMiddleware())
-	NewService(db, "", "stub", nil).RegisterRoutes(&r.RouterGroup)
+	NewService(db, testRelease, "", "stub", nil).RegisterRoutes(&r.RouterGroup)
 	return r
 }
 

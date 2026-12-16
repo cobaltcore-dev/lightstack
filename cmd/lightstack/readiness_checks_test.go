@@ -26,7 +26,7 @@ func TestReadinessChecks(t *testing.T) {
 		}
 		return out
 	}
-	svc := nova.NewService(nil, "", "real", nil)
+	svc := nova.NewService(nil, testRelease, "", "real", nil)
 	if got := names(readinessChecks(nil, svc, "real")); !slices.Equal(got, []string{"database", "hypervisor"}) {
 		t.Errorf("real mode checks %v; want [database hypervisor]", got)
 	}

@@ -28,13 +28,15 @@ jobs:
         run: make build
 
       # Compile the native path and exercise its handle/error contracts. The quincy
-      # tag selects the API supported by the oldest native client libraries we build with.
+      # tag limits go-ceph to APIs present since Ceph 17; this links the runner's librados.
       - name: Build and test native Ceph support
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends librados-dev librbd-dev
           go build -tags ceph,quincy ./...
           go vet -tags ceph,quincy ./...
+          make "$PWD/.tools/bin/golangci-lint"
+          .tools/bin/golangci-lint run --build-tags ceph,quincy ./pkg/storage/...
           go test -race -count=1 -tags ceph,quincy ./pkg/storage
 
       - name: Numbered migrations are immutable
@@ -97,7 +99,7 @@ jobs:
     # SPEC-007 WS-2) run instead of skipping. Tests connect via LIGHTSTACK_TEST_DB_URL.
     services:
       postgres:
-        image: postgres:18.3-alpine
+        image: postgres:18.7-alpine
         env:
           POSTGRES_USER: lightstack
           POSTGRES_PASSWORD: secret
@@ -167,10 +169,18 @@ jobs:
           name: codecov-lightstack
 
   contract-tests:
-    name: Contract Tests
+    name: Contract Tests (${{ matrix.api_version }})
     runs-on: ubuntu-latest
     needs: build
     timeout-minutes: 15
+    # SPEC-036 FR-017: once per OpenStack release api_version selects. The stack and the tests
+    # both read LIGHTSTACK_API_VERSION.
+    strategy:
+      fail-fast: false
+      matrix:
+        api_version: [actual, previous]
+    env:
+      LIGHTSTACK_API_VERSION: ${{ matrix.api_version }}
 
     steps:
       - name: Checkout code
@@ -200,13 +210,21 @@ jobs:
                   curl -sf http://localhost:8774/v2.1 > /dev/null 2>&1 && \
                   curl -sf http://localhost:9696/v2.0 > /dev/null 2>&1 && \
                   curl -sf http://localhost:8776/v3 > /dev/null 2>&1 && \
-                  curl -sf http://localhost:9292/v2 > /dev/null 2>&1; do
+                  curl -sf http://localhost:9292/v2 > /dev/null 2>&1 && \
+                  curl -sf http://localhost:8778/ > /dev/null 2>&1; do
               echo "⏳ Services not ready, retrying... ($(date +%H:%M:%S))"
               sleep 3
             done
           '
 
           echo "✅ All Lightstack services are ready"
+
+      - name: Startup names the selected release
+        # SPEC-036 FR-004: the server logs api_version and the OpenStack release it resolves to. Both
+        # entries hold the same values today, so this is what shows the stack received the value.
+        run: |
+          docker compose -f deployments/docker-compose.yml logs lightstack \
+            | grep -F "API version: ${{ matrix.api_version }} (OpenStack "
 
       - name: Run contract tests
         # Explicit bash enables pipefail: tee must not hide a failed Go test run.
@@ -228,11 +246,18 @@ jobs:
         run: docker compose -f deployments/docker-compose.yml down -v
 
   contract-tests-sqlite:
-    name: Contract Tests (SQLite)
+    name: Contract Tests (SQLite, ${{ matrix.api_version }})
     runs-on: ubuntu-latest
     needs: build
     timeout-minutes: 20
+    # SPEC-036 FR-017: once per OpenStack release api_version selects. The stack and the tests
+    # both read LIGHTSTACK_API_VERSION.
+    strategy:
+      fail-fast: false
+      matrix:
+        api_version: [actual, previous]
     env:
+      LIGHTSTACK_API_VERSION: ${{ matrix.api_version }}
       OS_AUTH_URL: http://localhost:35357/v3
       OS_USERNAME: admin
       OS_PASSWORD: secret
@@ -287,6 +312,11 @@ jobs:
       - name: Wait for lightstack to be ready
         run: timeout 60 bash -c 'until ./bin/lightstack healthcheck; do sleep 2; done'
 
+      - name: Startup names the selected release
+        # SPEC-036 FR-004: the server logs api_version and the OpenStack release it resolves to.
+        run: |
+          grep -F "API version: ${{ matrix.api_version }} (OpenStack " "$RUNNER_TEMP/ls/lightstack.log"
+
       - name: Run contract tests
         run: cd test/contract && go test ./... -count=1 -timeout=10m
 
@@ -308,15 +338,23 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sqlite-contract-lightstack-log
+          name: sqlite-contract-lightstack-log-${{ matrix.api_version }}
           path: ${{ runner.temp }}/ls/lightstack.log
           if-no-files-found: warn
 
   integration-tests:
-    name: Integration Tests
+    name: Integration Tests (${{ matrix.api_version }})
     runs-on: ubuntu-latest
     needs: build
     timeout-minutes: 10
+    # SPEC-036 FR-017: once per OpenStack release api_version selects. The stack and the tests
+    # both read LIGHTSTACK_API_VERSION.
+    strategy:
+      fail-fast: false
+      matrix:
+        api_version: [actual, previous]
+    env:
+      LIGHTSTACK_API_VERSION: ${{ matrix.api_version }}
 
     steps:
       - name: Checkout code
@@ -331,6 +369,13 @@ jobs:
       - name: Wait for lightstack to be ready
         run: |
           timeout 60 bash -c 'until curl -sf http://localhost:35357/v3 > /dev/null; do sleep 2; done'
+
+      - name: Startup names the selected release
+        # SPEC-036 FR-004: the server logs api_version and the OpenStack release it resolves to. Both
+        # entries hold the same values today, so this is what shows the stack received the value.
+        run: |
+          docker compose -f deployments/docker-compose.yml logs lightstack \
+            | grep -F "API version: ${{ matrix.api_version }} (OpenStack "
 
       - name: Run quick integration tests
         run: |
@@ -381,6 +426,11 @@ jobs:
         run: |
           timeout 240 bash -c 'until docker compose -p lightstack-rgwtest -f deployments/docker-compose.rgw-test.yml logs rgw 2>/dev/null | grep -q "wireup complete"; do sleep 3; done'
 
+      - name: Native RBD lifecycle against ceph/demo
+        run: |
+          rgw=$(docker compose -p lightstack-rgwtest -f deployments/docker-compose.rgw-test.yml ps -q rgw)
+          bash test/rbd_lifecycle_live.sh "$rgw"
+
       - name: Install test clients (OpenStack CLI + boto3)
         run: |
           python3 -m venv /tmp/osc-venv
@@ -424,7 +474,7 @@ jobs:
     # docker), so the suite always exercises exactly what the build job made.
     services:
       postgres:
-        image: postgres:18.4-alpine
+        image: postgres:18.7-alpine
         env:
           POSTGRES_USER: lightstack
           POSTGRES_PASSWORD: secret
