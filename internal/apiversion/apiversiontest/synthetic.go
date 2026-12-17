@@ -27,10 +27,12 @@ func Synthetic() apiversion.Release {
 			Max:     apiversion.Microversion{Major: 3, Minor: 60},
 			Updated: "2030-01-01T00:00:00Z",
 		},
-		Image: []apiversion.Version{
-			{ID: "v2.17", Status: "CURRENT"},
-			{ID: "v2.16", Status: "SUPPORTED"},
-		},
+		// CURRENT not first, and neither id one a real entry lists first or as CURRENT: a handler
+		// that reads the first entry, or a hard-coded id, fails the synthetic run.
+		Image: apiversion.Image{Versions: []apiversion.Version{
+			{ID: "v2.30", Status: "SUPPORTED"},
+			{ID: "v2.31", Status: "CURRENT"},
+		}},
 		Placement: apiversion.Version{
 			ID:     "v1.0",
 			Status: "SUPPORTED",

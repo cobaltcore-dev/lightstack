@@ -301,6 +301,28 @@ Flamingo, Gazpacho and Hibiscus; the per-endpoint result is in
 
 **API Coverage**: 38/53 endpoints (~72%)
 
+#### Per release (`api_version`, SPEC-038)
+
+The version list is upstream's for the image cache on and multiple stores on. Every endpoint was
+checked against glance's source for Flamingo, Gazpacho and Hibiscus; the per-endpoint result is in
+[`docs/specs/038-image-release-api/spec.md`](../specs/038-image-release-api/spec.md).
+
+| Behaviour | `actual` (2026.2 Hibiscus) | `previous` (2026.1 Gazpacho) |
+|---|---|---|
+| `GET /`, `GET /v2` | 19 versions, `v2.18` CURRENT first | 18 versions, `v2.17` CURRENT tenth (after `v2.8`) |
+| `POST /v2/cache/clean` | uncaches every image no longer active; `200`, no body; admin | `405`, `Allow: DELETE, PUT` |
+| `POST /v2/cache/prune` | uncaches the oldest cached images while the cache exceeds 10 GiB; `200` with `total_files_pruned`, `total_bytes_pruned`; admin | `405`, `Allow: DELETE, PUT` |
+| `GET /v2/cache/nodes/{image_id}` | `409` "Centralized caching is not enabled" (the cache has no nodes behind it); admin | `404` |
+| `GET /v2/images/{id}/file?prefer=` | the named stores first, then the rest; a store not configured `400` | ignored |
+| upload or stage cut short by the client | `400` "Client disconnected during chunked upload."; image `queued` | today's answer (`503` / `400`); image `queued` |
+| cache API | `GET`/`DELETE /v2/cache`, `PUT`/`DELETE /v2/cache/{image_id}` (moved from `/v2/cache/images…`); times in epoch seconds | same |
+| discovery | `GET /v2/info/import`, `/v2/info/stores`, `/v2/info/stores/detail` (moved from `GET /v2/images/{id}/import`, `/v2/stores…`) | same |
+| `POST /v2/images/{id}/stage` | `405`, `Allow: PUT` (upstream stages with `PUT` only) | same |
+| `web-download` import | fetches the source under upstream's import filter (http/https, ports 80/443, no loopback, link-local or encoded IP; every redirect checked; every connection pinned), and refuses unspecified addresses (`0.0.0.0`, `::`: constitution register entry 7); at most 10 GiB, with or without `Content-Length`; no transfer decoding; answers `202` once the image is `active` or back in `queued` (register entry 6); a client that stops waiting does not cancel it | same |
+| `import` task `import_from` | refused with `400` and upstream's messages: missing, `file://`, not http(s), or failing the filter | same |
+| `POST /v2/images/{id}/import` checks | upstream's order and messages: `400` for a missing `method` or `name` and an unknown method, before the lookup; then `409` for an `active` image, `glance-direct` on an image not staged (`uploading`), `web-download` on one not `queued`, a missing format; nothing changes on a refusal | same |
+| image left in `saving`/`importing` by a stopped process | set to `killed` by its node within two minutes; deleting it reclaims its data (register entry 8) | same |
+
 #### ✅ Fully Implemented (from code analysis)
 - **Images** (8 endpoints) ✅
   - List, Create, Get, Update, Delete
@@ -311,8 +333,8 @@ Flamingo, Gazpacho and Hibiscus; the per-endpoint result is in
   - Image sharing between projects
 
 - **Image Import** (3 endpoints) ✅
-  - Stage, Import, List methods
-  - Web-download, glance-direct methods
+  - Stage (`PUT`), Import, List methods (`GET /v2/info/import`)
+  - Web-download (fetches, filtered), glance-direct methods
 
 - **Image Tags** (3 endpoints) ✅
   - Add, Delete, List tags
@@ -324,9 +346,9 @@ Flamingo, Gazpacho and Hibiscus; the per-endpoint result is in
   - List, Create, Get
   - Async operation tracking
 
-- **Cache** (4 endpoints) ✅
-  - List, Queue, Delete, Clear
-  - Image caching layer
+- **Cache** (4 endpoints, 7 under `actual`) ✅
+  - List, Queue, Delete, Clear at `/v2/cache…`; Clean, Prune, Nodes under `actual`
+  - A per-image record shared by every node
 
 - **Metadefs** (basic, ~9 endpoints) ✅
   - Namespaces, Properties, Objects

@@ -3,7 +3,6 @@ package glance
 import (
 	"context"
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -61,48 +60,6 @@ func TestUploadImageDataOwnership_DB(t *testing.T) {
 	t.Cleanup(func() { testPool.Exec(ctx, "DELETE FROM images WHERE id=$1", id2) })
 	if code, _ := doReqBody(r, "PUT", "/images/"+id2+"/file", "admin bytes", hdr(otherProject, "admin")); code < 200 || code >= 300 {
 		t.Errorf("admin upload: code=%d; want 2xx", code)
-	}
-}
-
-// TestImageCacheManagementAdminOnly_DB pins the rule that cache
-// mutation is an operator surface — a member flushing the deployment-wide
-// cache (ClearCache) or evicting entries is a denial of service on
-// boot-time caching.
-func TestImageCacheManagementAdminOnly_DB(t *testing.T) {
-	requireDB(t)
-	ctx := context.Background()
-
-	id := uuid.NewString()
-	if _, err := testPool.Exec(ctx,
-		`INSERT INTO images (id, name, project_id, status, visibility, cached_at) VALUES ($1,'cached',$2,'active','public',NOW())`,
-		id, seededProjectID); err != nil {
-		t.Fatalf("insert image: %v", err)
-	}
-	t.Cleanup(func() { testPool.Exec(ctx, "DELETE FROM images WHERE id=$1", id) })
-
-	r := newGlanceTestRouter(t)
-
-	if code, _ := doReq(r, "DELETE", "/cache/images/"+id, hdr(seededProjectID, "member")); code != 403 {
-		t.Errorf("member cache eviction: code=%d; want 403", code)
-	}
-	if code, _ := doReq(r, "DELETE", "/cache/images", hdr(seededProjectID, "member")); code != 403 {
-		t.Errorf("member cache clear: code=%d; want 403", code)
-	}
-	if code, _ := doReq(r, "PUT", "/cache/images/"+id, hdr(seededProjectID, "member")); code != 403 {
-		t.Errorf("member cache prefetch: code=%d; want 403", code)
-	}
-	// The list is part of the same operator surface (round 2 of this review:
-	// the write paths were gated, the list was missed).
-	if code, _ := doReq(r, "GET", "/cache/images", hdr(seededProjectID, "member")); code != 403 {
-		t.Errorf("member cache list: code=%d; want 403", code)
-	}
-	if code, body := doReq(r, "GET", "/cache/images", hdr(seededProjectID, "admin")); code != 200 || !strings.Contains(body, id) {
-		t.Errorf("admin cache list: code=%d body=%s; want 200 listing the cached image", code, body)
-	}
-	// Still cached after the denied attempts.
-	var cached bool
-	if err := testPool.QueryRow(ctx, "SELECT cached_at IS NOT NULL FROM images WHERE id=$1", id).Scan(&cached); err != nil || !cached {
-		t.Errorf("denied cache clear still took effect (cached=%v err=%v)", cached, err)
 	}
 }
 

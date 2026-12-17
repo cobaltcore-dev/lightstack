@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/cobaltcore-dev/lightstack/internal/database/dbtest"
+	"github.com/cobaltcore-dev/lightstack/internal/reservation"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 )
@@ -76,7 +77,7 @@ func (f *fakeBacking) calls(record *[]string) []string {
 // backingRouter serves a service whose block storage is fake, reserving under node.
 func backingRouter(t *testing.T, fake *fakeBacking, node string) (*Service, *gin.Engine) {
 	t.Helper()
-	svc := NewService(testPool, testRelease, "stub", "", "", node)
+	svc := NewService(testPool, testRelease, "stub", "", "", reservation.NewOwner(testPool, node))
 	svc.cephClient = fake
 	return svc, cinderRouter(svc)
 }
