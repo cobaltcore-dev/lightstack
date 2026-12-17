@@ -19,6 +19,11 @@ const RoleManager = "manager"
 // role the code depends on, not an enumeration of what may exist.
 const RoleAdmin = "admin"
 
+// RoleService is the role upstream gives other services' users (its `service` persona). Where
+// upstream's policy grants a call to an administrator or a service, Lightstack's does too: the
+// stores' details (`stores_info_detail`, SPEC-038).
+const RoleService = "service"
+
 // NodeTokenAudience is the audience of the tokens Lightstack's nodes sign for each other's calls
 // (SPEC-033 research R27). They are signed with the same secret as a user's token, so a user token
 // carrying it is refused, and a node token without it.

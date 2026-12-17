@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cobaltcore-dev/lightstack/internal/reservation"
 	"github.com/google/uuid"
 )
 
@@ -30,7 +31,7 @@ func TestRequestsAgainstCreatingResourcesAreRefused(t *testing.T) {
 		 VALUES ($1, 'spec028-creating', $2, $3, 1, 'creating', 'node-a')`, snapshot, snapVolume, project); err != nil {
 		t.Fatalf("seed a snapshot: %v", err)
 	}
-	r := cinderRouter(NewService(testPool, testRelease, "stub", "", "", testNodeName))
+	r := cinderRouter(NewService(testPool, testRelease, "stub", "", "", reservation.NewOwner(testPool, testNodeName)))
 	hdr := cinderAuthHdr(project, seededUserID)
 
 	for _, tc := range []struct {
@@ -92,7 +93,7 @@ func TestSnapshotResetStatusFreesAStuckSnapshot(t *testing.T) {
 		 VALUES ($1, 'spec028-stuck', $2, $3, 1, 'creating', 'gone-node')`, snapshot, volume, project); err != nil {
 		t.Fatalf("seed a snapshot: %v", err)
 	}
-	r := cinderRouter(NewService(testPool, testRelease, "stub", "", "", testNodeName))
+	r := cinderRouter(NewService(testPool, testRelease, "stub", "", "", reservation.NewOwner(testPool, testNodeName)))
 	action := "/v3/snapshots/" + snapshot + "/action"
 	reset := `{"os-reset_status":{"status":"error"}}`
 
@@ -133,7 +134,7 @@ func TestManageSnapshotImportsAnExistingSnapshot(t *testing.T) {
 		 VALUES ($1, 'spec028-manage-src', $2, $3, 1, 'available')`, volume, project, seededUserID); err != nil {
 		t.Fatalf("seed a volume: %v", err)
 	}
-	r := cinderRouter(NewService(testPool, testRelease, "stub", "", "", testNodeName))
+	r := cinderRouter(NewService(testPool, testRelease, "stub", "", "", reservation.NewOwner(testPool, testNodeName)))
 	body := `{"snapshot":{"volume_id":"` + volume + `","ref":{"source-name":"snap-on-backend"},"name":"imported"}}`
 	code, resp := doReq(r, http.MethodPost, "/v3/os-snapshot-manage", body, cinderAuthHdr(project, seededUserID))
 	if code < 200 || code >= 300 {

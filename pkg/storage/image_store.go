@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -44,6 +45,7 @@ type ImageStore struct {
 	fetchLocks           sync.Map              // imageID -> *sync.Mutex; serializes EnsureLocalBase
 	stubImages           map[string]*stubImage // For stub mode
 	s3Client             *s3.Client
+	downloads            map[string]downloadFunc // store id → its download (downloadTable)
 }
 
 // S3Options carries the S3/RGW client settings. It lets the settings grow
@@ -91,6 +93,15 @@ func rbdImageName(imageID string) string { return "image-" + imageID }
 // s3ImageKey is the S3 object key for a stored image.
 func s3ImageKey(imageID string) string { return "images/" + imageFileName(imageID) }
 
+// ImageStoreOptions configures an image store: its storage mode (the stores, comma-separated, the
+// first the default), the Ceph pool and configuration file for rbd, and the S3 settings.
+type ImageStoreOptions struct {
+	Mode     string
+	CephPool string
+	CephConf string
+	S3       S3Options
+}
+
 // NewImageStore creates a new image store.
 //
 // Failure policy follows the project's "Fail-Fast Design" principle
@@ -103,7 +114,8 @@ func s3ImageKey(imageID string) string { return "images/" + imageFileName(imageI
 //     error and continue. The documented "Automatic S3 fallback" lets the
 //     primary backend serve traffic; S3 operations will surface
 //     "S3 client not initialized" until the config is corrected.
-func NewImageStore(mode, cephPool, cephConf string, s3opts S3Options) (*ImageStore, error) {
+func NewImageStore(opts ImageStoreOptions) (*ImageStore, error) {
+	mode, s3opts := opts.Mode, opts.S3
 	// Reject `rbd,s3` up front: Glance has no RBD backend (uploadImageRBD /
 	// downloadImageRBD are placeholders in every build — unlike Cinder there is no
 	// ceph-tagged variant), so the mode can never write the S3 replica that
@@ -126,8 +138,8 @@ func NewImageStore(mode, cephPool, cephConf string, s3opts S3Options) (*ImageSto
 
 	store := &ImageStore{
 		mode:                 mode,
-		cephPool:             cephPool,
-		cephConf:             cephConf,
+		cephPool:             opts.CephPool,
+		cephConf:             opts.CephConf,
 		s3Bucket:             s3opts.Bucket,
 		s3Region:             s3opts.Region,
 		s3Endpoint:           s3opts.Endpoint,
@@ -137,6 +149,14 @@ func NewImageStore(mode, cephPool, cephConf string, s3opts S3Options) (*ImageSto
 		timeout:              5 * time.Second,
 		localPath:            localPath,
 		stubImages:           make(map[string]*stubImage),
+	}
+	store.downloads = store.downloadTable()
+	// Fail closed on a store Glance does not have: a mistyped list would otherwise start a Glance
+	// whose every download fails and whose store discovery names a store it cannot describe.
+	for _, id := range store.Stores() {
+		if _, ok := store.downloads[id]; !ok {
+			return nil, fmt.Errorf("glance storage_mode %q: unknown store %q", mode, id)
+		}
 	}
 
 	// Create local storage directory if needed. Surface a failure (FR-008) rather
@@ -352,7 +372,7 @@ func (s *ImageStore) uploadImageLocal(ctx context.Context, imageID string, reade
 	// glance's 10 GiB upload cap could, turning oversized uploads into 503s
 	// instead of 413s (round 3 of this review).
 	imagePath := filepath.Join(s.localPath, imageFileName(imageID))
-	tmpPath := imagePath + ".upload"
+	tmpPath := imagePath + uploadTempSuffix
 
 	// Stream the upload to a temp file. Wrap the source so cancellation fires
 	// — os.File doesn't natively respect context.
@@ -402,7 +422,7 @@ func normalizeToRaw(src, dst string) error {
 	// directly would leave a partial raw file there if the convert is interrupted —
 	// and the boot fast path trusts an existing base without re-verifying it, so it
 	// would boot a corrupt image.
-	tmpDst := dst + ".convert"
+	tmpDst := dst + convertTempSuffix
 	cmd := exec.Command("qemu-img", "convert", "-O", "raw", src, tmpDst)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		_ = os.Remove(tmpDst)
@@ -509,6 +529,15 @@ const (
 
 // s3DefaultPartSize is the default multipart chunk size.
 const s3DefaultPartSize int64 = 128 * 1024 * 1024 // 128 MiB
+
+// S3MultipartSettings reports how the S3 backend writes large objects, as upstream's store details
+// name them: the size above which it uses multipart (s3_store_large_object_size), the part size
+// (s3_store_large_object_chunk_size), both in MiB, and how many parts it uploads at once
+// (s3_store_thread_pools; parts go one after another).
+func S3MultipartSettings() (largeObjectMiB, chunkMiB, threads int64) {
+	const mib = 1024 * 1024
+	return s3SinglePutMax / mib, s3DefaultPartSize / mib, 1
+}
 
 // s3PartSizeFor returns the multipart part size for an object of the given size:
 // the default chunk, grown as needed to keep the part count within S3's 10,000-part
@@ -633,41 +662,76 @@ func (s *ImageStore) StoredChecksum(ctx context.Context, imageID string) (string
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-// DownloadImage downloads an image from storage
-func (s *ImageStore) DownloadImage(ctx context.Context, imageID string, writer io.Writer) error {
-	switch s.mode {
-	case "stub":
-		return s.downloadImageStub(imageID, writer)
-	case "local":
-		return s.downloadImageLocal(ctx, imageID, writer)
-	case "rbd":
-		return s.downloadImageRBD(ctx, imageID, writer)
-	case "s3":
-		return s.downloadImageS3(ctx, imageID, writer)
-	case "local,rbd":
-		// Try local first (faster)
-		if err := s.downloadImageLocal(ctx, imageID, writer); err == nil {
-			return nil
-		}
-		// Fallback to RBD
-		return s.downloadImageRBD(ctx, imageID, writer)
-	case "local,s3":
-		// Try local first (faster)
-		if err := s.downloadImageLocal(ctx, imageID, writer); err == nil {
-			return nil
-		}
-		// Fallback to S3
-		return s.downloadImageS3(ctx, imageID, writer)
-	case "rbd,s3":
-		// Try RBD first
-		if err := s.downloadImageRBD(ctx, imageID, writer); err == nil {
-			return nil
-		}
-		// Fallback to S3
-		return s.downloadImageS3(ctx, imageID, writer)
-	default:
-		return fmt.Errorf("unsupported storage mode: %s", s.mode)
+// Stores names the configured stores, in the order of the storage mode; the first is the default.
+// Stub mode has one, local, as the store discovery has always named it (SPEC-038 R6).
+func (s *ImageStore) Stores() []string {
+	if s.mode == "stub" {
+		return []string{"local"}
 	}
+	return strings.Split(s.mode, ",")
+}
+
+// DownloadImage downloads an image from its stores in their configured order.
+func (s *ImageStore) DownloadImage(ctx context.Context, imageID string, writer io.Writer) error {
+	return s.DownloadImageFrom(ctx, imageID, writer, nil)
+}
+
+// DownloadImageFrom downloads an image trying the stores in order, nil meaning Stores(); a store
+// named twice is tried once. It falls back to the next store only while nothing has been written:
+// once a store has sent bytes, its failure stands, since a second copy appended after a partial one
+// would corrupt the download (SPEC-038 R7).
+func (s *ImageStore) DownloadImageFrom(ctx context.Context, imageID string, writer io.Writer, order []string) error {
+	if order == nil {
+		order = s.Stores()
+	}
+	out := &countingWriter{w: writer}
+	err := fmt.Errorf("image %s: no store to read it from", imageID)
+	tried := make(map[string]bool, len(order))
+	for _, store := range order {
+		if tried[store] {
+			continue
+		}
+		tried[store] = true
+		download, ok := s.downloads[store]
+		if !ok {
+			err = fmt.Errorf("image %s: store %q is not configured", imageID, store)
+			continue
+		}
+		if err = download(ctx, imageID, out); err == nil || out.n > 0 {
+			return err
+		}
+	}
+	return err
+}
+
+// downloadFunc reads one image from one store.
+type downloadFunc func(ctx context.Context, imageID string, w io.Writer) error
+
+// downloadTable maps each store id to its download function; in stub mode the one store, local,
+// reads the stub images.
+func (s *ImageStore) downloadTable() map[string]downloadFunc {
+	if s.mode == "stub" {
+		return map[string]downloadFunc{"local": func(_ context.Context, imageID string, w io.Writer) error {
+			return s.downloadImageStub(imageID, w)
+		}}
+	}
+	return map[string]downloadFunc{
+		"local": s.downloadImageLocal,
+		"s3":    s.downloadImageS3,
+		"rbd":   s.downloadImageRBD,
+	}
+}
+
+// countingWriter counts the bytes written through it.
+type countingWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (c *countingWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += int64(n)
+	return n, err
 }
 
 // downloadImageStub simulates image download
@@ -792,15 +856,24 @@ func (s *ImageStore) deleteImageStub(imageID string) error {
 	return nil
 }
 
+// The local store writes an image through temp files beside its final one: the upload's, then the
+// raw conversion's. A writer that stopped mid-write leaves them, so the image's delete removes them
+// with the image (SPEC-038 FR-020).
+const (
+	uploadTempSuffix  = ".upload"
+	convertTempSuffix = ".convert"
+)
+
 // deleteImageLocal deletes from local storage
 func (s *ImageStore) deleteImageLocal(ctx context.Context, imageID string) error {
 	imagePath := filepath.Join(s.localPath, imageFileName(imageID))
-	err := os.Remove(imagePath)
-	if err != nil && os.IsNotExist(err) {
-		// Idempotent delete - not found is success
-		return nil
+	for _, p := range []string{imagePath, imagePath + uploadTempSuffix, imagePath + convertTempSuffix} {
+		// Idempotent delete: not found is success.
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			return err
+		}
 	}
-	return err
+	return nil
 }
 
 // deleteImageRBD deletes from RBD. This is a stub pending go-ceph

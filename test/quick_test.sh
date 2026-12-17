@@ -25,6 +25,23 @@ test_endpoint() {
     fi
 }
 
+# check NAME CONDITION... : one pass/fail line for a condition already evaluated by the caller.
+check() {
+    local name=$1; shift
+    if "$@"; then
+        echo -e "${GREEN}✓${NC} $name"
+        ((PASSED++))
+    else
+        echo -e "${RED}✗${NC} $name"
+        ((FAILED++))
+    fi
+}
+
+# glance_status METHOD PATH : the HTTP status of an authenticated Glance call.
+glance_status() {
+    curl -s -o /dev/null -w "%{http_code}" -X "$1" -H "X-Auth-Token: $OS_TOKEN" "http://localhost:9292/v2$2"
+}
+
 test_auth() {
     echo "Testing Keystone Authentication..."
 
@@ -193,6 +210,14 @@ test_glance() {
             ((FAILED++))
         fi
 
+        # The cache API at upstream's paths: what `openstack cached image queue/list/delete/clear`
+        # call (SPEC-038); the CLI itself is covered by test/cli/suites/image.sh.
+        check "Cache: queue image" test "$(glance_status PUT "/cache/${IMAGE_ID}")" = 202
+        check "Cache: list shows it with numeric times" sh -c "curl -s -H 'X-Auth-Token: $OS_TOKEN' \
+            http://localhost:9292/v2/cache | jq -e '.cached_images[] | select(.image_id == \"${IMAGE_ID}\") | .last_accessed | numbers' >/dev/null"
+        check "Cache: delete entry" test "$(glance_status DELETE "/cache/${IMAGE_ID}")" = 204
+        check "Cache: clear" test "$(glance_status DELETE /cache)" = 204
+
         # Download image data
         http_code=$(curl -s -w "%{http_code}" -o /tmp/downloaded.raw \
             -H "X-Auth-Token: $OS_TOKEN" \
@@ -231,6 +256,13 @@ test_endpoint "Nova /v2.1" "http://localhost:8774/v2.1"
 test_endpoint "Neutron /v2.0" "http://localhost:9696/v2.0"
 test_endpoint "Glance /v2" "http://localhost:9292/v2"
 
+# The Image version the selected release names CURRENT (SPEC-038): v2.18 for actual, v2.17 for
+# previous; LIGHTSTACK_API_VERSION is what the server was started with (empty: actual).
+want_image_current=v2.18
+[ "${LIGHTSTACK_API_VERSION:-actual}" = previous ] && want_image_current=v2.17
+check "Glance / names ${want_image_current} CURRENT" sh -c \
+    "curl -s http://localhost:9292/ | jq -e '[.versions[] | select(.status == \"CURRENT\") | .id] == [\"${want_image_current}\"]' >/dev/null"
+
 echo ""
 test_auth
 
@@ -238,6 +270,8 @@ test_nova
 test_neutron
 test_cinder
 test_glance
+check "Glance /v2/info/import lists web-download" sh -c \
+    "curl -s -H 'X-Auth-Token: $OS_TOKEN' http://localhost:9292/v2/info/import | jq -e '.\"import-methods\".value | index(\"web-download\")' >/dev/null"
 
 echo ""
 echo "=========================================="

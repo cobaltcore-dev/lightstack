@@ -31,6 +31,7 @@ import (
 	"github.com/cobaltcore-dev/lightstack/internal/neutron"
 	"github.com/cobaltcore-dev/lightstack/internal/nova"
 	"github.com/cobaltcore-dev/lightstack/internal/placement"
+	"github.com/cobaltcore-dev/lightstack/internal/reservation"
 	"github.com/cobaltcore-dev/lightstack/internal/teardown"
 	"github.com/cobaltcore-dev/lightstack/pkg/cache"
 	"github.com/cobaltcore-dev/lightstack/pkg/hypervisor"
@@ -297,21 +298,18 @@ func main() {
 	if cinderStorageMode == "" {
 		cinderStorageMode = "stub"
 	}
-	cinderService := cinder.NewService(pool, release, cinderStorageMode, cfg.Cinder.CephPool, cfg.Cinder.CephConf, nodeName)
-	log.Printf("Cinder initialized in %s mode", cinderStorageMode)
-	// Register this process as a live reservation owner and keep its heartbeat fresh before
-	// the sweep runs, so the sweep tells this process's creates from a stopped owner's and a
-	// second process sharing the node never reclaims a live sibling's (SPEC-028 FR-033).
-	if err := cinderService.RegisterReservationOwner(ctx); err != nil {
+	// One reservation owner for the process, shared by every service that reserves around external
+	// work (Block Storage's creates, Image's data writes). Registered, and heartbeating, before the
+	// sweeps run, so they tell this process's reservations from a stopped owner's and a second process
+	// sharing the node never reclaims a live sibling's (SPEC-028 FR-033, SPEC-038 FR-020).
+	reservationOwner := reservation.NewOwner(pool, nodeName)
+	if err := reservationOwner.Register(ctx); err != nil {
 		log.Fatalf("Failed to register reservation owner: %v", err)
 	}
-	go cinderService.StartReservationHeartbeat(ctx)
-	// Before the listeners open: no request may meet a volume this node stopped creating.
-	cinderService.SweepInterruptedReservations(ctx)
-	// Then re-run it periodically: a crashed owner skipped because its heartbeat had not yet
-	// expired — a restart within the stale window — is reclaimed once it does.
-	sweepCtx, stopReservationSweeper := context.WithCancel(ctx)
-	go cinderService.RunReservationSweeper(sweepCtx)
+	go reservationOwner.Heartbeat(ctx)
+
+	cinderService := cinder.NewService(pool, release, cinderStorageMode, cfg.Cinder.CephPool, cfg.Cinder.CephConf, reservationOwner)
+	log.Printf("Cinder initialized in %s mode", cinderStorageMode)
 
 	// Nova creates boot volumes through Cinder (boot-from-new-volume, SPEC-020 FR-025).
 	novaService.SetCinderService(cinderService)
@@ -323,23 +321,35 @@ func main() {
 	glanceService, err := glance.NewService(
 		pool,
 		release,
-		glanceStorageMode,
-		cfg.Glance.CephPool,
-		cfg.Glance.CephConf,
-		storage.S3Options{
-			Bucket:             cfg.Glance.S3Bucket,
-			Region:             cfg.Glance.S3Region,
-			Endpoint:           cfg.Glance.S3Endpoint,
-			CABundlePath:       cfg.Glance.S3CABundle,
-			InsecureSkipVerify: cfg.Glance.S3InsecureSkipVerify,
-			ConnectTimeout:     cfg.Glance.S3ConnectTimeout,
+		storage.ImageStoreOptions{
+			Mode:     glanceStorageMode,
+			CephPool: cfg.Glance.CephPool,
+			CephConf: cfg.Glance.CephConf,
+			S3: storage.S3Options{
+				Bucket:             cfg.Glance.S3Bucket,
+				Region:             cfg.Glance.S3Region,
+				Endpoint:           cfg.Glance.S3Endpoint,
+				CABundlePath:       cfg.Glance.S3CABundle,
+				InsecureSkipVerify: cfg.Glance.S3InsecureSkipVerify,
+				ConnectTimeout:     cfg.Glance.S3ConnectTimeout,
+			},
 		},
 		cacheInstance,
+		reservationOwner,
 	)
 	if err != nil {
 		log.Fatalf("Failed to initialize Glance: %v", err)
 	}
 	log.Printf("Glance initialized in %s mode", glanceStorageMode)
+
+	// Before the listeners open: no request may meet a volume this node stopped creating or an
+	// image it stopped writing. Then re-run the pass periodically: a crashed owner skipped because
+	// its heartbeat had not yet expired — a restart within the stale window — is corrected once it
+	// does.
+	sweeps := []func(context.Context){cinderService.SweepInterruptedReservations, glanceService.SweepInterruptedWrites}
+	reservationOwner.Sweep(ctx, sweeps...)
+	sweepCtx, stopReservationSweeper := context.WithCancel(ctx)
+	go reservationOwner.RunSweeps(sweepCtx, sweeps...)
 
 	// Share Glance's image store with Nova so real-mode boots can lazily fetch
 	// an S3/RGW-backed image base on this node before staging the overlay (SPEC-014).
@@ -515,9 +525,9 @@ func main() {
 	}
 
 	// Deregister the reservation owner only now the listeners are closed: a create building
-	// its backing during the drain keeps a live owner until it finishes, so a replacement
-	// starting meanwhile cannot sweep it.
-	cinderService.StopReservationHeartbeat()
+	// its backing, or an upload writing its data, during the drain keeps a live owner until it
+	// finishes, so a replacement starting meanwhile cannot sweep it.
+	reservationOwner.Stop()
 	log.Println("Reservation-owner heartbeat stopped")
 
 	log.Println("Lightstack stopped")

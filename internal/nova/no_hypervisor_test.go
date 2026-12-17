@@ -226,7 +226,7 @@ func TestCreateFaultNamesTheFailedStep(t *testing.T) {
 				}
 			}
 			if tc.imageStore {
-				store, err := storage.NewImageStore("local", "images", "", storage.S3Options{})
+				store, err := storage.NewImageStore(storage.ImageStoreOptions{Mode: "local", CephPool: "images"})
 				if err != nil {
 					t.Fatalf("NewImageStore: %v", err)
 				}

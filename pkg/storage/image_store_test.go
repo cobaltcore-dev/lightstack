@@ -29,7 +29,7 @@ func TestLocalImageDirIsPersistentHostPath(t *testing.T) {
 // the canonical dir already exists on the test host (FR-002/003/006, SC-007).
 func TestNewImageStoreUsesPersistentLocalPath(t *testing.T) {
 	for _, mode := range []string{"local", "local,rbd", "stub"} {
-		s, err := NewImageStore(mode, "images", "", S3Options{})
+		s, err := NewImageStore(ImageStoreOptions{Mode: mode, CephPool: "images"})
 		if err != nil {
 			t.Fatalf("NewImageStore(%q) error: %v", mode, err)
 		}
@@ -49,7 +49,7 @@ func TestNewImageStoreUsesPersistentLocalPath(t *testing.T) {
 // therefore never written. Reject the mode at startup (fail-fast) rather than accept
 // a config that promises redundancy it cannot deliver.
 func TestNewImageStoreRejectsRBDS3Hybrid(t *testing.T) {
-	_, err := NewImageStore("rbd,s3", "images", "", S3Options{})
+	_, err := NewImageStore(ImageStoreOptions{Mode: "rbd,s3", CephPool: "images"})
 	if err == nil {
 		t.Fatal(`NewImageStore("rbd,s3") must fail fast: Glance has no RBD backend, so the S3 replica is never written`)
 	}
@@ -59,8 +59,19 @@ func TestNewImageStoreRejectsRBDS3Hybrid(t *testing.T) {
 
 	// Every supported mode must still construct.
 	for _, mode := range []string{"stub", "local", "local,rbd", "local,s3"} {
-		if _, err := NewImageStore(mode, "images", "", S3Options{}); err != nil {
+		if _, err := NewImageStore(ImageStoreOptions{Mode: mode, CephPool: "images"}); err != nil {
 			t.Errorf("NewImageStore(%q) must still succeed, got: %v", mode, err)
+		}
+	}
+}
+
+// A storage mode naming a store Glance does not have is refused at startup (fail closed): a mistyped
+// list, a stray space, or another service's word would otherwise start a Glance whose every download
+// fails and whose store discovery names a store it cannot describe.
+func TestNewImageStoreRejectsUnknownStores(t *testing.T) {
+	for _, mode := range []string{"real", "local, s3", "local,", "", "local,ceph"} {
+		if _, err := NewImageStore(ImageStoreOptions{Mode: mode, CephPool: "images"}); err == nil || !strings.Contains(err.Error(), "unknown store") {
+			t.Errorf("NewImageStore(%q) = %v; want an unknown-store error", mode, err)
 		}
 	}
 }
@@ -70,7 +81,7 @@ func TestNewImageStoreRejectsRBDS3Hybrid(t *testing.T) {
 // mode is rejected in NewImageStore, so this is belt-and-braces for anyone who
 // implements the RBD backend later (PR #73 review r3710747125).
 func TestUploadImageRBDS3NeverReportsPartialSuccess(t *testing.T) {
-	s, err := NewImageStore("stub", "images", "", S3Options{})
+	s, err := NewImageStore(ImageStoreOptions{Mode: "stub", CephPool: "images"})
 	if err != nil {
 		t.Fatalf("NewImageStore: %v", err)
 	}
@@ -87,7 +98,7 @@ func TestUploadImageRBDS3NeverReportsPartialSuccess(t *testing.T) {
 // leave nothing behind on a mismatch. Uses stub mode + an overridden localPath
 // so the test never touches /var/lib/lightstack.
 func TestEnsureLocalBase_FetchVerifyChecksum(t *testing.T) {
-	s, err := NewImageStore("stub", "images", "", S3Options{})
+	s, err := NewImageStore(ImageStoreOptions{Mode: "stub", CephPool: "images"})
 	if err != nil {
 		t.Fatalf("NewImageStore: %v", err)
 	}
@@ -133,7 +144,7 @@ func TestEnsureLocalBase_FetchVerifyChecksum(t *testing.T) {
 // EnsureLocalBase must return an already-present base without touching the
 // backend (fast path).
 func TestEnsureLocalBase_FastPathWhenPresent(t *testing.T) {
-	s, err := NewImageStore("stub", "images", "", S3Options{})
+	s, err := NewImageStore(ImageStoreOptions{Mode: "stub", CephPool: "images"})
 	if err != nil {
 		t.Fatalf("NewImageStore: %v", err)
 	}
@@ -177,7 +188,7 @@ func TestS3PartSizeFor(t *testing.T) {
 // caller records disk_format honestly (SPEC-014): local normalizes, stub does not.
 func TestUploadImage_NormalizedToRawFlag(t *testing.T) {
 	// stub backend stores bytes as-is → not normalized.
-	s, err := NewImageStore("stub", "images", "", S3Options{})
+	s, err := NewImageStore(ImageStoreOptions{Mode: "stub", CephPool: "images"})
 	if err != nil {
 		t.Fatalf("NewImageStore(stub): %v", err)
 	}
@@ -190,7 +201,7 @@ func TestUploadImage_NormalizedToRawFlag(t *testing.T) {
 
 	// local backend normalizes to raw → normalized=true, and a qcow2 lands as raw.
 	requireQemuImg(t)
-	ls, err := NewImageStore("local", "images", "", S3Options{})
+	ls, err := NewImageStore(ImageStoreOptions{Mode: "local", CephPool: "images"})
 	if err != nil {
 		t.Fatalf("NewImageStore(local): %v", err)
 	}
@@ -286,7 +297,7 @@ func TestStoredChecksumMatchesStoredBytesNotUploadBytes(t *testing.T) {
 	if _, err := exec.LookPath("qemu-img"); err != nil {
 		t.Skip("qemu-img not available")
 	}
-	s, err := NewImageStore("local", "", "", S3Options{})
+	s, err := NewImageStore(ImageStoreOptions{Mode: "local"})
 	if err != nil {
 		t.Fatalf("NewImageStore: %v", err)
 	}

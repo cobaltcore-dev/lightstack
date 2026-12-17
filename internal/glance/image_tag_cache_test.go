@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cobaltcore-dev/lightstack/internal/reservation"
 	"github.com/cobaltcore-dev/lightstack/pkg/cache"
 	"github.com/cobaltcore-dev/lightstack/pkg/storage"
 	"github.com/gin-gonic/gin"
@@ -22,6 +23,14 @@ import (
 // with one behind the service. Skips when no local Redis is available (the
 // CI unit-tests job provides one).
 func newGlanceCacheRouter(t *testing.T) (*gin.Engine, *cache.Cache) {
+	t.Helper()
+	svc, r := newGlanceCacheService(t)
+	return r, svc.cache
+}
+
+// newGlanceCacheService is newGlanceCacheRouter's service and router, for tests that also drive
+// the service directly.
+func newGlanceCacheService(t *testing.T) (*Service, *gin.Engine) {
 	t.Helper()
 	cacheInst, err := cache.NewCache(cache.Config{
 		RedisURL: "redis://127.0.0.1:6379", Enabled: true,
@@ -47,12 +56,12 @@ func newGlanceCacheRouter(t *testing.T) (*gin.Engine, *cache.Cache) {
 			c.Set("roles", strings.Split(roles, ","))
 		}
 	})
-	svc, err := NewService(testPool, testRelease, "stub", "", "", storage.S3Options{}, cacheInst)
+	svc, err := NewService(testPool, testRelease, storage.ImageStoreOptions{Mode: "stub"}, cacheInst, reservation.NewOwner(testPool, testNode))
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
 	svc.RegisterRoutes(&r.RouterGroup)
-	return r, cacheInst
+	return svc, r
 }
 
 // TestAddImageTagEvictsCache — GetImage caches the object INCLUDING its tags;

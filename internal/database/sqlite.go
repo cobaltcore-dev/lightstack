@@ -24,6 +24,12 @@ import (
 // work (Article II), so they last milliseconds.
 const sqliteBusyTimeoutMS = 5000
 
+// LockWait is the longest a writer waits for a database lock another request holds, as the
+// constitution bounds it (Article III, bounded lock waits): SQLite's busy timeout. A statement that
+// must not give up before the backend itself does — an undo that leaves a claim behind if it fails —
+// takes a deadline past it, not a shorter one of its own.
+const LockWait = sqliteBusyTimeoutMS * time.Millisecond
+
 // defaultSQLiteTxLock is how transactions begin. A deferred transaction that reads and
 // then writes fails at once with SQLITE_BUSY_SNAPSHOT when another writer committed in
 // between, and the busy wait does not apply to that; an immediate transaction takes the

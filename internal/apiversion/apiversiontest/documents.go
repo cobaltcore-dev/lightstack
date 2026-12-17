@@ -47,17 +47,18 @@ func NetworkExtensions(n apiversion.Network) map[string]any {
 }
 
 // ImageVersions is Image's GET /: every version of the entry, in order.
-func ImageVersions(vs []apiversion.Version) map[string]any {
+func ImageVersions(img apiversion.Image) map[string]any {
 	list := []any{}
-	for _, v := range vs {
+	for _, v := range img.Versions {
 		list = append(list, map[string]any{"id": v.ID, "status": v.Status})
 	}
 	return map[string]any{"versions": list}
 }
 
-// ImageV2 is Image's GET /v2: the first version the entry lists, the CURRENT one.
-func ImageV2(vs []apiversion.Version) map[string]any {
-	return map[string]any{"version": map[string]any{"id": vs[0].ID, "status": vs[0].Status}}
+// ImageV2 is Image's GET /v2: the entry's CURRENT version, wherever the list puts it.
+func ImageV2(img apiversion.Image) map[string]any {
+	v := img.Current()
+	return map[string]any{"version": map[string]any{"id": v.ID, "status": v.Status}}
 }
 
 // IdentityRoot is Identity's GET /.

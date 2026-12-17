@@ -20,6 +20,7 @@ import (
 	"github.com/cobaltcore-dev/lightstack/internal/database"
 
 	"github.com/cobaltcore-dev/lightstack/internal/common"
+	"github.com/cobaltcore-dev/lightstack/internal/reservation"
 	"github.com/cobaltcore-dev/lightstack/pkg/cache"
 	"github.com/cobaltcore-dev/lightstack/pkg/storage"
 	"github.com/gin-gonic/gin"
@@ -41,6 +42,15 @@ type Service struct {
 	imageStore  *storage.ImageStore
 	cache       *cache.Cache
 	uploadCap   int64
+	// owner is this process as the owner of its data claims: an image in saving or importing
+	// records its node and id, so the sweep sets a stopped owner's image killed but never a live
+	// sibling's (SPEC-038 FR-020, internal/reservation).
+	owner *reservation.Owner
+	// importFilter and importClient are the web-download's rules and the client bound to them
+	// (web_download.go).
+	importFilter *importFilter
+	importClient *http.Client
+	inFlight     writeHolds
 }
 
 const defaultMaxImageUploadBytes int64 = 10 << 30
@@ -52,24 +62,30 @@ const defaultMaxImageUploadBytes int64 = 10 << 30
 // with no AWS credentials). See storage.NewImageStore for the per-mode
 // failure policy.
 // release is the OpenStack release the API presents (SPEC-036); the version documents read it.
-func NewService(pool database.DB, release apiversion.Release, mode, cephPool, cephConf string, s3opts storage.S3Options, cacheInstance *cache.Cache) (*Service, error) {
-	imageStore, err := storage.NewImageStore(mode, cephPool, cephConf, s3opts)
+// store configures the image store (storage.ImageStoreOptions). owner is the process's reservation
+// owner, shared with the other services that reserve.
+func NewService(pool database.DB, release apiversion.Release, store storage.ImageStoreOptions, cacheInstance *cache.Cache, owner *reservation.Owner) (*Service, error) {
+	imageStore, err := storage.NewImageStore(store)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize Glance image store: %w", err)
 	}
+	filter := newImportFilter()
 	return &Service{
-		pool:        pool,
-		release:     release,
-		mode:        mode,
-		storageMode: mode, // storageMode same as mode for backward compatibility
-		cephPool:    cephPool,
-		cephConf:    cephConf,
-		s3Bucket:    s3opts.Bucket,
-		s3Region:    s3opts.Region,
-		s3Endpoint:  s3opts.Endpoint,
-		imageStore:  imageStore,
-		cache:       cacheInstance,
-		uploadCap:   defaultMaxImageUploadBytes,
+		pool:         pool,
+		release:      release,
+		mode:         store.Mode,
+		storageMode:  store.Mode, // storageMode same as mode for backward compatibility
+		cephPool:     store.CephPool,
+		cephConf:     store.CephConf,
+		s3Bucket:     store.S3.Bucket,
+		s3Region:     store.S3.Region,
+		s3Endpoint:   store.S3.Endpoint,
+		imageStore:   imageStore,
+		cache:        cacheInstance,
+		uploadCap:    defaultMaxImageUploadBytes,
+		owner:        owner,
+		importFilter: filter,
+		importClient: newImportClient(filter),
 	}, nil
 }
 
@@ -98,11 +114,9 @@ func (svc *Service) RegisterRoutes(r *gin.RouterGroup) {
 	r.PUT("/images/:id/file", svc.UploadImageData)
 	r.GET("/images/:id/file", svc.DownloadImageData)
 
-	// Image import
-	r.POST("/images/:id/stage", svc.StageImageData)
+	// Image import: upstream stages with PUT only, and lists the import methods at /info/import.
 	r.PUT("/images/:id/stage", svc.StageImageData)
 	r.POST("/images/:id/import", svc.ImportImage)
-	r.GET("/images/:id/import", svc.GetImageImportInfo)
 
 	// Image members (sharing)
 	r.POST("/images/:id/members", svc.CreateImageMember)
@@ -141,9 +155,10 @@ func (svc *Service) RegisterRoutes(r *gin.RouterGroup) {
 	r.GET("/tasks", svc.ListTasks)
 	r.GET("/tasks/:id", svc.GetTask)
 
-	// Stores
-	r.GET("/stores", svc.ListStores)
-	r.GET("/stores/info", svc.GetStoresInfo)
+	// Discovery, at upstream's paths (SPEC-038 FR-013)
+	r.GET("/info/import", svc.GetImageImportInfo)
+	r.GET("/info/stores", svc.ListStores)
+	r.GET("/info/stores/detail", svc.GetStoresDetail)
 
 	// Metadefs
 	r.GET("/metadefs/namespaces", svc.ListMetadefNamespaces)
@@ -153,11 +168,34 @@ func (svc *Service) RegisterRoutes(r *gin.RouterGroup) {
 	r.DELETE("/metadefs/namespaces/:namespace", svc.DeleteMetadefNamespace)
 	r.GET("/metadefs/resource_types", svc.ListMetadefResourceTypes)
 
-	// Cache management
-	r.GET("/cache/images", svc.ListCachedImages)
-	r.DELETE("/cache/images", svc.ClearCache)
-	r.PUT("/cache/images/:id", svc.PrefetchImage)
-	r.DELETE("/cache/images/:id", svc.DeleteCachedImage)
+	// Cache management, at upstream's paths (SPEC-038 FR-013)
+	r.GET("/cache", svc.ListCache)
+	r.DELETE("/cache", svc.ClearCache)
+	r.PUT("/cache/:id", svc.CacheImage)
+	r.DELETE("/cache/:id", svc.DeleteCacheEntry)
+	if svc.release.Image.CacheMaintenance {
+		r.POST("/cache/clean", svc.CleanCache)
+		r.POST("/cache/prune", svc.PruneCache)
+		r.GET("/cache/nodes/:id", svc.CachedNodes)
+		// Upstream answers any other method on these paths with 405 naming only theirs; gin alone
+		// would also name /cache/:id's PUT and DELETE (research R3).
+		rejectOtherMethods(r, "/cache/clean", http.MethodPost)
+		rejectOtherMethods(r, "/cache/prune", http.MethodPost)
+		rejectOtherMethods(r, "/cache/nodes/:id", http.MethodGet)
+	}
+}
+
+// rejectOtherMethods answers every method but allowed on path with 405, Allow: allowed.
+func rejectOtherMethods(r gin.IRoutes, path, allowed string) {
+	reject := func(c *gin.Context) {
+		c.Header("Allow", allowed)
+		common.SendError(c, common.NewMethodNotAllowedError(c.Request.Method))
+	}
+	for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete} {
+		if method != allowed {
+			r.Handle(method, path, reject)
+		}
+	}
 }
 
 // CreateImageRequest represents an image creation request
@@ -178,8 +216,8 @@ func (svc *Service) GetVersions(c *gin.Context) {
 	// Must include the /v2/ path: clients do version discovery against the unversioned catalog
 	// endpoint and use this href as the base, so omitting it sends requests to /images (404).
 	self := fmt.Sprintf("%s/v2/", common.BaseURL(c, 9292))
-	versions := make([]gin.H, 0, len(svc.release.Image))
-	for _, v := range svc.release.Image {
+	versions := make([]gin.H, 0, len(svc.release.Image.Versions))
+	for _, v := range svc.release.Image.Versions {
 		versions = append(versions, gin.H{
 			"id":     v.ID,
 			"status": v.Status,
@@ -189,10 +227,10 @@ func (svc *Service) GetVersions(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"versions": versions})
 }
 
-// GetVersionV2 returns v2 API version details: the first version the selected release lists, the
-// CURRENT one.
+// GetVersionV2 returns v2 API version details: the selected release's CURRENT version, wherever its
+// list puts it (Gazpacho lists it tenth, SPEC-038 FR-002).
 func (svc *Service) GetVersionV2(c *gin.Context) {
-	v := svc.release.Image[0]
+	v := svc.release.Image.Current()
 	c.JSON(http.StatusOK, gin.H{
 		"version": gin.H{
 			"id":     v.ID,
@@ -1057,34 +1095,8 @@ func patchInt(raw any) (int64, bool) {
 // UploadImageData uploads image data
 func (svc *Service) UploadImageData(c *gin.Context) {
 	imageID := c.Param("id")
-	projectID := c.GetString("project_id")
-
-	// Ownership, not visibility: seeing a public
-	// image must not grant write access to its bytes — otherwise anyone
-	// could poison an operator-staged public base image that every tenant
-	// boots from. Same rule as delete (F6): owner or admin, 403 for a
-	// visible-but-foreign image, 404 for an invisible one.
-	var uploadOwner sql.NullString
-	var uploadVisibility string
-	err := svc.pool.QueryRow(c.Request.Context(),
-		"SELECT project_id, visibility FROM images WHERE id = $1",
-		imageID,
-	).Scan(&uploadOwner, &uploadVisibility)
-	if errors.Is(err, database.ErrNoRows) {
-		common.SendError(c, common.NewNotFoundError("image"))
-		return
-	}
-	if err != nil {
-		log.Error().Err(err).Str("operation", "upload_image_lookup").Str("image_id", imageID).Msg("failed to look up image")
-		common.SendError(c, common.NewInternalServerError("failed to upload image"))
-		return
-	}
-	switch imageDeleteAuthz(common.HasRole(c, common.RoleAdmin), uploadOwner, projectID, uploadVisibility) {
-	case http.StatusForbidden:
-		common.SendError(c, common.NewForbiddenError("not authorized to upload data to this image"))
-		return
-	case http.StatusNotFound:
-		common.SendError(c, common.NewNotFoundError("image"))
+	if refusal := svc.uploadRefusal(c, imageID); refusal != nil {
+		common.SendError(c, refusal)
 		return
 	}
 
@@ -1094,63 +1106,198 @@ func (svc *Service) UploadImageData(c *gin.Context) {
 	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, svc.uploadCap)
 
 	// Claim the queued image atomically: only one request may write its bytes.
-	claimed, err := svc.pool.Exec(c.Request.Context(),
-		"UPDATE images SET status = 'saving', updated_at = $1 WHERE id = $2 AND status = 'queued'",
-		time.Now(), imageID)
+	defer svc.inFlight.hold(imageID)()
+	claimed, err := svc.claimImageData(c.Request.Context(), imageID, "saving")
 	if err != nil {
 		log.Error().Err(err).Str("image_id", imageID).Msg("failed to mark image as saving")
 		common.SendError(c, common.NewInternalServerError("failed to start image upload"))
 		return
 	}
-	if claimed.RowsAffected() == 0 {
+	if !claimed {
 		common.SendError(c, common.NewConflictError("image data already exists"))
 		return
 	}
 	active := false
 	defer func() {
-		if active {
-			return
-		}
-		// A disconnected client must not leave the image permanently in saving.
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), time.Second)
-		defer cancel()
-		if _, err := svc.pool.Exec(ctx, "UPDATE images SET status = 'queued' WHERE id = $1 AND status = 'saving'", imageID); err != nil {
-			log.Warn().Err(err).Str("image_id", imageID).Msg("rollback: failed to reset image upload")
+		if !active {
+			// A failed or disconnected upload must not leave the image in saving.
+			svc.abandonImageData(imageID, "saving")
 		}
 	}()
 
-	// Upload to storage, hashing the uploaded bytes so the image's checksum
-	// (MD5, Glance convention) is recorded — it lets a lazily fetched base be
-	// integrity-verified on boot (SPEC-014 FR-002/FR-017).
-	hasher := md5.New() // #nosec G401 -- Glance checksum is MD5 (compatibility), not a security control
-	size, normalizedToRaw, err := svc.imageStore.UploadImage(c.Request.Context(), imageID, io.TeeReader(c.Request.Body, hasher))
-	if err != nil {
-		// Over the cap is 413 — upstream's answer to image_size_cap — not a
-		// storage failure: the MaxBytesReader error
-		// surfaced from the storage read as a 503).
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			common.SendError(c, common.NewRequestEntityTooLargeError("Image data exceeds the maximum upload size"))
-			return
-		}
-		log.Error().Err(err).Str("operation", "upload_image").Str("image_id", imageID).Msg("failed to upload image to storage")
-		common.SendError(c, common.NewServiceUnavailableError("failed to upload image"))
-		return
-	}
-
-	if err := svc.activateUploadedImage(c.Request.Context(), imageID, size, normalizedToRaw, hex.EncodeToString(hasher.Sum(nil))); err != nil {
-		log.Error().Err(err).Str("image_id", imageID).Msg("failed to finalize image upload")
-		common.SendError(c, common.NewServiceUnavailableError("failed to finalize image upload"))
+	body := &recordingReader{r: c.Request.Body}
+	if err := svc.storeImageData(c.Request.Context(), imageID, "saving", body); err != nil {
+		common.SendError(c, svc.uploadFailure(imageID, body, err))
 		return
 	}
 	active = true
 	c.Status(http.StatusNoContent)
 }
 
-// activateUploadedImage publishes only a stored object whose checksum and state
-// were recorded successfully. An unreadable normalized object must never fall
-// back to the original stream's checksum: those bytes can be different.
-func (svc *Service) activateUploadedImage(ctx context.Context, imageID string, size int64, normalizedToRaw bool, checksum string) error {
+// uploadRefusal checks who may write an image's data. Ownership, not visibility: seeing a public
+// image must not grant write access to its bytes — otherwise anyone could poison an
+// operator-staged public base image that every tenant boots from. Same rule as delete (F6): owner
+// or admin, 403 for a visible-but-foreign image, 404 for an invisible one.
+func (svc *Service) uploadRefusal(c *gin.Context, imageID string) *common.OpenStackError {
+	var owner sql.NullString
+	var visibility string
+	err := svc.pool.QueryRow(c.Request.Context(),
+		"SELECT project_id, visibility FROM images WHERE id = $1", imageID).Scan(&owner, &visibility)
+	if errors.Is(err, database.ErrNoRows) {
+		return common.NewNotFoundError("image")
+	}
+	if err != nil {
+		log.Error().Err(err).Str("operation", "upload_image_lookup").Str("image_id", imageID).Msg("failed to look up image")
+		return common.NewInternalServerError("failed to upload image")
+	}
+	switch imageDeleteAuthz(common.HasRole(c, common.RoleAdmin), owner, c.GetString("project_id"), visibility) {
+	case http.StatusForbidden:
+		return common.NewForbiddenError("not authorized to upload data to this image")
+	case http.StatusNotFound:
+		return common.NewNotFoundError("image")
+	}
+	return nil
+}
+
+// uploadFailure is the answer to an upload whose write failed: 413 over the cap (upstream's answer
+// to image_size_cap, not a storage failure), 400 for a client that went away under a release that
+// says so, 503 for the store or the finalise.
+func (svc *Service) uploadFailure(imageID string, body *recordingReader, err error) *common.OpenStackError {
+	var tooLarge *http.MaxBytesError
+	var storeErr *imageStoreError
+	switch {
+	case errors.As(err, &tooLarge):
+		return common.NewRequestEntityTooLargeError("Image data exceeds the maximum upload size")
+	case body.err != nil && svc.release.Image.DisconnectIsClientError:
+		return common.NewBadRequestError(clientDisconnected)
+	case errors.As(err, &storeErr):
+		log.Error().Err(err).Str("operation", "upload_image").Str("image_id", imageID).Msg("failed to upload image to storage")
+		return common.NewServiceUnavailableError("failed to upload image")
+	}
+	log.Error().Err(err).Str("image_id", imageID).Msg("failed to finalize image upload")
+	return common.NewServiceUnavailableError("failed to finalize image upload")
+}
+
+// downloadOrder reads ?prefer= (Hibiscus, StorePreference): the named stores first, in the order
+// given, then the rest in their configured order; items are trimmed and empty ones dropped, as
+// upstream. A store that is not configured is refused. nil means the configured order, which is
+// also what a release without store preference always uses (Gazpacho ignores the parameter).
+func (svc *Service) downloadOrder(prefer string) ([]string, *common.OpenStackError) {
+	if !svc.release.Image.StorePreference {
+		return nil, nil
+	}
+	configured := svc.imageStore.Stores()
+	var order []string
+	for _, store := range strings.Split(prefer, ",") {
+		store = strings.TrimSpace(store)
+		if store == "" || slices.Contains(order, store) {
+			continue
+		}
+		if !slices.Contains(configured, store) {
+			return nil, common.NewBadRequestError(fmt.Sprintf("Store '%s' is not configured.", store))
+		}
+		order = append(order, store)
+	}
+	if order == nil {
+		return nil, nil
+	}
+	for _, store := range configured {
+		if !slices.Contains(order, store) {
+			order = append(order, store)
+		}
+	}
+	return order, nil
+}
+
+// clientDisconnected is Hibiscus's answer to an upload its client cut short (glance/common/wsgi.py),
+// with DisconnectIsClientError; the image is queued again either way (SPEC-038 FR-011).
+const clientDisconnected = "Client disconnected during chunked upload."
+
+// recordingReader keeps the first error reading a request body that is neither its end nor the
+// upload cap: the client went away before it sent everything — a short Content-Length body, a reset
+// connection, a cancelled request. It tells a disconnect from a store failure.
+type recordingReader struct {
+	r   io.Reader
+	err error
+}
+
+func (b *recordingReader) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	var tooLarge *http.MaxBytesError
+	if err != nil && err != io.EOF && !errors.As(err, &tooLarge) && b.err == nil {
+		b.err = err
+	}
+	return n, err
+}
+
+// imageStoreError is a failure of the store write itself, as against the finalise after it.
+type imageStoreError struct{ err error }
+
+func (e *imageStoreError) Error() string { return "store image data: " + e.err.Error() }
+func (e *imageStoreError) Unwrap() error { return e.err }
+
+// storeImageData writes body as the image's data and publishes it from the claimed status from,
+// the one path an upload and a web-download import share. The bytes are hashed on the way, so the
+// image's checksum (MD5, Glance convention) is recorded: it lets a lazily fetched base be verified
+// on boot (SPEC-014 FR-002/FR-017).
+func (svc *Service) storeImageData(ctx context.Context, imageID, from string, body io.Reader) error {
+	hasher := md5.New() // #nosec G401 -- Glance checksum is MD5 (compatibility), not a security control
+	size, normalizedToRaw, err := svc.imageStore.UploadImage(ctx, imageID, io.TeeReader(body, hasher))
+	if err != nil {
+		return &imageStoreError{err}
+	}
+	return svc.finishImageData(ctx, imageID, from, size, normalizedToRaw, hex.EncodeToString(hasher.Sum(nil)))
+}
+
+// claimImageData claims a queued image for a data write (an upload: saving; a web-download
+// import: importing), recording this node and process as the claim, so the node's sweep can tell a
+// stopped writer's image from a live one's (SPEC-038 FR-020). It reports whether the image was
+// queued. The caller holds the image in svc.inFlight from before the claim until it returns, so
+// the sweep never takes a live write of this process for a leftover.
+func (svc *Service) claimImageData(ctx context.Context, imageID, status string) (bool, error) {
+	tag, err := svc.pool.Exec(ctx,
+		`UPDATE images SET status = $1, reserved_by = $2, reserved_owner = $3, updated_at = $4
+		 WHERE id = $5 AND status = 'queued'`,
+		status, svc.owner.Node, svc.owner.ID, time.Now(), imageID)
+	if err != nil {
+		return false, fmt.Errorf("claim image %s: %w", imageID, err)
+	}
+	if tag.RowsAffected() != 1 {
+		return false, nil
+	}
+	svc.evictImage(ctx, imageID)
+	return true, nil
+}
+
+// abandonImageData undoes this process's claim after a failed write: it deletes whatever the
+// store holds, then returns the image from its claimed status to queued, compare-and-set on the
+// status and this owner. When the sweep has already set the image killed, the reset matches no row
+// and the image stays killed; the delete was harmless, since a killed image takes no other writer
+// (research R12). It runs detached from the request, which may already be gone. The reset waits for
+// a lock another request holds as long as the database's lock wait allows, not less: given up
+// early, it would leave the claim behind. One that fails all the same is returned to queued by the
+// sweep, once the request has released its hold (SweepInterruptedWrites).
+func (svc *Service) abandonImageData(imageID, from string) {
+	if err := svc.imageStore.DeleteImage(context.Background(), imageID); err != nil {
+		log.Warn().Err(err).Str("image_id", imageID).Msg("abandon: failed to delete partial image data")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), database.LockWait+time.Second)
+	defer cancel()
+	if _, err := svc.pool.Exec(ctx,
+		`UPDATE images SET status = 'queued', reserved_by = NULL, reserved_owner = NULL, updated_at = $1
+		 WHERE id = $2 AND status = $3 AND reserved_owner = $4`,
+		time.Now(), imageID, from, svc.owner.ID); err != nil {
+		log.Warn().Err(err).Str("image_id", imageID).Msg("abandon: failed to return the image to queued")
+		return
+	}
+	svc.evictImage(ctx, imageID)
+}
+
+// finishImageData publishes only a stored object whose checksum and state were recorded
+// successfully, and only while this process still holds the claim, compare-and-set on the status
+// it claimed and its owner id. An unreadable normalized object must never fall back to the
+// original stream's checksum: those bytes can be different.
+func (svc *Service) finishImageData(ctx context.Context, imageID, from string, size int64, normalizedToRaw bool, checksum string) error {
 	// Mark active and set size + checksum. Normalizing backends (local/RBD real
 	// mode) store a raw base, so disk_format becomes "raw" (SPEC-009 WS-0/FR-003);
 	// the S3 backend stores the bytes as-is, so its create-time disk_format is left
@@ -1168,16 +1315,18 @@ func (svc *Service) activateUploadedImage(ctx context.Context, imageID string, s
 		checksum = stored
 	}
 	result, err := svc.pool.Exec(ctx,
-		`UPDATE images SET status = $1, size_bytes = $2,
-			disk_format = CASE WHEN $3 THEN 'raw' ELSE disk_format END,
-			checksum = $4, updated_at = $5 WHERE id = $6 AND status = 'saving'`,
-		"active", size, normalizedToRaw, checksum, time.Now(), imageID)
+		`UPDATE images SET status = 'active', size_bytes = $1,
+			disk_format = CASE WHEN $2 THEN 'raw' ELSE disk_format END,
+			checksum = $3, reserved_by = NULL, reserved_owner = NULL, updated_at = $4
+		 WHERE id = $5 AND status = $6 AND reserved_owner = $7`,
+		size, normalizedToRaw, checksum, time.Now(), imageID, from, svc.owner.ID)
 	if err != nil {
 		return fmt.Errorf("record active image: %w", err)
 	}
 	if result.RowsAffected() != 1 {
-		return errors.New("image is no longer in saving state")
+		return fmt.Errorf("image %s is no longer %s under this process's claim", imageID, from)
 	}
+	svc.evictImage(ctx, imageID)
 	return nil
 }
 
@@ -1205,6 +1354,14 @@ func (svc *Service) DownloadImageData(c *gin.Context) {
 		return
 	}
 
+	// Stores before state, as upstream: a store that is not configured is refused right after the
+	// lookup and the download authorization (SPEC-038 FR-009).
+	order, refusal := svc.downloadOrder(c.Query("prefer"))
+	if refusal != nil {
+		common.SendError(c, refusal)
+		return
+	}
+
 	if status != "active" {
 		common.SendError(c, common.NewConflictError("image is not active"))
 		return
@@ -1218,7 +1375,7 @@ func (svc *Service) DownloadImageData(c *gin.Context) {
 
 	// Download from storage
 	writer := c.Writer
-	if err := svc.imageStore.DownloadImage(c.Request.Context(), imageID, writer); err != nil {
+	if err := svc.imageStore.DownloadImageFrom(c.Request.Context(), imageID, writer, order); err != nil {
 		// Cannot send JSON error here as we've already started sending data
 		c.AbortWithStatus(http.StatusInternalServerError)
 		return
@@ -1592,9 +1749,10 @@ func (svc *Service) DeleteImageMember(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
-// evictImage drops every caller's cached view of an image. A membership change decides who
-// may read a shared image, so a cached read must not outlive it: a project the image is no
-// longer shared with would keep reading it until the TTL expired.
+// evictImage drops every caller's cached view of an image. Every write a show reads must call it:
+// a membership change decides who may read a shared image, and a status write — a data claim, its
+// finalise or undo, an import, staging, deactivate, reactivate, a sweep — changes what every
+// reader sees; a cached read must not outlive either for the cache's TTL.
 func (svc *Service) evictImage(ctx context.Context, imageID string) {
 	if svc.cache != nil {
 		svc.cache.TryDeletePattern(ctx, "image:*:"+imageID)
@@ -1745,6 +1903,7 @@ func (svc *Service) DeactivateImage(c *gin.Context) {
 		common.SendError(c, common.NewInternalServerError("failed to deactivate image"))
 		return
 	}
+	svc.evictImage(c.Request.Context(), imageID)
 
 	c.Status(http.StatusNoContent)
 }
@@ -1787,6 +1946,7 @@ func (svc *Service) ReactivateImage(c *gin.Context) {
 		common.SendError(c, common.NewInternalServerError("failed to reactivate image"))
 		return
 	}
+	svc.evictImage(c.Request.Context(), imageID)
 
 	c.Status(http.StatusNoContent)
 }

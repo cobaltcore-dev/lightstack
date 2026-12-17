@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/cobaltcore-dev/lightstack/internal/common"
-	"github.com/cobaltcore-dev/lightstack/pkg/paths"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
@@ -22,6 +21,12 @@ func (svc *Service) CreateTask(c *gin.Context) {
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"message": err.Error()})
 		return
+	}
+	if req.Type == "import" {
+		if refusal := svc.importFilter.importFromRefusal(c.Request.Context(), req.Input["import_from"]); refusal != "" {
+			common.SendError(c, common.NewBadRequestError(refusal))
+			return
+		}
 	}
 
 	taskID := uuid.New().String()
@@ -167,55 +172,4 @@ func (svc *Service) GetTask(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, task)
-}
-
-// ListStores handles GET /v2/stores
-func (svc *Service) ListStores(c *gin.Context) {
-	// Return configured stores
-	// In stub mode, return a simple list
-	stores := []gin.H{
-		{
-			"id":          "local",
-			"description": "Local filesystem store",
-			"default":     true,
-		},
-	}
-
-	// If RBD or S3 configured, add them
-	if svc.storageMode == "rbd" || svc.storageMode == "local,rbd" {
-		stores = append(stores, gin.H{
-			"id":          "rbd",
-			"description": "Ceph RBD store",
-		})
-	}
-
-	if svc.storageMode == "s3" || svc.storageMode == "local,s3" {
-		stores = append(stores, gin.H{
-			"id":          "s3",
-			"description": "S3-compatible object store",
-		})
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"stores": stores,
-	})
-}
-
-// GetStoresInfo handles GET /v2/stores/info
-func (svc *Service) GetStoresInfo(c *gin.Context) {
-	// Return detailed store information
-	stores := []gin.H{
-		{
-			"id": "local",
-			"properties": gin.H{
-				"chunk_size":               65536,
-				"store_type":               "file",
-				"filesystem_store_datadir": paths.ImagesDir(),
-			},
-		},
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"stores": stores,
-	})
 }

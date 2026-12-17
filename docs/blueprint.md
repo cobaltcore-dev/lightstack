@@ -331,14 +331,14 @@ is concentrated in the metadefs sub-resources.
 |---|:--:|---|
 | Images (CRUD) | ✅ | list / create / show / update (PATCH) / delete |
 | Image data | ✅ | `PUT /images/{id}/file` (upload) · `GET …/file` (download) — **validation-critical for #422 (RGW/S3 backend)** |
-| Image import | ✅ | stage / import / get-import-info (web-download, glance-direct) |
+| Image import | ✅ | stage (`PUT`) / import (web-download fetches under upstream's filter, glance-direct) / `GET /v2/info/import` |
 | Image members (sharing) | ✅ | create / list / show / update / delete |
 | Image tags | ✅ | add / delete |
 | Image actions | ✅ | deactivate / reactivate |
 | Schemas | ✅ | image / images / member / members |
 | Tasks | ✅ | create / list / show |
-| Info / stores | ✅ | `GET /stores`, `/stores/info` (lightstack paths; canonical is `/v2/info/stores` + `/v2/info/import`) |
-| Cache | ✅ | list / queue (prefetch) / delete / clear |
+| Info / stores | ✅ | `GET /v2/info/stores`, `/v2/info/stores/detail`, `/v2/info/import` (upstream's paths, SPEC-038) |
+| Cache | ✅ | list / queue / delete / clear at `/v2/cache…`; clean / prune / nodes under `api_version: actual` (SPEC-038) |
 | Metadefs | ⚠️ | namespaces CRUD + global `resource_types` list only — **no properties / objects / tags / namespace-RT associations** (~15 ops) |
 | Multi-store data ops · metadefs sub-resources | ❌ | see §8.5 |
 
@@ -688,4 +688,3 @@ endpoints per group are separated by a line break (`<br>`).
 |---|:--:|---|---|
 | Metadefs | ⚠️ | `/metadefs/namespaces/{ns}/properties` (CRUD)<br>`/metadefs/namespaces/{ns}/objects` (CRUD)<br>`/metadefs/namespaces/{ns}/tags` (CRUD)<br>`/metadefs/namespaces/{ns}/resource_types` (associate / disassociate) | Namespaces + the global `resource_types` list are present; the property / object / tag sub-resources are a metadata-schema catalog (<5% upstream adoption) that no validation scenario reads. |
 | Multi-store data ops | ❌ | `POST /images/{id}/import` with `copy-image` + `stores`<br>`DELETE /stores/{store_id}/{image_id}` (delete-from-store) | Per-store placement / copy / delete for multi-store Glance; Lightstack uses a single active backend (or hybrid failover), so per-store operations don't apply. |
-| Info discovery paths | ⚠️ | canonical `GET /v2/info/stores`<br>`GET /v2/info/import` | Lightstack serves the same data at `GET /stores` + `/stores/info`; only the path differs (clients hard-coding `/v2/info/…` won't find it). |
