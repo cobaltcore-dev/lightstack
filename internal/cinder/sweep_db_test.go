@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cobaltcore-dev/lightstack/internal/reservation"
 	"github.com/google/uuid"
 )
 
@@ -55,7 +56,7 @@ func TestSweepInterruptedReservations(t *testing.T) {
 
 	fake := &fakeBacking{}
 	svc, _ := backingRouter(t, fake, node)
-	svc.SweepInterruptedReservations(ctx)
+	svc.owner.Sweep(ctx, svc.SweepInterruptedReservations)
 
 	for id, want := range map[string]string{
 		own: "error", live: "creating",
@@ -85,7 +86,7 @@ func TestSweepInterruptedReservations(t *testing.T) {
 // TestSweepReclaimsAnOwnerThatGoesStaleBetweenPasses covers a restart within the stale
 // window: the first pass leaves a crashed owner's create alone because its heartbeat has not
 // yet expired, and a later pass sets it to error once it does. This is why the sweep re-runs
-// (RunReservationSweeper), not only at startup.
+// (reservation.Owner.RunSweeps), not only at startup.
 func TestSweepReclaimsAnOwnerThatGoesStaleBetweenPasses(t *testing.T) {
 	requireDB(t)
 	project := cinderProject(t, nil)
@@ -104,7 +105,7 @@ func TestSweepReclaimsAnOwnerThatGoesStaleBetweenPasses(t *testing.T) {
 	svc, _ := backingRouter(t, fake, node)
 
 	// First pass: the owner's heartbeat is fresh, so the create is left alone.
-	svc.SweepInterruptedReservations(ctx)
+	svc.owner.Sweep(ctx, svc.SweepInterruptedReservations)
 	if status, _, _, _, _ := reservedVolume(t, vol); status != "creating" {
 		t.Fatalf("volume is %q after the first pass; want it left creating (owner still live)", status)
 	}
@@ -115,12 +116,12 @@ func TestSweepReclaimsAnOwnerThatGoesStaleBetweenPasses(t *testing.T) {
 	// The owner's heartbeat expires — it crashed and sends no more.
 	if _, err := testPool.Exec(ctx,
 		`UPDATE reservation_owners SET last_heartbeat = $1 WHERE owner_id = $2`,
-		time.Now().Add(-2*reservationOwnerStaleAfter), owner); err != nil {
+		time.Now().Add(-2*reservation.StaleAfter), owner); err != nil {
 		t.Fatalf("expire the heartbeat: %v", err)
 	}
 
 	// A later pass sets it to error, and leaves its backing for the delete of the errored volume.
-	svc.SweepInterruptedReservations(ctx)
+	svc.owner.Sweep(ctx, svc.SweepInterruptedReservations)
 	if status, _, _, _, _ := reservedVolume(t, vol); status != "error" {
 		t.Errorf("volume is %q after the owner went stale; want error", status)
 	}
@@ -140,10 +141,10 @@ func TestSweepLeavesALiveOwnersCreateAlone(t *testing.T) {
 
 	fake := &fakeBacking{}
 	first, r := backingRouter(t, fake, node)
-	if err := first.RegisterReservationOwner(context.Background()); err != nil {
+	if err := first.owner.Register(context.Background()); err != nil {
 		t.Fatalf("register the first owner: %v", err)
 	}
-	t.Cleanup(func() { deleteOwner(first.OwnerID()) })
+	t.Cleanup(func() { deleteOwner(first.owner.ID) })
 
 	// A second process sharing the node, mid-startup: its sweep runs while the first's
 	// create is under way (the row is creating, reserved by the first's live owner).
@@ -152,7 +153,7 @@ func TestSweepLeavesALiveOwnersCreateAlone(t *testing.T) {
 	var sweptStatus, createdID string
 	fake.during = func(id string) {
 		createdID = id
-		second.SweepInterruptedReservations(context.Background())
+		second.owner.Sweep(context.Background(), second.SweepInterruptedReservations)
 		sweptStatus, _, _, _, _ = reservedVolume(t, id)
 	}
 
@@ -186,10 +187,10 @@ func TestSweepKeepsALapsedSiblingsBacking(t *testing.T) {
 	secondFake := &fakeBacking{}
 	second, _ := backingRouter(t, secondFake, node)
 	for _, svc := range []*Service{first, second} {
-		if err := svc.RegisterReservationOwner(ctx); err != nil {
+		if err := svc.owner.Register(ctx); err != nil {
 			t.Fatalf("register an owner: %v", err)
 		}
-		t.Cleanup(func() { deleteOwner(svc.OwnerID()) })
+		t.Cleanup(func() { deleteOwner(svc.owner.ID) })
 	}
 
 	var created, sweptStatus string
@@ -197,10 +198,10 @@ func TestSweepKeepsALapsedSiblingsBacking(t *testing.T) {
 		created = id
 		if _, err := testPool.Exec(ctx,
 			`UPDATE reservation_owners SET last_heartbeat = $1 WHERE owner_id = $2`,
-			time.Now().Add(-2*reservationOwnerStaleAfter), first.OwnerID()); err != nil {
+			time.Now().Add(-2*reservation.StaleAfter), first.owner.ID); err != nil {
 			t.Errorf("expire the heartbeat: %v", err)
 		}
-		second.SweepInterruptedReservations(ctx)
+		second.owner.Sweep(ctx, second.SweepInterruptedReservations)
 		sweptStatus, _, _, _, _ = reservedVolume(t, id)
 	}
 	hdr := cinderAuthHdr(project, seededUserID)
@@ -250,20 +251,20 @@ func TestSweepNeverReclaimsItsOwnCreates(t *testing.T) {
 			project := cinderProject(t, nil)
 			fake := &fakeBacking{}
 			svc, r := backingRouter(t, fake, "self-"+uuid.NewString()[:8])
-			if err := svc.RegisterReservationOwner(ctx); err != nil {
+			if err := svc.owner.Register(ctx); err != nil {
 				t.Fatalf("register the owner: %v", err)
 			}
-			t.Cleanup(func() { deleteOwner(svc.OwnerID()) })
+			t.Cleanup(func() { deleteOwner(svc.owner.ID) })
 
 			var created, sweptStatus string
 			fake.during = func(id string) {
 				created = id
 				if _, err := testPool.Exec(ctx,
 					`UPDATE reservation_owners SET last_heartbeat = $1 WHERE owner_id = $2`,
-					time.Now().Add(-2*reservationOwnerStaleAfter), svc.OwnerID()); err != nil {
+					time.Now().Add(-2*reservation.StaleAfter), svc.owner.ID); err != nil {
 					t.Errorf("expire the heartbeat: %v", err)
 				}
-				svc.SweepInterruptedReservations(ctx)
+				svc.owner.Sweep(ctx, svc.SweepInterruptedReservations)
 				if err := testPool.QueryRow(ctx, `SELECT status FROM `+tc.table+` WHERE id = $1`, id).Scan(&sweptStatus); err != nil {
 					t.Errorf("read the %s after the sweep: %v", tc.kind, err)
 				}
@@ -283,7 +284,7 @@ func TestSweepNeverReclaimsItsOwnCreates(t *testing.T) {
 			if err := testPool.QueryRow(ctx, `SELECT status FROM `+tc.table+` WHERE id = $1`, created).Scan(&final); err != nil || final != "available" {
 				t.Errorf("the %s finished %q (%v); want available", tc.kind, final, err)
 			}
-			if !ownerExists(t, svc.OwnerID()) {
+			if !ownerExists(t, svc.owner.ID) {
 				t.Errorf("this process's own sweep pruned its registration")
 			}
 		})
@@ -303,26 +304,26 @@ func TestHeartbeatRestoresADeletedRegistration(t *testing.T) {
 	first, r := backingRouter(t, fake, node)
 	second, _ := backingRouter(t, &fakeBacking{}, node)
 	for _, svc := range []*Service{first, second} {
-		if err := svc.RegisterReservationOwner(ctx); err != nil {
+		if err := svc.owner.Register(ctx); err != nil {
 			t.Fatalf("register an owner: %v", err)
 		}
-		t.Cleanup(func() { deleteOwner(svc.OwnerID()) })
+		t.Cleanup(func() { deleteOwner(svc.owner.ID) })
 	}
 
 	// The first process's heartbeat lapses, and the second's sweep deletes its registration.
 	if _, err := testPool.Exec(ctx,
 		`UPDATE reservation_owners SET last_heartbeat = $1 WHERE owner_id = $2`,
-		time.Now().Add(-2*reservationOwnerStaleAfter), first.OwnerID()); err != nil {
+		time.Now().Add(-2*reservation.StaleAfter), first.owner.ID); err != nil {
 		t.Fatalf("expire the heartbeat: %v", err)
 	}
-	second.SweepInterruptedReservations(ctx)
-	if ownerExists(t, first.OwnerID()) {
+	second.owner.Sweep(ctx, second.SweepInterruptedReservations)
+	if ownerExists(t, first.owner.ID) {
 		t.Fatalf("the second process's sweep kept the stale registration; this test needs it deleted")
 	}
 
 	// The first process's next beat registers it again.
-	first.heartbeat(ctx)
-	if !ownerExists(t, first.OwnerID()) {
+	first.owner.Beat(ctx)
+	if !ownerExists(t, first.owner.ID) {
 		t.Fatalf("the heartbeat did not restore the deleted registration")
 	}
 
@@ -331,7 +332,7 @@ func TestHeartbeatRestoresADeletedRegistration(t *testing.T) {
 	var created, sweptStatus string
 	fake.during = func(id string) {
 		created = id
-		second.SweepInterruptedReservations(ctx)
+		second.owner.Sweep(ctx, second.SweepInterruptedReservations)
 		sweptStatus, _, _, _, _ = reservedVolume(t, id)
 	}
 	code, body := doReq(r, http.MethodPost, "/v3/volumes", volumeCreateBody("spec028-rereg", ""), cinderAuthHdr(project, seededUserID))

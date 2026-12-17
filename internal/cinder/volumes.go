@@ -13,6 +13,7 @@ import (
 	"github.com/cobaltcore-dev/lightstack/internal/apiversion"
 	"github.com/cobaltcore-dev/lightstack/internal/common"
 	"github.com/cobaltcore-dev/lightstack/internal/database"
+	"github.com/cobaltcore-dev/lightstack/internal/reservation"
 	"github.com/cobaltcore-dev/lightstack/pkg/storage"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -38,22 +39,19 @@ type Service struct {
 	cephPool   string
 	cephConf   string
 	cephClient volumeBacking
-	// nodeName is what this node reserves volumes and snapshots under while it creates
-	// them, and what its startup sweep looks for (FR-033).
-	nodeName string
-	// ownerID identifies this process as the owner of the reservations it makes
-	// (reserved_owner), so the sweep reclaims a stopped owner's creates but never a live
-	// sibling's that shares the node name (reservation_owner.go).
-	ownerID        string
-	hbStop, hbDone chan struct{}
+	// owner is this process as the owner of its reservations: volumes and snapshots in
+	// creating record its node (reserved_by) and id (reserved_owner), so the sweep reclaims a
+	// stopped owner's creates but never a live sibling's that shares the node (FR-033).
+	owner *reservation.Owner
 	// fetchImageBase puts an image's raw base on this node before a local create-from-image
 	// reads it; the image store's EnsureLocalBase once SetImageStore has run, nil before.
 	fetchImageBase func(ctx context.Context, imageID, expectedChecksum string) (string, error)
 }
 
-// NewService creates a new Cinder service. nodeName is this node's (common.NodeName).
-// release is the OpenStack release the API presents (SPEC-036); the version documents read it.
-func NewService(pool database.DB, release apiversion.Release, mode, cephPool, cephConf, nodeName string) *Service {
+// NewService creates a new Cinder service. release is the OpenStack release the API presents
+// (SPEC-036); the version documents read it. owner is the process's reservation owner, shared with
+// the other services that reserve (internal/reservation).
+func NewService(pool database.DB, release apiversion.Release, mode, cephPool, cephConf string, owner *reservation.Owner) *Service {
 	return &Service{
 		pool:       pool,
 		release:    release,
@@ -61,10 +59,7 @@ func NewService(pool database.DB, release apiversion.Release, mode, cephPool, ce
 		cephPool:   cephPool,
 		cephConf:   cephConf,
 		cephClient: storage.NewCephClient(mode, cephPool, cephConf),
-		nodeName:   nodeName,
-		ownerID:    uuid.NewString(),
-		hbStop:     make(chan struct{}),
-		hbDone:     make(chan struct{}),
+		owner:      owner,
 	}
 }
 
@@ -577,7 +572,7 @@ func (svc *Service) reserveVolume(ctx context.Context, tx database.Tx, spec volu
 		INSERT INTO volumes (id, name, description, project_id, user_id, size_gb, status, bootable, rbd_pool, rbd_image, volume_type, reserved_by, reserved_owner, created_at, updated_at)
 		VALUES ($1, $2, $3, $4, $5, $6, 'creating', false, $7, $8, $9, $10, $11, $12, $12)
 	`, spec.ID, spec.Name, spec.Description, spec.ProjectID, spec.UserID, spec.SizeGB,
-		svc.cephPool, "volume-"+spec.ID, spec.VolumeType, svc.nodeName, svc.ownerID, spec.CreatedAt); err != nil {
+		svc.cephPool, "volume-"+spec.ID, spec.VolumeType, svc.owner.Node, svc.owner.ID, spec.CreatedAt); err != nil {
 		log.Error().Err(err).Str("operation", "create_volume_db").Msg("failed to insert volume into database")
 		return fmt.Errorf("recording volume %s: %w", spec.ID, err)
 	}
@@ -1932,7 +1927,7 @@ func (svc *Service) provisionSnapshot(ctx context.Context, spec snapshotSpec) er
 			_, ierr := tx.Exec(ctx, `
 				INSERT INTO snapshots (id, name, description, volume_id, project_id, size_gb, status, reserved_by, reserved_owner, created_at)
 				VALUES ($1, $2, $3, $4, $5, $6, 'creating', $7, $8, $9)`,
-				spec.ID, spec.Name, spec.Description, spec.VolumeID, spec.ProjectID, spec.SizeGB, svc.nodeName, svc.ownerID, spec.CreatedAt)
+				spec.ID, spec.Name, spec.Description, spec.VolumeID, spec.ProjectID, spec.SizeGB, svc.owner.Node, svc.owner.ID, spec.CreatedAt)
 			return ierr
 		}); err != nil {
 		return err

@@ -41,12 +41,12 @@ func TestDownloadImageS3_StreamsPastConnectTimeout(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	s, err := NewImageStore("s3", "images", "", S3Options{
+	s, err := NewImageStore(ImageStoreOptions{Mode: "s3", CephPool: "images", S3: S3Options{
 		Bucket:         "b",
 		Region:         "us-east-1",
 		Endpoint:       srv.URL,
 		ConnectTimeout: 300 * time.Millisecond,
-	})
+	}})
 	if err != nil {
 		t.Fatalf("NewImageStore: %v", err)
 	}

@@ -13,8 +13,8 @@
 | Nova (Compute v2.1) | 106 | 99 | **7** |
 | Neutron (Network v2.0) | 95 | 93 | **2** |
 | Cinder (Block Storage v3) | 76 | 70 | **6** |
-| Glance (Image v2) | 38 | 35 | **3** |
-| **Total** | **375** | **350** | **25** |
+| Glance (Image v2) | 38 | 36 | **2** |
+| **Total** | **375** | **351** | **24** |
 
 > Nova's 106 counts the 34 `POST /servers/{id}/action` sub-actions individually; Cinder's 76 counts the wired `os-*` volume/type/backup actions. "Missing" = the route/action is implemented but no contract test or integration script exercises it.
 
@@ -72,13 +72,12 @@
 
 **Note:** version-discovery `GET /` and `GET /v3` (`GetVersions`/`GetVersionV3`) have no dedicated Cinder test either (out of the §3 functional scope).
 
-## Glance (Image v2) — 3 missing
+## Glance (Image v2) — 2 missing
 
 | Endpoint | Handler | Suggested test |
 |---|---|---|
 | `GET /v2/schemas/image` | `GetImageSchema` | `TestGlanceGetImageSchema_Contract` — 200 + `.name == "image"` with non-empty `.properties`. (`glance_schemas_test.sh` only checks `member`/`members`.) |
 | `GET /v2/schemas/images` | `GetImagesSchema` | `TestGlanceGetImagesSchema_Contract` — 200 + images-collection schema. |
-| `GET /v2/stores/info` | `GetStoresInfo` | `TestGlanceGetStoresInfo_Contract` — 200 + non-empty `stores` array (each with `id`/`default`). Only `GET /stores` is tested. |
 
 ## Storage backends (blueprint §4) — 10 of 15 behaviors untested
 

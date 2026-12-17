@@ -158,13 +158,13 @@ func TestGlanceGetTask_Contract(t *testing.T) {
 	assert.Equal(t, "import", result["type"])
 }
 
-// TestGlanceListStores_Contract tests GET /v2/stores
+// TestGlanceListStores_Contract tests GET /v2/info/stores, upstream's store discovery.
 func TestGlanceListStores_Contract(t *testing.T) {
 	skipIfLightstackNotRunning(t)
 
 	client := setupGlanceClient(t)
 
-	url := client.ServiceURL("stores")
+	url := client.ServiceURL("info", "stores")
 	req, err := http.NewRequest("GET", url, nil)
 	require.NoError(t, err)
 
@@ -183,6 +183,38 @@ func TestGlanceListStores_Contract(t *testing.T) {
 	err = json.Unmarshal(respBody, &result)
 	require.NoError(t, err)
 
-	// Should have at least one store
-	assert.NotEmpty(t, result.Stores)
+	// At least one store; the first is the default, marked with upstream's string "true".
+	require.NotEmpty(t, result.Stores)
+	assert.Equal(t, "true", result.Stores[0]["default"])
+}
+
+// TestGlanceStoresDetail_Contract tests GET /v2/info/stores/detail as an administrator: each store
+// with its type, its properties and a weight, the first marked default (upstream's
+// stores_info_detail, admin or service).
+func TestGlanceStoresDetail_Contract(t *testing.T) {
+	skipIfLightstackNotRunning(t)
+
+	client := setupGlanceClient(t)
+	resp, body := send(t, client, http.MethodGet, client.ServiceURL("info", "stores", "detail"), nil, nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode, body)
+
+	var result struct {
+		Stores []struct {
+			ID         string         `json:"id"`
+			Default    string         `json:"default"`
+			Type       string         `json:"type"`
+			Properties map[string]any `json:"properties"`
+			Weight     *int           `json:"weight"`
+		} `json:"stores"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(body), &result))
+	require.NotEmpty(t, result.Stores)
+	assert.Equal(t, "true", result.Stores[0].Default)
+	for _, s := range result.Stores {
+		assert.NotEmpty(t, s.Type, "store %s has no type", s.ID)
+		assert.NotEmpty(t, s.Properties, "store %s has no properties", s.ID)
+		if assert.NotNil(t, s.Weight, "store %s has no weight", s.ID) {
+			assert.Equal(t, 0, *s.Weight)
+		}
+	}
 }
