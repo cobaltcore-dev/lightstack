@@ -43,7 +43,7 @@ Complete installation guide for Lightstack (OpenStack-compatible cloud platform)
 - Docker Compose V2 (included with Docker Desktop)
 
 **For Binary Installation:**
-- PostgreSQL 18+ ([install guide](https://www.postgresql.org/download/))
+- PostgreSQL 19+ ([install guide](https://www.postgresql.org/download/))
 - Go 1.26+ (for building from source)
 
 ---

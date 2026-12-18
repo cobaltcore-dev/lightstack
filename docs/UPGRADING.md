@@ -60,6 +60,26 @@ the copy keeps it across the forced checkout.
 > Going back to an earlier release therefore means recreating the database, or restoring a backup
 > taken before the upgrade. The old build predates every check, so nothing stops it.
 
+### PostgreSQL 19
+
+Lightstack is built and tested against PostgreSQL 19, which is now the minimum. CI, the Compose
+files and `make db-up` run `postgres:19.0-alpine`, and `scripts/deploy-single-node.sh` installs
+`postgresql-19`.
+
+PostgreSQL does not open a data directory of an earlier major version. A Compose volume a
+PostgreSQL 18 image initialised stops the `postgres` container at start, and Lightstack waits for
+it:
+
+```text
+there appears to be PostgreSQL data in:
+  /var/lib/postgresql/18/docker
+```
+
+The migration squash recreates the database anyway: `docker compose -f deployments/docker-compose.yml down -v`
+removes the old volume, and `make db-down && make db-up` replaces the development database. An
+external PostgreSQL server of an earlier version is upgraded with PostgreSQL's own tools
+(`pg_upgrade`) before v0.7.0 is installed on it.
+
 ### Security-group membership reaches the ports
 
 A server's security groups now live on its ports, the list the firewall is built from. Adding or

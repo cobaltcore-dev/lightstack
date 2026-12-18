@@ -14,7 +14,7 @@ This guide provides a complete, unified deployment of Lightstack and OpenStack H
 
 ### What's Included
 
-- **PostgreSQL 18**: Database backend
+- **PostgreSQL 19**: Database backend
 - **lightstack Services**: All five core OpenStack services (Keystone, Nova, Neutron, Cinder, Glance)
 - **Horizon Dashboard**: OpenStack Flamingo (2025.2) web interface
 - **noVNC Proxy**: VNC console access for instances

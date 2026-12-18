@@ -12,7 +12,7 @@ Automated deployment scripts for Lightstack installation.
 - ✅ Checks hardware requirements (CPU, RAM, disk, virtualization support)
 - ✅ Installs KVM/libvirt hypervisor
 - ✅ Configures network bridge for external connectivity
-- ✅ Installs PostgreSQL 18 database
+- ✅ Installs PostgreSQL 19 database
 - ✅ Installs Docker and Docker Compose
 - ✅ Clones and builds Lightstack from source
 - ✅ Creates optimized configuration file

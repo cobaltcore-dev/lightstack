@@ -5,5 +5,15 @@
   ],
   "postUpdateOptions": [
     "gomodTidy"
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Image versions in Makefile variables marked with a renovate comment",
+      "managerFilePatterns": ["/(^|/)Makefile$/"],
+      "matchStrings": [
+        "# renovate: datasource=(?<datasource>\\S+) depName=(?<depName>\\S+)\\s+\\w+\\s*\\??=\\s*(?<currentValue>\\S+)"
+      ]
+    }
   ]
 }

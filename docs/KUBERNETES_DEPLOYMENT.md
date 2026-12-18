@@ -7,7 +7,7 @@ Lightstack runs as a single binary serving all OpenStack services, making it str
 - Kubernetes 1.28+
 - kubectl configured for your cluster
 - Helm 3.x (for Helm deployment)
-- PostgreSQL 18+ (external or in-cluster)
+- PostgreSQL 19+ (external or in-cluster)
 - Container image: `ghcr.io/cobaltcore-dev/lightstack:0.6.0`
 
 ## Architecture
@@ -766,7 +766,7 @@ Use an external, highly available PostgreSQL instance. Options:
 - **Cloud-managed**: AWS RDS, Google Cloud SQL, Azure Database for PostgreSQL
 - **In-cluster operators**: CloudNativePG, Zalando Postgres Operator
 
-Minimum version: PostgreSQL 18.
+Minimum version: PostgreSQL 19.
 
 ### Secrets management
 

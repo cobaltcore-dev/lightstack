@@ -117,7 +117,7 @@ go test ./internal/nova/...   # Test specific package
 
 ```bash
 # Start PostgreSQL (Docker)
-make db-up                    # Starts postgres:18.7 container
+make db-up                    # Starts postgres:19.0-alpine container
 
 # Run migrations (DB_URL selects the backend: postgres://… or sqlite:///abs/path)
 make migrate                  # lightstack-migrate up; golang-migrate's migrate CLI cannot read the folder

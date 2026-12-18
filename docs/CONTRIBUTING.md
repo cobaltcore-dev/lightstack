@@ -33,7 +33,7 @@ This project follows a standard code of conduct:
 
 **Required:**
 - Go 1.26 or higher
-- PostgreSQL 18 or higher
+- PostgreSQL 19 or higher
 - Git
 
 **Optional (for real mode testing):**
@@ -72,7 +72,7 @@ docker run -d --name lightstack-postgres \
   -e POSTGRES_DB=lightstack \
   -e POSTGRES_USER=lightstack \
   -e POSTGRES_PASSWORD=secret \
-  -p 5432:5432 postgres:18.7
+  -p 5432:5432 postgres:19.0-alpine
 
 # Or use your local PostgreSQL instance
 ```

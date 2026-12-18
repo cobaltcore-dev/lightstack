@@ -273,7 +273,7 @@ sudo sysctl -p
 
 ```bash
 # Install PostgreSQL and Patroni
-sudo apt install -y postgresql-18 postgresql-contrib-18 python3-psycopg2
+sudo apt install -y postgresql-19 postgresql-contrib-19 python3-psycopg2
 sudo pip3 install patroni[etcd] python-etcd
 
 # Stop default PostgreSQL

@@ -68,7 +68,7 @@ See [CHANGELOG.md](CHANGELOG.md) for the full list.
 
 ### Architecture
 - **Single Binary**: All services in one small process
-- **PostgreSQL 18+**: Unified state management (55 migrations, 35+ tables)
+- **PostgreSQL 19+**: Unified state management (55 migrations, 35+ tables)
 - **Synchronous Architecture**: No RabbitMQ/message queues (10x faster)
 - **libvirt/KVM**: Real compute virtualization (stub mode for development)
 - **Storage Backends**: Ceph RBD, AWS S3, MinIO, local filesystem (hybrid failover support)
@@ -184,7 +184,7 @@ open http://localhost/dashboard
 ```
 
 **What's included**:
-- PostgreSQL 18 database
+- PostgreSQL 19 database
 - lightstack services (Keystone, Nova, Neutron, Cinder, Glance)
 - Horizon Dashboard
 - noVNC console proxy

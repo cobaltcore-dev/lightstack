@@ -11,7 +11,7 @@ This deployment configuration runs Lightstack in a Docker container with access 
    sudo systemctl enable --now libvirtd
    ```
 3. **Docker and Docker Compose** installed
-4. **A database**: PostgreSQL 18 on the host, or a SQLite file under the state root — one node only,
+4. **A database**: PostgreSQL 19 on the host, or a SQLite file under the state root — one node only,
    nothing to install
 5. **Storage base directory** — subdirs are auto-created by Lightstack on startup (SPEC-011 / #510);
    this is needed only if Lightstack runs as a non-root user that cannot create `/var/lib/lightstack`:
