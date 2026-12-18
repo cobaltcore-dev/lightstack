@@ -8,6 +8,7 @@ from pathlib import Path
 
 
 RUNNER = Path(__file__).resolve().parent / "run.sh"
+VERSION_PIN = (RUNNER.parent / ".terraform-version").read_text().strip()
 LISTS = ("server list", "network list", "security group list",
          "volume list", "keypair list", "subnet list", "router list")
 
@@ -41,9 +42,9 @@ if args[0].startswith("-chdir="):
     workspace = Path(args.pop(0).split("=", 1)[1])
 if args[0] == "version":
     if "-json" in args:
-        print(json.dumps({"terraform_version": os.environ.get("TF_FAKE_VERSION", "1.13.4")}))
+        print(json.dumps({"terraform_version": os.environ["TF_FAKE_VERSION"]}))
     else:
-        print(f"Terraform v{os.environ.get('TF_FAKE_VERSION', '1.13.4')}")
+        print(f"Terraform v{os.environ['TF_FAKE_VERSION']}")
 elif args[0] == "init":
     if os.environ.get("FAIL_INIT"):
         sys.exit(1)
@@ -80,7 +81,7 @@ class TerraformRunnerTests(unittest.TestCase):
                    OPENSTACK_CLI=str(self.root / "openstack"),
                    TF_RESULTS_DIR=str(self.root / "results"),
                    TMPDIR=str(self.root), FAIL_LIST="", LEAK_LIST="",
-                   FAIL_DESTROY="", FAIL_INIT="", TF_FAKE_VERSION="1.13.4")
+                   FAIL_DESTROY="", FAIL_INIT="", TF_FAKE_VERSION=VERSION_PIN)
         env.update(settings)
         return subprocess.run(["bash", str(RUNNER)], env=env, text=True,
                               capture_output=True, timeout=30, check=False)
@@ -119,7 +120,7 @@ class TerraformRunnerTests(unittest.TestCase):
         self.assertFalse(list(self.root.glob("tf-compat-workspace.*")))
 
     def test_terraform_cli_must_match_the_declared_pin(self):
-        self.assert_failed(self.run_wrapper(TF_FAKE_VERSION="1.12.0"))
+        self.assert_failed(self.run_wrapper(TF_FAKE_VERSION="1.13.4"))
 
     def test_catalog_failure_cannot_pass_preflight(self):
         self.assert_failed(self.run_wrapper(FAIL_LIST="catalog list"))

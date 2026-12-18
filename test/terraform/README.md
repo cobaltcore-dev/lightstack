@@ -35,7 +35,7 @@ bash test/terraform/run.sh
   `http://localhost:35357/v3` as `admin/secret`, project `default`, domain `Default` — override
   with the standard `OS_*` environment variables. The provider resolves every service endpoint
   from the Keystone catalog, so `OS_AUTH_URL` is the only endpoint plumbing needed.
-- **Terraform**, pinned to the version in `run.sh`'s `TF_VERSION_PIN` (currently **1.13.4**).
+- **Terraform**, pinned to `.terraform-version` (currently **1.17.3**), shared by the wrapper and nightly workflow.
   The preflight prints an install hint if it is missing.
 - The **OpenStack CLI** for prerequisite setup (image/flavor); set `OPENSTACK_CLI` if it is not
   on `PATH` (e.g. `/opt/osc-venv/bin/openstack`).
@@ -67,7 +67,7 @@ A run passes (exit 0) iff **all** of the following hold:
 
 ### Pinning policy
 
-- **Terraform**: pinned in `run.sh` (`TF_VERSION_PIN`, currently 1.13.4). Bump deliberately —
+- **Terraform**: pinned in `.terraform-version` (currently 1.17.3). Bump deliberately —
   a pin change is a harness change, not a drive-by.
 - **Provider**: pinned in `compat/provider.tf` `required_providers` (`~> 3.0`, the 3.x
   series). The exact resolved version is printed in the run summary.
