@@ -11,8 +11,9 @@ import (
 // today is what every service advertised before the table existed (SPEC-036 T001), with Block
 // Storage's root maximum raised to the 3.71 its /v3 document already showed (FR-011). Both entries
 // start here; each service ticket of epic #672 changes its own values. identity carries the
-// per-release Identity behaviour (SPEC-037).
-func today(name string, identity apiversion.Identity) apiversion.Release {
+// per-release Identity behaviour (SPEC-037), image the per-release Image list and behaviour
+// (SPEC-038).
+func today(name string, identity apiversion.Identity, image apiversion.Image) apiversion.Release {
 	return apiversion.Release{
 		Name:     name,
 		Identity: identity,
@@ -26,7 +27,7 @@ func today(name string, identity apiversion.Identity) apiversion.Release {
 		BlockStorage: apiversion.Version{ID: "v3.0", Status: "CURRENT",
 			Min: apiversion.Microversion{Major: 3, Minor: 0}, Max: apiversion.Microversion{Major: 3, Minor: 71},
 			Updated: "2021-04-07T00:00:00Z"},
-		Image: []apiversion.Version{{ID: "v2.9", Status: "CURRENT"}},
+		Image: image,
 		Placement: apiversion.Version{ID: "v1.0", Status: "CURRENT",
 			Min: apiversion.Microversion{Major: 1, Minor: 0}, Max: apiversion.Microversion{Major: 1, Minor: 40}},
 	}
@@ -40,22 +41,84 @@ var wantIdentity = map[string]apiversion.Identity{
 	apiversion.Previous: {Version: apiversion.Version{ID: "v3.14", Status: "stable"}},
 }
 
+// supported lists Image versions, all SUPPORTED.
+func supported(ids ...string) []apiversion.Version {
+	vs := make([]apiversion.Version, 0, len(ids))
+	for _, id := range ids {
+		vs = append(vs, apiversion.Version{ID: id, Status: "SUPPORTED"})
+	}
+	return vs
+}
+
+// concat joins runs of Image versions in order.
+func concat(parts ...[]apiversion.Version) []apiversion.Version {
+	var out []apiversion.Version
+	for _, p := range parts {
+		out = append(out, p...)
+	}
+	return out
+}
+
+// current lists one Image version, CURRENT.
+func current(id string) []apiversion.Version {
+	return []apiversion.Version{{ID: id, Status: "CURRENT"}}
+}
+
+// wantImage is Image per entry: upstream's version list for cache on and multiple stores on, in
+// upstream's order (glance/api/versions.py on stable/2026.1 and stable/2026.2), and the Hibiscus
+// behaviours, which Gazpacho has none of (SPEC-038 FR-001, R1). Written out here, not read from the
+// table, so a wrong table entry fails.
+var wantImage = map[string]apiversion.Image{
+	apiversion.Actual: {
+		Versions: concat(current("v2.18"), supported("v2.17", "v2.16", "v2.15", "v2.14",
+			"v2.13", "v2.12", "v2.11", "v2.10", "v2.9", "v2.8",
+			"v2.7", "v2.6", "v2.5", "v2.4", "v2.3", "v2.2", "v2.1", "v2.0")),
+		CacheMaintenance: true, StorePreference: true, DisconnectIsClientError: true,
+	},
+	apiversion.Previous: {
+		Versions: concat(supported("v2.16", "v2.15", "v2.14",
+			"v2.13", "v2.12", "v2.11", "v2.10", "v2.9", "v2.8"), current("v2.17"),
+			supported("v2.7", "v2.6", "v2.5", "v2.4", "v2.3", "v2.2", "v2.1", "v2.0")),
+	},
+}
+
+// TestImageEntries pins SPEC-038 FR-001 and FR-002: 19 versions with v2.18 CURRENT first under
+// actual, 18 with v2.17 CURRENT tenth under previous, and Current() naming the CURRENT one
+// wherever it sits.
+func TestImageEntries(t *testing.T) {
+	for name, want := range map[string]struct {
+		count, currentAt int
+		current          string
+	}{apiversion.Actual: {19, 0, "v2.18"}, apiversion.Previous: {18, 9, "v2.17"}} {
+		t.Run(name, func(t *testing.T) {
+			r, err := apiversion.Select(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := r.Image.Versions; len(got) != want.count || got[want.currentAt].ID != want.current {
+				t.Errorf("Image.Versions = %v; want %d entries with %s at index %d", got, want.count, want.current, want.currentAt)
+			}
+			if got := r.Image.Current(); got.ID != want.current || got.Status != "CURRENT" {
+				t.Errorf("Image.Current() = %+v; want %s CURRENT", got, want.current)
+			}
+		})
+	}
+}
+
 func TestSelect(t *testing.T) {
-	hibiscus, gazpacho := wantIdentity[apiversion.Actual], wantIdentity[apiversion.Previous]
 	for _, tc := range []struct {
-		name, release string
-		identity      apiversion.Identity
+		name, entry, release string
 	}{
-		{"", "2026.2 Hibiscus", hibiscus}, // absent or empty means actual (FR-002)
-		{"actual", "2026.2 Hibiscus", hibiscus},
-		{"previous", "2026.1 Gazpacho", gazpacho},
+		{"", apiversion.Actual, "2026.2 Hibiscus"}, // absent or empty means actual (FR-002)
+		{"actual", apiversion.Actual, "2026.2 Hibiscus"},
+		{"previous", apiversion.Previous, "2026.1 Gazpacho"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := apiversion.Select(tc.name)
 			if err != nil {
 				t.Fatalf("Select(%q): %v", tc.name, err)
 			}
-			if want := today(tc.release, tc.identity); !reflect.DeepEqual(got, want) {
+			if want := today(tc.release, wantIdentity[tc.entry], wantImage[tc.entry]); !reflect.DeepEqual(got, want) {
 				t.Errorf("Select(%q) =\n%+v\nwant today's values:\n%+v", tc.name, got, want)
 			}
 		})
@@ -95,11 +158,18 @@ func TestEntryInvariants(t *testing.T) {
 				"Identity": r.Identity.Version, "Compute": r.Compute, "Network": r.Network.Version,
 				"BlockStorage": r.BlockStorage, "Placement": r.Placement,
 			}
-			if len(r.Image) == 0 {
-				t.Error("Image lists no version")
+			currents := 0
+			for _, v := range r.Image.Versions {
+				if _, dup := versions["Image["+v.ID+"]"]; dup {
+					t.Errorf("Image lists %s twice", v.ID)
+				}
+				versions["Image["+v.ID+"]"] = v
+				if v.Status == "CURRENT" {
+					currents++
+				}
 			}
-			for i, v := range r.Image {
-				versions["Image["+v.ID+"]"] = r.Image[i]
+			if currents != 1 {
+				t.Errorf("Image lists %d CURRENT versions; want exactly one", currents)
 			}
 			for svc, v := range versions {
 				if v.ID == "" || v.Status == "" {
@@ -166,8 +236,9 @@ func TestSyntheticDiffersEverywhere(t *testing.T) {
 			"Block.Min":         {s.BlockStorage.Min, r.BlockStorage.Min},
 			"Block.Max":         {s.BlockStorage.Max, r.BlockStorage.Max},
 			"Block.Updated":     {s.BlockStorage.Updated, r.BlockStorage.Updated},
-			"Image.Len":         {len(s.Image), len(r.Image)},
-			"Image[0].ID":       {s.Image[0].ID, r.Image[0].ID},
+			"Image.Len":         {len(s.Image.Versions), len(r.Image.Versions)},
+			"Image[0].ID":       {s.Image.Versions[0].ID, r.Image.Versions[0].ID},
+			"Image.Current":     {s.Image.Current().ID, r.Image.Current().ID},
 			"Placement.Status":  {s.Placement.Status, r.Placement.Status},
 			"Placement.Min":     {s.Placement.Min, r.Placement.Min},
 			"Placement.Max":     {s.Placement.Max, r.Placement.Max},
@@ -193,11 +264,11 @@ func TestSelectReturnsACopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.Network.Extensions[0] = "changed"
-	r.Image[0].ID = "changed"
+	r.Image.Versions[0].ID = "changed"
 	r.Compute.Max = apiversion.Microversion{Major: 9, Minor: 9}
 	for _, name := range apiversion.Names() {
 		got, _ := apiversion.Select(name)
-		want := today(got.Name, wantIdentity[name])
+		want := today(got.Name, wantIdentity[name], wantImage[name])
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("after changing a selected entry, Select(%q) =\n%+v\nwant today's values:\n%+v", name, got, want)
 		}

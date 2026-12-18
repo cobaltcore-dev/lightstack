@@ -412,3 +412,66 @@ a caller who may not update the credential.
 `--user`, `--type` and `--data`) and is therefore refused, `('type' was unexpected)`, as against
 upstream. To change a credential's secret, send the `PATCH` with `blob` alone; to change anything
 else, delete the credential and create it again.
+
+### Image: the release's version list, and the paths upstream serves
+
+`GET /` and `GET /v2` now present the selected release: under `actual` (Hibiscus) 19 versions with
+`v2.18` CURRENT, under `previous` (Gazpacho) 18 with `v2.17` CURRENT — upstream's lists for an image
+cache and multiple stores. Before, both answered a single `v2.9`.
+
+Seven Lightstack-only paths, which no OpenStack release serves, move to upstream's under both
+values; the old ones answer as upstream's router does (`404`, or `405` with `Allow`):
+
+| Old path | New path |
+|---|---|
+| `GET /v2/cache/images` | `GET /v2/cache` |
+| `DELETE /v2/cache/images` | `DELETE /v2/cache` (`x-image-cache-clear-target`: `cache`, `queue` or empty) |
+| `PUT /v2/cache/images/{id}` | `PUT /v2/cache/{id}` (the image must be active; `400` otherwise) |
+| `DELETE /v2/cache/images/{id}` | `DELETE /v2/cache/{id}` |
+| `GET /v2/stores` | `GET /v2/info/stores` (`"default": "true"`, a string, on the first store) |
+| `GET /v2/stores/info` | `GET /v2/info/stores/detail` (administrators and the `service` role) |
+| `GET /v2/images/{id}/import` | `GET /v2/info/import` |
+
+`GET /v2/cache` answers upstream's body: `cached_images` with `image_id`, `hits`, `last_accessed` and
+`last_modified` in **epoch seconds** (numbers; they were date strings), `size`, and `queued_images`.
+`openstack cached image list`, `queue`, `delete` and `clear` now work. `POST /v2/images/{id}/stage`
+answers `405`; stage with `PUT`, as every client does.
+
+Under `actual` only: `POST /v2/cache/clean` (uncache images no longer active), `POST /v2/cache/prune`
+(uncache the oldest while the cache exceeds 10 GiB), `GET /v2/cache/nodes/{id}` (`409`: the cache has
+no nodes behind it), `?prefer=<store>,…` on `GET /v2/images/{id}/file`, and `400` "Client
+disconnected during chunked upload." for an upload its client cuts short.
+
+### Image: a `web-download` import fetches its source
+
+`POST /v2/images/{id}/import` with `web-download` used to mark the image `active` without fetching
+anything. It now fetches the URI and stores what it reads, under both values, held to upstream's
+import filter: `http` or `https` on port 80 or 443, no loopback or link-local destination, no IP in
+an encoded form, every redirect checked by the same rules, every connection made only to an address
+that passed. Lightstack also refuses `0.0.0.0` and `::`, which upstream accepts and Linux connects
+to the local host. At most 10 GiB is read, with or without `Content-Length`, and the stored bytes are
+the bytes the source sent.
+
+The answer, `202`, comes once the fetch has ended — the image `active`, or back in `queued` after a
+failed fetch — where upstream answers at once and fetches in the background (Lightstack runs no
+background workers). A long fetch keeps the request open as long as it takes; a client that stops
+waiting does not cancel it, and the image still ends `active`. An `import` task's
+`import_from` is held to the same rules, with upstream's `400` messages.
+
+### Image: `POST /v2/images/{id}/import` checks the request as upstream does
+
+An import used to make any image `active` for any method name other than `web-download`, whatever its
+status. It now checks the request in upstream's order, under both values, and changes nothing when it
+refuses. A missing `method` or `name` answers `400`, and so does a method other than `glance-direct`
+and `web-download` ("Unknown import method name '<name>'."), before the image is looked up. Then an
+`active` image answers `409`; `glance-direct` needs a staged image (`PUT …/stage` first, status
+`uploading`), `web-download` a `queued` one, and both a container and a disk format, each refused with
+upstream's `409`. A `killed` image is never made `active` by an import.
+
+### Image: an upload or import whose process stopped ends `killed`
+
+An image a Lightstack process left in `saving` (upload) or `importing` (`web-download`) because the
+process stopped used to stay there. Its node now sets it to `killed`, upstream's status for a failed
+upload, once the process's liveness has gone stale — within two minutes, while a Lightstack process
+runs on that node. Delete the image, which reclaims its partial data, and create it again. Block
+Storage and Image now share one reservation owner per process (`reservation_owners`); nothing to do.

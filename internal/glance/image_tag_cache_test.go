@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cobaltcore-dev/lightstack/internal/reservation"
 	"github.com/cobaltcore-dev/lightstack/pkg/cache"
 	"github.com/cobaltcore-dev/lightstack/pkg/storage"
 	"github.com/gin-gonic/gin"
@@ -47,7 +48,7 @@ func newGlanceCacheRouter(t *testing.T) (*gin.Engine, *cache.Cache) {
 			c.Set("roles", strings.Split(roles, ","))
 		}
 	})
-	svc, err := NewService(testPool, testRelease, "stub", "", "", storage.S3Options{}, cacheInst)
+	svc, err := NewService(testPool, testRelease, storage.ImageStoreOptions{Mode: "stub"}, cacheInst, reservation.NewOwner(testPool, testNode))
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}

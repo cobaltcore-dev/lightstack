@@ -10,8 +10,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cobaltcore-dev/lightstack/internal/apiversion"
 	"github.com/cobaltcore-dev/lightstack/internal/database"
 	"github.com/cobaltcore-dev/lightstack/internal/database/dbtest"
+	"github.com/cobaltcore-dev/lightstack/internal/middleware"
+	"github.com/cobaltcore-dev/lightstack/internal/reservation"
 	"github.com/cobaltcore-dev/lightstack/pkg/storage"
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -45,6 +48,9 @@ const (
 	seededUserID    = "00000000-0000-0000-0000-000000000001"
 )
 
+// testNode is the node name the tests' services claim image data under.
+const testNode = "glance-test-node"
+
 func newGlanceTestRouter(t *testing.T) *gin.Engine {
 	t.Helper()
 	return newGlanceTestRouterForService(t, newGlanceTestService(t))
@@ -52,7 +58,13 @@ func newGlanceTestRouter(t *testing.T) *gin.Engine {
 
 func newGlanceTestService(t *testing.T) *Service {
 	t.Helper()
-	svc, err := NewService(testPool, testRelease, "stub", "", "", storage.S3Options{}, nil)
+	return newGlanceTestServiceFor(t, testRelease, "stub")
+}
+
+// newGlanceTestServiceFor builds a service presenting rel, with the given storage mode.
+func newGlanceTestServiceFor(t *testing.T, rel apiversion.Release, mode string) *Service {
+	t.Helper()
+	svc, err := NewService(testPool, rel, storage.ImageStoreOptions{Mode: mode}, nil, reservation.NewOwner(testPool, testNode))
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}
@@ -63,6 +75,10 @@ func newGlanceTestRouterForService(t *testing.T, svc *Service) *gin.Engine {
 	t.Helper()
 	gin.SetMode(gin.TestMode)
 	r := gin.New()
+	// Answer a known path with the wrong method as production does (cmd/lightstack/main.go):
+	// 405 with Allow, not gin.New()'s 404.
+	r.HandleMethodNotAllowed = true
+	r.NoMethod(middleware.MethodNotAllowedHandler())
 	r.Use(func(c *gin.Context) {
 		if p := c.GetHeader("X-Test-Project"); p != "" {
 			c.Set("project_id", p)

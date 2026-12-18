@@ -1,20 +1,19 @@
 <!--
 SYNC IMPACT REPORT — constitution amendment
 ===========================================
-Version change: 1.6.0 → 2.0.0 (MAJOR — Article I's target is redefined: from one OpenStack release,
-Flamingo, to the two newest stable releases, selected by `api_version`).
+Version change: 2.0.0 → 2.1.0 (MINOR — Article I's necessity limit admits a security ground;
+entries 6, 7 and 8 in the Known Divergences register).
 
 Modified principles:
-  - I. OpenStack Flamingo API Compatibility → I. OpenStack API Compatibility (NON-NEGOTIABLE). The
-    target is the two newest stable OpenStack releases, selected by `api_version`; endpoints, the
-    Horizon version and the microversion ranges follow the selected release. The rules, the
-    verification and the Known Divergences register are unchanged.
+  - I. OpenStack API Compatibility — the exception's first limit (Necessity) gains a third ground:
+    matching upstream would leave open an attack that a rule of upstream's own exists to stop. The
+    other three limits are unchanged.
 
 Changed sections:
-  - Technology Constraints → OpenStack Version Targeting: states the same target and points to the
-    version table, `internal/apiversion`, for every per-service version. It names no release and no
-    version value of its own.
-  - Amendment Log: entry for v2.0.0.
+  - Known Divergences from Upstream: entry 6, a `web-download` image import answers `202` after the
+    fetch (SPEC-038 FR-021); entry 7, image imports refuse unspecified addresses (SPEC-038 FR-022);
+    entry 8, an image a stopped process left mid-write becomes `killed` (SPEC-038 FR-020).
+  - Amendment Log: entry for v2.1.0.
 
 Added sections: none.
 Removed sections: none.
@@ -22,18 +21,15 @@ Removed sections: none.
 Template deferral check (templates are never edited — report only):
   - ✅ $HOME/.specify/templates/plan-template.md — Constitution Check still defers
     ("[Gates determined based on constitution file]", line 34).
-  - ✅ $HOME/.specify/templates/spec-template.md, tasks-template.md — no release named.
-  - ✅ $HOME/.claude/commands/*.md — no release named, no reference to Article I's target.
+  - ✅ $HOME/.specify/templates/spec-template.md, tasks-template.md — no register entry named.
 
 Runtime guidance updated in the repo:
-  - docs/specs/036-api-version-switch/ — spec (FR-018), plan (Constitution Check), research (R9) and
-    tasks (T047, T048).
-  - CLAUDE.md — Core Philosophy names the two releases and the version table.
-  - README.md, docs/CONFIGURATION.md, docs/UPGRADING.md, docs/HORIZON_SETUP.md,
-    docs/UNIFIED_DEPLOYMENT.md, charts/lightstack/CONTRACT.md — the target, the setting, and the
-    Horizon image the product is verified with, kept apart.
+  - docs/specs/038-image-release-api/ — spec (FR-020, FR-021, FR-022), plan (Constitution Check),
+    research (R9, R10, R12).
+  - ✅ docs/UPGRADING.md — the synchronous `web-download` answer, the refused unspecified
+    addresses and the `killed` correction.
 
-Follow-up TODOs:
+Follow-up TODOs (carried from v2.0.0):
   - ⚠ CLAUDE.md "The Nine Articles (Constitution)" and .claude/memory/constitution.md (v1.0,
     "Library-First" …) still describe a different, generic document (flagged since v1.2.0; unchanged
     here — needs a decision).
@@ -63,7 +59,9 @@ upstream behaviour does NOT violate this principle when it satisfies **all four*
 Anything failing any one of them is a defect, not a divergence:
 
 1. **Necessity.** Upstream's behaviour is either not implementable against Lightstack's data model, or
-   matching it would break callers that work today. Convenience, effort and taste are not grounds.
+   matching it would break callers that work today, or matching it would leave open an attack that a
+   rule of upstream's own exists to stop — a gap in upstream's implementation of that rule, not a
+   rule Lightstack would prefer. Convenience, effort and taste are not grounds.
 2. **Recorded as a requirement.** The divergence is stated as a functional requirement in the
    feature's spec — not as a code comment, not as a row in a plan's tradeoff table, and not as a
    commit message. A reader of the spec must be able to find it without reading the code.
@@ -301,6 +299,9 @@ defect or an undocumented departure, and both are bugs.
 | 3 | A top-level domain-scoped token request is refused with `400` naming the scope | Domain-scoped tokens are issued | Lightstack's role assignments bind a user to a role *within a project*, so there is no domain-level grant a domain-scoped token could authorize | SPEC-023 (`internal/keystone/handlers.go`) |
 | 4 | Five server-list filter parameters (`host`, `hostname`, `availability_zone`, `tags`, and `ip` until its condition is met) are refused with `400` naming the filter | `host` and `hostname` are honoured for administrators and **silently ignored** for other callers; the rest are honoured | The product records none of those attributes, so honouring is impossible; and both compatible alternatives are silent — an empty list reads as a fact about the deployment, an ignored filter is the defect being repaired | SPEC-025-followup FR-004, bounded by FR-004a |
 | 5 | An administrator's `addSecurityGroup` / `removeSecurityGroup` on another project's server resolves a group **name** in the server's project. (Ids follow upstream: an administrator may name any project's group by id, in either API.) | A name resolves in the caller's own project | Matching upstream would break callers that work today: administrators adding a tenant's group to the tenant's server by name succeed now, and upstream's rule would refuse them | SPEC-033 FR-004 |
+| 6 | An image import with the `web-download` method answers `202` once the fetch has ended: the image is `active`, or back in `queued` after a failed fetch. The request lasts as long as the fetch | `202` at once; a background task fetches, and the image reads `importing` meanwhile | Not implementable here: a background fetch is an async worker, which Article II forbids, so the fetch can only run inside the request. Never silent: the answer arrives with the image already `active` or `queued`, which the client reads | SPEC-038 FR-021 |
+| 7 | An image import with the `web-download` method, and an `import` task's `import_from`, refuse a host — named, resolved or a redirect's target — that is an unspecified address (`0.0.0.0`, `::`, IPv4-mapped included), with `400` and the filter's message | Accepted: the filter refuses loopback and link-local addresses only, and the fetch then connects to the local host | Security ground: upstream's filter exists to keep imports off the local host (it refuses loopback), and on Linux a connection to an unspecified address reaches it, so matching upstream leaves that rule's attack open. Never silent: `400` naming the URI, as for any filtered source | SPEC-038 FR-022 |
+| 8 | An image a stopped process left in `saving` or `importing` is set to `killed` by its node's sweep, within two minutes; deleting it reclaims its data | The image stays in `saving` or `importing` until an operator deletes it; upstream has no correction | Not implementable here: a row left in a transitional state by a stopped process breaks Article II's reservation exception (limit 4), which requires its node to set it to its failed state. Never silent: the client reads `killed`, upstream's own status for an image whose upload failed | SPEC-038 FR-020 |
 
 **Entry 2 is the cautionary one.** It predates every feature that has examined it, was not introduced
 by any decision anyone recorded, and was found only when a later feature's research read upstream's
@@ -398,6 +399,40 @@ Amendments require:
 - Migration plan for existing deployments
 
 ## Amendment Log
+
+### v2.1.0 — 2026-12-17 — a security ground for necessity; register entries 6, 7 and 8 (Article I)
+
+**Rationale**: SPEC-038 (cloud-storage#678) makes the `web-download` image import fetch its source;
+until then it marked the image `active` without data. Upstream answers the import with `202` at once
+and fetches in a background task. Lightstack cannot: a background fetch is an async worker
+(Article II, Forbidden Patterns). The fetch runs inside the request, and the `202` comes when it has
+ended. A client sees the difference, so it is a divergence, and Article I's exception requires it in
+the register (entry 6).
+
+The same import's filter refuses loopback and link-local destinations, as upstream's, to keep the
+fetch off the local host. Upstream accepts an unspecified address (`0.0.0.0`, `::`), and on Linux a
+connection to one reaches the local host: upstream's own rule is bypassed. Refusing it is a
+divergence no existing ground admitted — it is neither unimplementable nor a break for callers —
+so the necessity limit gains a third ground, narrowly: an attack a rule of upstream's own exists to
+stop, left open by a gap in upstream's implementation of that rule (entry 7).
+
+The same feature has the node that claimed an image for an upload or import set it to `killed` when the
+claiming process stopped, as Article II's reservation exception requires (limit 4). Upstream has no such
+correction: the image stays in `saving` or `importing` until an operator deletes it. A client sees
+`killed` instead, so it is a divergence (entry 8).
+
+**Scope**: MINOR. Necessity gains one ground; the other three limits are unchanged, and a security
+divergence still has to be recorded as a requirement, enumerated and visible. Entry 6: upstream's
+behaviour is not implementable under Article II; recorded as SPEC-038 FR-021; narrow (one import
+method's answer timing; status, body and end state are upstream's); never silent (the client reads
+the image already `active` or `queued`). Entry 7: the security ground; recorded as SPEC-038 FR-022;
+narrow (two addresses, IPv4-mapped included, for one import method and one task type); never silent
+(`400` with the filter's message). Entry 8: upstream's behaviour is not implementable under Article
+II; recorded as SPEC-038 FR-020; narrow (images left in two transitional states by a stopped process);
+never silent (the client reads `killed`).
+
+**Migration plan**: none for deployments. `docs/UPGRADING.md` states that a `web-download` import
+answers once the image is imported and refuses unspecified addresses.
 
 ### v2.0.0 — 2026-12-15 — the two newest stable OpenStack releases, selected by `api_version` (Article I)
 
@@ -583,4 +618,4 @@ forbidden, and the synchronous-operations rule for API operations is unchanged.
 **Migration plan**: none required. No behaviour changes. One shipped component stops being a deviation,
 and SPEC-025's compute state reconciler and action-history reclamation are permitted on the same terms.
 
-**Version**: 2.0.0 | **Ratified**: 2026-03-13 | **Last Amended**: 2026-12-15
+**Version**: 2.1.0 | **Ratified**: 2026-03-13 | **Last Amended**: 2026-12-17
