@@ -2,7 +2,7 @@ version: '3.8'
 
 services:
   postgres:
-    image: postgres:19-alpine
+    image: postgres:19.0-alpine
     container_name: lightstack-postgres
     environment:
       # See deployments/docker-compose.yml — the identity of a retained volume wins

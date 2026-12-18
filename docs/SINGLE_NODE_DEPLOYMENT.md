@@ -225,8 +225,8 @@ docker compose version
 ### Step 5: Install PostgreSQL
 
 ```bash
-# Install PostgreSQL 18
-sudo apt install -y postgresql-18 postgresql-client-18
+# Install PostgreSQL 19
+sudo apt install -y postgresql-19 postgresql-client-19
 
 # Start and enable PostgreSQL
 sudo systemctl enable --now postgresql

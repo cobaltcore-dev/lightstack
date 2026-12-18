@@ -412,7 +412,7 @@ EOF
 
 # Install PostgreSQL
 install_postgresql() {
-    log_info "Installing PostgreSQL 18..."
+    log_info "Installing PostgreSQL 19..."
 
     # Add PostgreSQL repository
     apt-get install -y -qq curl ca-certificates > /dev/null
@@ -420,7 +420,7 @@ install_postgresql() {
     echo "deb [signed-by=/usr/share/keyrings/postgresql-keyring.gpg] http://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" > /etc/apt/sources.list.d/pgdg.list
 
     apt-get update -qq
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql-18 postgresql-client-18 > /dev/null
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -qq postgresql-19 postgresql-client-19 > /dev/null
 
     # Start PostgreSQL
     systemctl enable --now postgresql

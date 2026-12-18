@@ -43,7 +43,7 @@ docker compose -f docker-compose-horizon.yml up -d
 ```
 
 **What's included**:
-- PostgreSQL 18 database
+- PostgreSQL 19 database
 - Lightstack services (Keystone, Nova, Neutron, Cinder, Glance)
 - Horizon Flamingo 2025.2
 - noVNC console proxy
