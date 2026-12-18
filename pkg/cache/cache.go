@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/redis/go-redis/v9"
@@ -131,11 +132,7 @@ func (c *Cache) DeletePattern(ctx context.Context, pattern string) error {
 	fullPattern := c.prefix + pattern
 	iter := c.client.Scan(ctx, 0, fullPattern, 0).Iterator()
 
-	var keys []string
-	for iter.Next(ctx) {
-		keys = append(keys, iter.Val())
-	}
-
+	keys := slices.Collect(iter.Vals(ctx))
 	if err := iter.Err(); err != nil {
 		return fmt.Errorf("failed to scan keys: %w", err)
 	}
