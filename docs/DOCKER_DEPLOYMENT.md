@@ -308,7 +308,7 @@ Settings without an environment equivalent — such as the Keystone token TTL (`
 
 ### Port Mapping
 
-Change external ports without modifying Lightstack code:
+Keep published API ports equal to the ports in discovery links and the service catalog:
 
 ```yaml
 lightstack:
@@ -317,7 +317,11 @@ lightstack:
     - "8774:8774"
 ```
 
-To expose Keystone on a different host port, change only the left side, e.g. `"35358:35357"`.
+Lightstack replaces the request's port with each API's fixed advertised port. Publishing
+Keystone as `35358:35357` still advertises `http://<host>:35357/v3` in discovery and
+the catalog, so clients return to 35357. There is no advertised-port environment override.
+Resolve conflicts by stopping the conflicting service or using a host where the standard
+API ports are available. Changing only the Docker mapping is insufficient.
 
 ### Custom Configuration File
 
@@ -577,12 +581,9 @@ PID=REPLACE_WITH_IDENTIFIED_PID
 kill "$PID"
 ```
 
-Or change the published port in `deployments/docker-compose.yml`:
-
-```yaml
-ports:
-  - "35358:35357"   # Use different port
-```
+For an API-port conflict, stop the conflicting service or move the stack to a host with
+the standard API ports available. Preserve the published API ports as explained in
+[Port Mapping](#port-mapping), so discovery and catalog URLs remain reachable.
 
 ### Database Connection Failed
 

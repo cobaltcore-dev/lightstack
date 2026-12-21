@@ -141,12 +141,17 @@ Protect the config, prepare local state, and run migrations once with all API wr
 stopped, from the pinned checkout:
 
 ```bash
-sudo install -d -m 0700 /var/lib/lightstack
+sudo install -d -o root -g root -m 0755 /var/lib/lightstack
 sudo chmod 0600 /opt/lightstack/config/lightstack.yaml /etc/lightstack/s3.env
 sudo /opt/lightstack/bin/lightstack-migrate up \
   --config /opt/lightstack/config/lightstack.yaml \
   --migrations /opt/lightstack/migrations
 ```
+
+QEMU runs under the user configured by libvirt, which is usually unprivileged on
+Ubuntu. It must traverse the state root to reach guest disks and console sockets.
+Lightstack prepares the guest directories for that user; keep the parent traversable
+and protect the config and credential files separately with mode 0600.
 
 Install `/etc/systemd/system/lightstack.service` with a different node name per host:
 
@@ -185,12 +190,14 @@ so HAProxy on a controller's same service port conflicts with it. Provision VIP/
 with your tested load-balancer procedure. Enable nonlocal binding if a standby must
 bind a VIP it does not currently own.
 
-Route each API port to the same port on selected nodes, checking `/readyz`. Configure
-TLS and the same advertised DNS name/ports on every node. Routing everything on 443
-to Keystone does not route Nova, Cinder, Glance and Neutron.
+Route each API port to the same port on selected nodes. Readiness is exposed only on
+the Keystone listener, port 35357. For every API backend, check `/readyz` on that node's
+35357 port; `/readyz` on the other listeners returns 401 or 404. Monitor connectivity
+to the target API port separately. Configure TLS and the same advertised DNS name/ports
+on every node. Routing everything on 443 to Keystone does not route the other APIs.
 
 This HAProxy fragment handles Keystone only. Configure catalog ports 8774, 8776, 9292,
-9696 and Placement 8778 similarly before using the cloud:
+9696 and Placement 8778 before using the cloud, retaining the Keystone check port:
 
 ```text
 frontend keystone_tls
@@ -205,6 +212,18 @@ backend keystone_api
     http-check expect status 200
     server controller1 192.168.10.11:35357 check
     server controller2 192.168.10.12:35357 check
+```
+
+For a Nova backend, the traffic port is 8774 and the health-check port stays 35357:
+
+```text
+backend nova_api
+    mode http
+    balance roundrobin
+    option httpchk GET /readyz
+    http-check expect status 200
+    server controller1 192.168.10.11:8774 check port 35357
+    server controller2 192.168.10.12:8774 check port 35357
 ```
 
 Use a certificate trusted by clients and proxy timeouts suitable for synchronous VM

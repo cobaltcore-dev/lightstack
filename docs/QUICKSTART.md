@@ -284,7 +284,7 @@ All install paths seed the same admin identity (`admin`, project `default`, doma
 | `The resource could not be found` (404) on auth | Wrong `OS_AUTH_URL` path — it must end in `/v3`. |
 | Authentication fails | Domain names are case-sensitive: `OS_USER_DOMAIN_NAME=Default`. |
 | Compose build fails | Run from the repo root with `-f deployments/docker-compose.yml`. |
-| Port already in use | Something else holds 35357/8774/9696/8776/9292/8778/8775 (plus 5432 for the stack's postgres) — stop it or edit the port mapping. |
+| Port already in use | Stop the conflicting service or use a host with free API ports. Keep published API ports aligned with discovery/catalog URLs; see [Port Mapping](DOCKER_DEPLOYMENT.md#port-mapping). |
 
 More: [TROUBLESHOOTING.md](TROUBLESHOOTING.md)
 

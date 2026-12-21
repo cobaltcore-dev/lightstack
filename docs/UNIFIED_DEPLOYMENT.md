@@ -335,23 +335,29 @@ services:
 
 #### Ceph RBD Storage
 
-For production with a Ceph cluster, use Cinder RBD. Cinder supports `rbd` and `local,rbd` (`cinder.storage_mode`); Glance accepts `rbd`/`local,rbd` values but its RBD operations are **unimplemented placeholders** — do not use RBD for Glance. For shared image storage, prefer Glance S3 backed by Ceph RGW (see below) together with Cinder RBD:
+Cinder supports `rbd` and `local,rbd` with a native Ceph build. The bundled
+`build/package/Dockerfile` builds with `CGO_ENABLED=0` and no `ceph` tag, so its
+image cannot perform RBD operations. Mounting `/etc/ceph` or changing the storage mode
+does not add compiled support.
+
+For an RBD evaluation, use [the native Linux build and configuration recipe](SCALING.md#build-and-configure-each-lightstack-host)
+with matching Ceph development/runtime libraries, a working cluster config/keyring and
+an initialized pool. Connect Horizon through [the standalone guide](HORIZON_DEPLOYMENT.md#standalone-horizon-for-an-existing-cloud).
+A custom container image must also build with `CGO_ENABLED=1` and
+`-tags ceph,<matching-release>`, and carry matching librados/librbd runtime libraries.
+
+Set the native deployment's `lightstack.yaml` to:
 
 ```yaml
-# config/lightstack.yaml
+# Native deployment's lightstack.yaml
 cinder:
   storage_mode: rbd
   ceph_pool: volumes
   ceph_conf: /etc/ceph/ceph.conf
 ```
 
-```yaml
-# docker-compose-horizon.yml
-services:
-  lightstack:
-    volumes:
-      - /etc/ceph:/etc/ceph:ro
-```
+Glance's RBD operations remain unimplemented. For shared images on Ceph, use Glance S3
+through a separately provisioned RGW endpoint and bucket, as described below.
 
 #### S3 Storage (Glance)
 

@@ -60,18 +60,24 @@ docker compose -f docker-compose-horizon.yml up -d
 
 ### Option 2: Separate Horizon Deployment
 
-Deploy Horizon separately to existing Lightstack installation:
+Follow [the standalone Horizon guide](HORIZON_DEPLOYMENT.md#standalone-horizon-for-an-existing-cloud)
+to copy the configuration assets, select a network reachable from the existing cloud,
+set a persistent `HORIZON_SECRET_KEY`, and create the separate two-service Compose file.
+Then, from the cloned repository root:
 
 ```bash
-cd lightstack/deployments
-# The JWT secret is required; the admin password is the shipped `secret`
-export LIGHTSTACK_JWT_SECRET="$(openssl rand -base64 32)"
-docker compose -f docker-compose-horizon.yml up -d horizon
+docker compose -p lightstack-horizon-standalone \
+  -f deployments/docker-compose-horizon-standalone.yml up -d
 ```
 
 **Prerequisites**:
 - Lightstack services already running
 - Lightstack accessible at known hostname/IP
+- The standalone file and assets prepared through the guide above
+
+This deployment starts Horizon and its memcached session service. It uses the existing
+cloud's credentials; the cloud's JWT secret and API/database containers remain managed
+by that cloud's deployment.
 
 **Documentation**: [HORIZON_DEPLOYMENT.md](HORIZON_DEPLOYMENT.md)
 
