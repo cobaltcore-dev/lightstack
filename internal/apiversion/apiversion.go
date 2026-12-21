@@ -54,6 +54,31 @@ type Identity struct {
 	UserTokens bool
 }
 
+// Image is Image's version list and the behaviour that differs between releases (SPEC-038).
+type Image struct {
+	// Versions is upstream's version list for the image cache on and multiple stores on, in
+	// upstream's order, with exactly one CURRENT entry, wherever upstream puts it.
+	Versions []Version
+	// CacheMaintenance: POST /v2/cache/clean, POST /v2/cache/prune and GET /v2/cache/nodes/{id}
+	// exist (Hibiscus).
+	CacheMaintenance bool
+	// StorePreference: GET /v2/images/{id}/file honours ?prefer= (Hibiscus).
+	StorePreference bool
+	// DisconnectIsClientError: an upload its client cuts short answers 400 (Hibiscus).
+	DisconnectIsClientError bool
+}
+
+// Current returns the CURRENT version of the list. Every entry has exactly one, which a test holds
+// the table to; an entry without one is a programming error and panics.
+func (i Image) Current() Version {
+	for _, v := range i.Versions {
+		if v.Status == "CURRENT" {
+			return v
+		}
+	}
+	panic("apiversion: Image lists no CURRENT version")
+}
+
 // Release is one entry of the table: one OpenStack release and what each service advertises in it.
 type Release struct {
 	Name         string // "2026.2 Hibiscus"
@@ -61,7 +86,7 @@ type Release struct {
 	Compute      Version
 	Network      Network
 	BlockStorage Version
-	Image        []Version // the version list, the CURRENT one first
+	Image        Image
 	Placement    Version
 }
 
@@ -95,7 +120,7 @@ func Select(name string) (Release, error) {
 
 func (r Release) clone() Release {
 	r.Network.Extensions = slices.Clone(r.Network.Extensions)
-	r.Image = slices.Clone(r.Image)
+	r.Image.Versions = slices.Clone(r.Image.Versions)
 	return r
 }
 

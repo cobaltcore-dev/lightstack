@@ -366,4 +366,46 @@ osc image delete cli-conf-im-mremove
 assert_rc 0
 t_end
 
+
+# --- image.cache.* (SPEC-038: the cache API at upstream's paths) -------------
+# One image, active, is queued (cached at once: Lightstack's cache is a record per image), listed
+# with its times, removed from the cache, queued again and cleared. The default credentials are an
+# administrator's, as the cache policies require.
+_im_cleanup_image cli-conf-im-cache
+_im_create cli-conf-im-cache
+IM_CACHE_ID="$(printf '%s' "$OSC_OUT" | jq -r '.id // empty')"
+
+t_begin image.cache.queue
+osc cached image queue cli-conf-im-cache
+assert_rc 0
+t_end
+
+t_begin image.cache.list
+osc cached image list
+assert_rc 0
+assert_jq_type '.' array
+assert_jq '[.[] | select(.ID == "'"$IM_CACHE_ID"'")] | length' 1
+assert_jq '.[] | select(.ID == "'"$IM_CACHE_ID"'") | .State' cached
+t_end
+
+t_begin image.cache.delete
+osc cached image delete cli-conf-im-cache
+assert_rc 0
+osc cached image list
+assert_rc 0
+assert_jq '[.[] | select(.ID == "'"$IM_CACHE_ID"'")] | length' 0
+t_end
+
+t_begin image.cache.clear
+osc cached image queue cli-conf-im-cache
+assert_rc 0
+osc cached image clear
+assert_rc 0
+osc cached image list
+assert_rc 0
+assert_jq '[.[] | select(.ID == "'"$IM_CACHE_ID"'")] | length' 0
+t_end
+
+osc image delete cli-conf-im-cache
+
 suite_end

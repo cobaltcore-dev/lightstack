@@ -4,12 +4,13 @@ import (
 	"context"
 	"time"
 
+	"github.com/cobaltcore-dev/lightstack/internal/reservation"
 	"github.com/rs/zerolog/log"
 )
 
 // SweepInterruptedReservations finishes off the creates a stopped process on this node was
-// running (FR-033, research R13). It runs at startup, before the listeners open, and then
-// periodically (RunReservationSweeper).
+// running (FR-033, research R13). main runs it in the reservation owner's passes: at startup,
+// before the listeners open, and then periodically (reservation.Owner.Sweep, RunSweeps).
 //
 // A volume or snapshot still in creating whose owner has stopped — its heartbeat in
 // reservation_owners has gone stale — has no create left to complete it: it goes to error,
@@ -35,28 +36,20 @@ import (
 // (cinder/manager.py, CleanableManager.init_host).
 func (svc *Service) SweepInterruptedReservations(ctx context.Context) {
 	now := time.Now()
-	staleCutoff := now.Add(-reservationOwnerStaleAfter)
+	staleCutoff := reservation.StaleCutoff(now)
 	snapshots := svc.sweepKind(ctx, "snapshot",
 		`UPDATE snapshots SET status = 'error'
 		 WHERE status = 'creating' AND reserved_by = $1 AND reserved_owner IS NOT NULL AND reserved_owner <> $3
 		   AND reserved_owner NOT IN (SELECT owner_id FROM reservation_owners WHERE last_heartbeat > $2)`,
-		staleCutoff, svc.ownerID)
+		staleCutoff, svc.owner.ID)
 	volumes := svc.sweepKind(ctx, "volume",
 		`UPDATE volumes SET status = 'error', updated_at = $2
 		 WHERE status = 'creating' AND reserved_by = $1 AND reserved_owner IS NOT NULL AND reserved_owner <> $4
 		   AND reserved_owner NOT IN (SELECT owner_id FROM reservation_owners WHERE last_heartbeat > $3)`,
-		now, staleCutoff, svc.ownerID)
+		now, staleCutoff, svc.owner.ID)
 	if volumes+snapshots > 0 {
-		log.Info().Int64("volumes", volumes).Int64("snapshots", snapshots).Str("node", svc.nodeName).
+		log.Info().Int64("volumes", volumes).Int64("snapshots", snapshots).Str("node", svc.owner.Node).
 			Msg("reservation sweep: interrupted block-storage creates set to error")
-	}
-	// Forget the owners the sweep just found stopped, so the table does not grow across
-	// crashes. A live owner (fresh heartbeat) is kept, and so is this process's own
-	// registration, whatever its heartbeat says.
-	if _, err := svc.pool.Exec(ctx,
-		`DELETE FROM reservation_owners WHERE node_name = $1 AND last_heartbeat <= $2 AND owner_id <> $3`,
-		svc.nodeName, staleCutoff, svc.ownerID); err != nil {
-		log.Warn().Err(err).Str("node", svc.nodeName).Msg("reservation sweep: pruning stopped reservation owners failed")
 	}
 }
 
@@ -64,9 +57,9 @@ func (svc *Service) SweepInterruptedReservations(ctx context.Context) {
 // rows it set to error. A failure is logged and does not stop the sweep; kind names the
 // resource in the log line.
 func (svc *Service) sweepKind(ctx context.Context, kind, query string, args ...any) int64 {
-	tag, err := svc.pool.Exec(ctx, query, append([]any{svc.nodeName}, args...)...)
+	tag, err := svc.pool.Exec(ctx, query, append([]any{svc.owner.Node}, args...)...)
 	if err != nil {
-		log.Error().Err(err).Str("node", svc.nodeName).Msgf("reservation sweep: sweeping interrupted %s creates failed", kind)
+		log.Error().Err(err).Str("node", svc.owner.Node).Msgf("reservation sweep: sweeping interrupted %s creates failed", kind)
 		return 0
 	}
 	return tag.RowsAffected()
