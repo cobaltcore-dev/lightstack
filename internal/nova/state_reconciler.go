@@ -51,14 +51,14 @@ func NewStateReconciler(svc *Service, interval time.Duration) *StateReconciler {
 	return &StateReconciler{svc: svc, interval: interval}
 }
 
-// WithActionRetention enables reclamation of action records older than the given age,
-// returning the receiver so it can be chained onto the constructor.
+// WithActionRetention enables reclamation of action records, and of deleted-instance records, older
+// than the given age, returning the receiver so it can be chained onto the constructor.
 //
 // A builder rather than a third constructor parameter because that is what the callers
 // want: ten of the thirteen construction sites in this repo ask for no retention at all,
 // and a third parameter would put a meaningless `0` at every one of them. The two sweeps
-// are genuinely independent — sweep returns early without a hypervisor, reclaimActionHistory
-// returns early without a retention age — so constructing with only the first is a real
+// are genuinely independent — sweep returns early without a hypervisor, the two reclaims
+// return early without a retention age — so constructing with only the first is a real
 // configuration, not a hypothetical one.
 //
 // The retention value alone would express the same optionality, since a non-positive age
@@ -94,11 +94,12 @@ func (r *StateReconciler) Run(ctx context.Context) {
 	}
 }
 
-// sweepAll runs both sweeps this reconciler owns. They share a ticker and a lifecycle
-// and neither depends on the other, so one failing must not skip the other.
+// sweepAll runs the three sweeps this reconciler owns. They share a ticker and a lifecycle
+// and none depends on another, so one failing must not skip the others.
 func (r *StateReconciler) sweepAll(ctx context.Context) {
 	r.sweep(ctx)
 	r.reclaimActionHistory(ctx)
+	r.reclaimDeletedInstances(ctx)
 }
 
 // sweep corrects every server whose recorded run state disagrees with the hypervisor.
@@ -256,7 +257,8 @@ func (r *StateReconciler) verdictFor(ctx context.Context, recorded, domainID str
 }
 
 // reclaimActionHistory removes action records older than the retention age
-// (SPEC-025 FR-042a, FR-042c, FR-044).
+// (SPEC-025 FR-042a, FR-042c, FR-044), and deleted-instance records terminated longer ago than
+// it (SPEC-035 FR-017).
 //
 // Deleting a server does NOT delete its history — upstream keeps it and so does Lightstack —
 // so without this the table only grows, and the sibling scoping work multiplied the rate
@@ -290,5 +292,25 @@ func (r *StateReconciler) reclaimActionHistory(ctx context.Context) {
 	if n := tag.RowsAffected(); n > 0 {
 		log.Info().Int64("reclaimed", n).Time("older_than", cutoff).
 			Msg("state reconciler: action records of deleted servers reclaimed")
+	}
+}
+
+// reclaimDeletedInstances removes what deleted servers left for the usage reports once the action
+// retention has passed since their termination (SPEC-035 FR-017, clarification Q5): the same
+// retention as their action records, and never when it is unset. Terminations are written in UTC,
+// so the cutoff is too.
+func (r *StateReconciler) reclaimDeletedInstances(ctx context.Context) {
+	if r.retention <= 0 {
+		return
+	}
+	cutoff := time.Now().UTC().Add(-r.retention)
+	tag, err := r.svc.pool.Exec(ctx, `DELETE FROM deleted_instances WHERE terminated_at < $1`, cutoff)
+	if err != nil {
+		log.Error().Err(err).Msg("state reconciler: reclaiming deleted-instance records failed")
+		return
+	}
+	if n := tag.RowsAffected(); n > 0 {
+		log.Info().Int64("reclaimed", n).Time("older_than", cutoff).
+			Msg("state reconciler: deleted-instance records reclaimed")
 	}
 }

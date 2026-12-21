@@ -82,6 +82,7 @@ Defaults target the single-node stub MVP. "Mode" = where the value applies.
 | `image.pullSecrets` | `[]` | all | image pull secrets |
 | `deploymentMode` | `single-node` | all | `single-node` (Deployment) or `multi-node` (DaemonSet) |
 | `replicaCount` | `1` | single-node | stub replicas (real forces 1) |
+| `apiVersion` | `actual` | all | OpenStack release the APIs present: `actual` (2026.2 Hibiscus) or `previous` (2026.1 Gazpacho). Passed to every pod as `LIGHTSTACK_API_VERSION`, which overrides `api_version` in a `secrets.existingSecret` config; changing it rolls the pods. Not settable through `extraEnv` |
 
 ### Database & secrets (required)
 | Key | Default | Mode | Purpose |

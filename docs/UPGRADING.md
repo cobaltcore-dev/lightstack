@@ -60,6 +60,26 @@ the copy keeps it across the forced checkout.
 > Going back to an earlier release therefore means recreating the database, or restoring a backup
 > taken before the upgrade. The old build predates every check, so nothing stops it.
 
+### PostgreSQL 19
+
+Lightstack is built and tested against PostgreSQL 19, which is now the minimum. CI, the Compose
+files and `make db-up` run `postgres:19.0-alpine`, and `scripts/deploy-single-node.sh` installs
+`postgresql-19`.
+
+PostgreSQL does not open a data directory of an earlier major version. A Compose volume a
+PostgreSQL 18 image initialised stops the `postgres` container at start, and Lightstack waits for
+it:
+
+```text
+there appears to be PostgreSQL data in:
+  /var/lib/postgresql/18/docker
+```
+
+The migration squash recreates the database anyway: `docker compose -f deployments/docker-compose.yml down -v`
+removes the old volume, and `make db-down && make db-up` replaces the development database. An
+external PostgreSQL server of an earlier version is upgraded with PostgreSQL's own tools
+(`pg_upgrade`) before v0.7.0 is installed on it.
+
 ### Security-group membership reaches the ports
 
 A server's security groups now live on its ports, the list the firewall is built from. Adding or
@@ -282,3 +302,133 @@ The bundled compose stacks (`deployments/docker-compose.yml`, `deployments/docke
 no longer start a Redis or set `LIGHTSTACK_REDIS_URL` / `LIGHTSTACK_CACHE_ENABLED`. The binary never
 read either variable, so those stacks never ran with the cache on. To use the cache, set `cache:` in
 the configuration file.
+
+### The usage reports follow upstream
+
+`GET /v2.1/os-simple-tenant-usage` and `GET /v2.1/os-simple-tenant-usage/{project}` (Horizon's
+Overview, `openstack usage list` and `openstack usage show`) now answer as Nova does:
+
+- **Paging, from microversion 2.40.** `limit` (at most 1000) and `marker` are honoured, instances
+  come in project-then-id order, and a full page carries `tenant_usage_links` /
+  `tenant_usages_links`. Before, every request returned every instance, so Horizon's Overview paged
+  forever once a project had an instance. Below 2.40 a report lists at most 1000 instances.
+- **The window.** `start` and `end` are honoured. A report lists the instances launched before
+  `end` and not terminated before `start`, deleted ones included. An instance that never launched is
+  not listed. Without `start` and `end` the window is the time of the request.
+- **The figures.** `hours` is the time inside the window. `total_vcpus_usage`,
+  `total_memory_mb_usage` and `total_local_gb_usage` are vCPU-, MB- and GB-**hours**, no longer plain
+  sums. `flavor` is the flavor's name, `started_at` the launch time, `ended_at` the termination time
+  and `state` the lower-case VM state (`active`, `stopped`, …, `terminated`).
+- **Shapes.** One project's report with nothing in the window answers `{"tenant_usage": {}}`.
+  The every-project report lists each project's instances only with `detailed=1`.
+- **Refusals (`400`).** A window that is not in upstream's formats (`2026-12-08T10:00:00`,
+  optionally with up to six fractional digits, or `2026-12-08 10:00:00.0`), so also any value with
+  `Z` or an offset; `start` not before `end`; a negative or non-numeric `limit`; a marker naming no
+  instance; and, from 2.75, any query parameter the report does not know.
+
+Deleted instances are kept for the reports in a new table, `deleted_instances`, written when an
+instance is deleted and removed with the action records after `nova.instance_action_retention`
+(90 days by default). Instances deleted before the upgrade left nothing behind: they are missing
+from reports of windows that include them, and their ids are unknown markers.
+
+On PostgreSQL, launch times are now written in UTC. A launch time written earlier on a host whose
+zone is not UTC is off by that zone's offset. Containers run in UTC, so the chart and the compose
+stacks are not affected.
+
+There is no setting to keep the old figures. A script that read the totals as plain sums of vCPUs,
+memory and disk has to divide by hours, or read the instances' `vcpus`, `memory_mb` and `local_gb`.
+
+### Deleting a project keeps its resources
+
+Deleting a project (`openstack project delete`, Identity → Projects in Horizon, `DELETE /v3/projects/{id}`)
+now removes the project, its role assignments and its credentials, and nothing else, as Keystone does
+upstream. Before, the database's cascade also removed the records of the project's servers, server
+groups, networks, subnets, ports, routers, floating IPs, port forwardings, security groups, subnet pools,
+address scopes, volumes, snapshots, volume groups and quotas, and cleared its images' owner:
+- in real mode the guests, their network plumbing and their disks kept running or stayed on disk,
+  with nothing left that knew them;
+- their usage vanished from the reports;
+- other projects lost their ports on any network the deleted project owned.
+
+Now those resources stay, still carrying the deleted project's id. An administrator lists them like
+any project's (`openstack server list --all-projects`, `openstack server group list --all-projects`,
+`openstack network list`, `openstack volume list --all-projects`,
+`openstack volume snapshot list --all-projects`, `openstack volume group list --all-projects`), finds the
+ones whose project no longer exists by comparing with `openstack project list`, and deletes them by id
+through their service, which tears down what they run and records what they used. The project's
+compute quotas go with `DELETE /v2.1/os-quota-sets/<project id>`; `openstack quota delete` looks the
+project up first, so it cannot name a deleted one, as against upstream. Delete a project's servers,
+volumes and networks first if they should go with it.
+
+A token scoped to a project stops working once the project is deleted or disabled: every service
+answers `401`, as upstream's. Before, it kept working until it expired, and could create resources in a
+project that no longer existed.
+
+Going back to the previous release is refused while such a resource exists: the down migration cannot
+point a resource at a project that no longer exists. `lightstack-migrate down` then fails naming the
+reference, changes nothing, and leaves the database marked dirty at version 1. To roll back:
+1. run `lightstack-migrate force 2` to mark the database clean again, since its schema is unchanged;
+2. delete the resources of deleted projects;
+3. run `lightstack-migrate down` again.
+
+### OpenStack release: `api_version`
+
+Lightstack no longer targets OpenStack Flamingo (2025.2). It serves the two newest stable releases,
+and the new top-level setting `api_version` chooses which:
+
+| `api_version` | OpenStack release |
+|---|---|
+| `actual` (default) | 2026.2 Hibiscus |
+| `previous` | 2026.1 Gazpacho |
+
+- **Nothing to do for the default.** A configuration without the setting serves `actual`.
+- **To serve the previous release**, set `api_version: previous`, or `LIGHTSTACK_API_VERSION=previous`
+  in the environment, or the chart value `apiVersion: previous`. The chart passes `apiVersion` to its
+  pods as `LIGHTSTACK_API_VERSION`, so under `secrets.existingSecret` it overrides your file's
+  `api_version`; it refuses `LIGHTSTACK_API_VERSION` in `extraEnv`.
+- **An unknown value stops startup**: `api_version "<value>" is not valid; accepted values: actual,
+  previous`. Check a configuration that already carries the key for a misspelling.
+- **Switching needs no migration.** The database is the same for both values; change the setting and
+  restart. Every node of a multi-node deployment uses the same value.
+- **One visible change:** Block Storage's root version document (`GET :8776/`) now advertises maximum
+  `3.71`, as its `/v3` document already did. Before, it said `3.70`. Every other version document is
+  unchanged in this release; each service's values for Hibiscus and Gazpacho arrive with that
+  service's own changes.
+
+### Identity: `GET /v3/application_credentials/{id}` is gone
+
+No OpenStack release has this path; Lightstack did. It now answers `404` under both `api_version`
+values. Read an application credential where upstream serves it:
+`GET /v3/users/{user_id}/application_credentials/{id}`. The OpenStack CLI, gophercloud, Terraform and
+Horizon already use that form.
+
+### Identity: revoking a token ends what was derived from it (`actual`)
+
+Under `api_version: actual` (Hibiscus), `DELETE /v3/auth/tokens` (`openstack token revoke`) revokes
+the token **and every token obtained from it** with the `token` method — rescoped tokens, directly
+or in a chain. To revoke the one token only, as before, send `?cascade=false`. Under `previous`
+nothing changes.
+
+Also under `actual`, `DELETE /v3/users/{user_id}/tokens` ends every session of a user: the user
+themselves or an administrator may call it. It is the only way to end every session at once; a
+password change still revokes nothing.
+
+Every token body now carries `audit_ids` (`[own]`, or `[own, root]`), the `/v3/s3tokens` and
+`/v3/ec2tokens` answers included, under both values. Clients ignore what they do not read.
+
+On a multi-node deployment, chain and user revocations compare each token's issue instant with the
+revocation's, each read from its own node's clock, as upstream does. Keep the nodes' clocks
+synchronised (NTP). Revoking a single token does not depend on clocks.
+
+### Identity: a credential update takes `blob` only
+
+`PATCH /v3/credentials/{id}` accepts `{"credential": {"blob": "…"}}` and nothing else, under both
+values, as Gazpacho and Hibiscus do. A body that also names `type`, `user_id`, `project_id` or any
+other key is refused with `400` naming them — before, Lightstack updated the blob and silently
+dropped the rest. The body is checked before authorization, so an invalid body answers `400` even to
+a caller who may not update the credential.
+
+`openstack credential set` sends `type` with the blob (python-openstackclient 10.4.0 requires
+`--user`, `--type` and `--data`) and is therefore refused, `('type' was unexpected)`, as against
+upstream. To change a credential's secret, send the `PATCH` with `blob` alone; to change anything
+else, delete the credential and create it again.

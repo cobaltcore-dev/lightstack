@@ -69,7 +69,7 @@ const (
 // newCinderTestRouter wires the real Cinder routes behind a stub auth middleware that
 // sets project_id/user_id/roles from X-Test-* headers.
 func newCinderTestRouter() *gin.Engine {
-	return cinderRouter(NewService(testPool, "stub", "", "", testNodeName))
+	return cinderRouter(NewService(testPool, testRelease, "stub", "", "", testNodeName))
 }
 
 // testNodeName is the node name the tests' services reserve rows under.

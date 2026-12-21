@@ -19,12 +19,13 @@ Lightstack serves the APIs the OpenStack Horizon dashboard consumes (its UI is *
 | Component | Version | Requirement |
 |-----------|---------|-------------|
 | Lightstack | Unreleased (post-v0.6.1) | Required |
-| OpenStack | Flamingo 2025.2+ | Required |
-| Horizon | Flamingo 2025.2+ | Required |
-| Earlier Versions | Zed, Yoga, etc. | **NOT SUPPORTED** |
+| OpenStack APIs | 2026.2 Hibiscus or 2026.1 Gazpacho, selected by `api_version` | Served by Lightstack |
+| Horizon | Flamingo 2025.2 (`quay.io/openstack.kolla/horizon:2025.2-ubuntu-noble`) | The image the compose file and chart run |
+| Earlier OpenStack APIs | Flamingo, Epoxy, etc. | **NOT SERVED** |
 
-**Why Flamingo only?**
-- Lightstack is designed for modern OpenStack (2025.2+)
+**Why only the two newest releases?**
+- Lightstack serves the two newest stable OpenStack releases; `api_version` selects which
+  ([configuration](CONFIGURATION.md#openstack-release))
 - Earlier versions use deprecated APIs and patterns
 - Maintaining backward compatibility would compromise lightstack's lightweight design
 
@@ -44,7 +45,7 @@ docker compose -f docker-compose-horizon.yml up -d
 ```
 
 **What's included**:
-- PostgreSQL 18 database
+- PostgreSQL 19 database
 - Lightstack services (Keystone, Nova, Neutron, Cinder, Glance)
 - Horizon Flamingo 2025.2
 - Memcached (for Django sessions)
@@ -87,7 +88,7 @@ Horizon must be configured to connect to Lightstack services:
 OPENSTACK_HOST = "lightstack"  # Docker service name or IP
 OPENSTACK_KEYSTONE_URL = "http://%s:35357/v3" % OPENSTACK_HOST
 
-# API Versions (Flamingo compatible)
+# API Versions
 OPENSTACK_API_VERSIONS = {
     "identity": 3,      # Keystone v3
     "image": 2,         # Glance v2
@@ -449,7 +450,7 @@ keystone:
 **Horizon is extended functionality**:
 - Lightstack works perfectly without Horizon (CLI/API/SDK are primary)
 - Horizon requires independent setup and configuration
-- Version requirement: Flamingo 2025.2+ only
+- The APIs Horizon reads are the release `api_version` selects
 - Rebranding script (future): Optional customization for Lightstack branding
 
 **Deployment Guides**:

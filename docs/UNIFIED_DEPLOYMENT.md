@@ -4,9 +4,9 @@
 
 
 **lightstack Version**: Unreleased (post-v0.6.1)
-**OpenStack Release**: Flamingo (2025.2)
-**Last Updated**: 2026-10-12
-**Status**: Feature-complete for the covered surface; see [the comprehensive review report](review/comprehensive-review-report-2026-10-12.md) for the issues that must be fixed before the v0.7.0 release
+**OpenStack APIs**: 2026.2 Hibiscus or 2026.1 Gazpacho, selected by `api_version`; bundled Horizon: Flamingo (2025.2)
+**Last Updated**: 2026-12-21
+**Status**: Evaluation and proof-of-concept deployment; configure real secrets before exposing services
 
 ## Overview
 
@@ -14,7 +14,7 @@ This guide provides a complete, unified deployment of Lightstack and OpenStack H
 
 ### What's Included
 
-- **PostgreSQL 18**: Database backend
+- **PostgreSQL 19**: Database backend
 - **lightstack Services**: All five core OpenStack services (Keystone, Nova, Neutron, Cinder, Glance)
 - **Horizon Dashboard**: OpenStack Flamingo (2025.2) web interface
 - **memcached**: Horizon session cache
@@ -209,7 +209,7 @@ export LIGHTSTACK_JWT_SECRET=your-secure-jwt-secret-here
 export HORIZON_SECRET_KEY=your-horizon-secret-key
 ```
 
-Service modes (stub/real, storage backends) are **not** controlled by environment variables — they are set in `config/lightstack.yaml` (`nova.libvirt_mode`, `neutron.networking_mode`, `cinder.storage_mode`, `glance.storage_mode`); mount a custom copy as shown below.
+Set service modes in `config/lightstack.yaml` (`nova.libvirt_mode`, `neutron.networking_mode`, `cinder.storage_mode`, `glance.storage_mode`), mounting a custom copy as shown below. Glance also accepts `LIGHTSTACK_GLANCE_STORAGE_MODE` when explicitly passed to the container; Nova, Neutron and Cinder have no equivalent mode override.
 
 ### Production Configuration
 
@@ -313,7 +313,7 @@ services:
 
 ### Storage Backends
 
-Storage modes are configured in `config/lightstack.yaml` (`cinder.storage_mode`, `glance.storage_mode`), not via environment variables. Mount your adjusted `lightstack.yaml` into the lightstack container as shown in [Real Mode](#3-real-mode-linux-only).
+Configure `cinder.storage_mode` and `glance.storage_mode` in a mounted `lightstack.yaml`, as shown in [Real Mode](#3-real-mode-linux-only). Glance additionally supports `LIGHTSTACK_GLANCE_STORAGE_MODE`; Cinder requires the config file.
 
 #### Local Storage (Default)
 

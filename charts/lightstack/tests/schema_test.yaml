@@ -15,7 +15,7 @@ tests:
       databse.url: postgres://lightstack@db/lightstack
     asserts:
       - failedTemplate:
-          errorPattern: "Additional property|schema"
+          errorPattern: "additional properties 'databse' not allowed"
   - it: rejects a storageMode outside the allowed set (enum)
     set:
       image.repository: ghcr.io/lightstack/lightstack
@@ -25,7 +25,7 @@ tests:
       glance.storageMode: nfs
     asserts:
       - failedTemplate:
-          errorPattern: "storageMode|must be one of|schema"
+          errorPattern: "/glance/storageMode': value must be one of"
   - it: rejects replicaCount below the minimum (range)
     set:
       image.repository: ghcr.io/lightstack/lightstack
@@ -35,7 +35,7 @@ tests:
       replicaCount: 0
     asserts:
       - failedTemplate:
-          errorPattern: "replicaCount|greater than or equal|schema"
+          errorPattern: "/replicaCount': minimum: got 0, want 1"
   - it: rejects a non-boolean RGW compatibility flag
     set:
       image.repository: ghcr.io/lightstack/lightstack
@@ -45,7 +45,7 @@ tests:
       keystone.rgwCompatTenantIds: "yes"
     asserts:
       - failedTemplate:
-          errorPattern: "rgwCompatTenantIds|boolean|schema"
+          errorPattern: "/keystone/rgwCompatTenantIds': got string, want boolean"
   - it: rejects a consoleProxyBaseUrl carrying a path (pattern)
     # An origin only (SPEC-021 FR-020): Lightstack appends the client page itself, so a
     # path yields a console link that 404s. The binary refuses it at startup too; the
@@ -58,7 +58,7 @@ tests:
       nova.consoleProxyBaseUrl: http://10.2.199.101:6080/vnc_auto.html
     asserts:
       - failedTemplate:
-          errorPattern: "consoleProxyBaseUrl|does not match pattern|schema"
+          errorPattern: "/nova/consoleProxyBaseUrl': .* does not match pattern"
   - it: rejects a relative hostStoragePath (pattern)
     # The chart hands it to the binary as state_path, which must be absolute: libvirtd
     # on the host opens the paths Lightstack writes into the domain XML. The binary
@@ -72,7 +72,7 @@ tests:
       realMode.hostStoragePath: data/lightstack
     asserts:
       - failedTemplate:
-          errorPattern: "hostStoragePath|does not match pattern|schema"
+          errorPattern: "/realMode/hostStoragePath': .* does not match pattern"
   # SPEC-031 FR-006: the socket path is mounted by its directory and handed to the binary,
   # which accepts only an absolute path; the pattern moves that failure to `helm install`.
   - it: rejects a relative libvirtSocketPath (pattern)
@@ -84,7 +84,7 @@ tests:
       realMode.libvirtSocketPath: libvirt-sock
     asserts:
       - failedTemplate:
-          errorPattern: "libvirtSocketPath|does not match pattern|schema"
+          errorPattern: "/realMode/libvirtSocketPath': .* does not match pattern"
   - it: rejects an empty libvirtSocketPath (pattern)
     set:
       image.repository: ghcr.io/lightstack/lightstack
@@ -94,7 +94,7 @@ tests:
       realMode.libvirtSocketPath: ""
     asserts:
       - failedTemplate:
-          errorPattern: "libvirtSocketPath|does not match pattern|schema"
+          errorPattern: "/realMode/libvirtSocketPath': .* does not match pattern"
   - it: rejects a console proxy image digest that is not a sha256 digest (pattern)
     # The template renders repository@digest, so a tag here yields a reference the
     # runtime cannot pull.
@@ -118,4 +118,15 @@ tests:
       consoleProxy.libvirtDomainDir: /var/lib/libvirt/qemu
     asserts:
       - failedTemplate:
-          errorPattern: "libvirtDomainDir"
+          errorPattern: "/consoleProxy': additional properties 'libvirtDomainDir' not allowed"
+  # SPEC-036 FR-015: apiVersion is actual or previous; anything else is refused before rendering.
+  - it: rejects an apiVersion outside actual and previous (enum)
+    set:
+      image.repository: ghcr.io/lightstack/lightstack
+      secrets.jwtSecret: x
+      secrets.adminPassword: x
+      database.url: postgres://lightstack@db/lightstack
+      apiVersion: bogus
+    asserts:
+      - failedTemplate:
+          errorPattern: "/apiVersion': value must be one of"

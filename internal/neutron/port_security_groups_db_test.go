@@ -323,7 +323,7 @@ func sgTestInstance(t *testing.T) string {
 func TestAllocatePortForInstanceGroups(t *testing.T) {
 	requireDB(t)
 	ctx := context.Background()
-	svc := NewService(testPool, "stub", nil)
+	svc := NewService(testPool, testRelease, "stub", nil)
 	netID := seedNetwork(t, "spec033-alloc-"+uuid.NewString()[:8])
 	seedSubnet(t, netID, "spec033-alloc-subnet", "10.34.0.0/24", nil, 4, true)
 	defaultID, err := EnsureDefaultSecurityGroup(ctx, testPool, seededProjectID)

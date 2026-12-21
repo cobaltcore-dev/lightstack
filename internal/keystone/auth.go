@@ -2,8 +2,8 @@ package keystone
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
+	"crypto/rand"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,7 +33,28 @@ type TokenClaims struct {
 	Methods   []string `json:"methods,omitempty"`
 	ProjectID string   `json:"project_id,omitempty"`
 	Roles     []string `json:"roles,omitempty"`
+	// AuditIDs is the token's audit chain, rendered as upstream's audit_ids: [own] for a token issued
+	// with a password, [own, root] for one issued with the token method, root being the chain's first
+	// token (SPEC-037 R1). Revocation reads it; a token without one is refused.
+	AuditIDs []string `json:"audit_ids,omitempty"`
+	// IssuedAtMicros is the issue instant in Unix microseconds; iat is the same instant truncated to
+	// the second. Chain and user revocations compare it with their revocation instant (R2).
+	IssuedAtMicros int64 `json:"iat_us,omitempty"`
 	jwt.RegisteredClaims
+}
+
+// newAuditID is a fresh audit id: 16 random bytes, unpadded base64url, 22 characters, as upstream's
+// random_urlsafe_str.
+func newAuditID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b) // crypto/rand.Read never returns an error
+	return base64.RawURLEncoding.EncodeToString(b)
+}
+
+// auditChain is the audit chain of a token issued with the token method from parent: its own id,
+// then the parent's root (the parent's last entry: its root if it has one, else its own id).
+func auditChain(parent []string) []string {
+	return []string{newAuditID(), parent[len(parent)-1]}
 }
 
 // AuthService handles authentication operations
@@ -213,6 +234,7 @@ type AuthResponse struct {
 	Token struct {
 		ExpiresAt string           `json:"expires_at"`
 		IssuedAt  string           `json:"issued_at"`
+		AuditIDs  []string         `json:"audit_ids,omitempty"`
 		Methods   []string         `json:"methods,omitempty"`
 		User      map[string]any   `json:"user,omitempty"`
 		Catalog   []CatalogEntry   `json:"catalog,omitempty"`
@@ -332,8 +354,8 @@ func (s *AuthService) AuthenticatePassword(ctx context.Context, req *AuthRequest
 			return nil, "", fmt.Errorf("database error: %w", err)
 		}
 
-		if !proj.Enabled {
-			return nil, "", common.NewUnauthorizedError("project is disabled")
+		if err := s.requireLiveProject(ctx, proj.ID); err != nil {
+			return nil, "", err
 		}
 
 		projectID = proj.ID
@@ -373,7 +395,8 @@ func (s *AuthService) AuthenticatePassword(ctx context.Context, req *AuthRequest
 	// Generate JWT token. NumericDate claims carry whole seconds, so the
 	// issue instant is truncated to keep the issue response's timestamps
 	// byte-identical to the validation response's (rendered from the claims).
-	now := time.Now().Truncate(time.Second)
+	issued := time.Now()
+	now := issued.Truncate(time.Second) // iat/exp and the rendered timestamps are whole seconds
 	expiresAt := now.Add(s.tokenTTL)
 	// Methods are server-recorded, never caller input: this handler
 	// authenticated a password. Signing the request's identity.methods
@@ -381,11 +404,13 @@ func (s *AuthService) AuthenticatePassword(ctx context.Context, req *AuthRequest
 	// which the validation envelope then republishes. Real Keystone also
 	// renders the method the auth plugin actually used.
 	claims := &TokenClaims{
-		UserID:    user.ID,
-		UserName:  user.Name,
-		Methods:   []string{"password"},
-		ProjectID: projectID,
-		Roles:     roles,
+		UserID:         user.ID,
+		UserName:       user.Name,
+		Methods:        []string{"password"},
+		ProjectID:      projectID,
+		Roles:          roles,
+		AuditIDs:       []string{newAuditID()},
+		IssuedAtMicros: issued.UnixMicro(),
 		RegisteredClaims: jwt.RegisteredClaims{
 			IssuedAt:  jwt.NewNumericDate(now),
 			ExpiresAt: jwt.NewNumericDate(expiresAt),
@@ -405,6 +430,7 @@ func (s *AuthService) AuthenticatePassword(ctx context.Context, req *AuthRequest
 	resp := &AuthResponse{}
 	resp.Token.ExpiresAt = keystoneTimestamp(expiresAt)
 	resp.Token.IssuedAt = keystoneTimestamp(now)
+	resp.Token.AuditIDs = claims.AuditIDs
 	resp.Token.Methods = claims.Methods
 
 	// Query user's domain name
@@ -537,8 +563,8 @@ func (s *AuthService) AuthenticateToken(ctx context.Context, req *AuthRequest, r
 			return nil, "", fmt.Errorf("database error: %w", err)
 		}
 
-		if !proj.Enabled {
-			return nil, "", common.NewUnauthorizedError("project is disabled")
+		if err := s.requireLiveProject(ctx, proj.ID); err != nil {
+			return nil, "", err
 		}
 
 		projectID = proj.ID
@@ -577,7 +603,9 @@ func (s *AuthService) AuthenticateToken(ctx context.Context, req *AuthRequest, r
 	// Generate new JWT token. Truncated to whole seconds like the password
 	// path: the NumericDate claims cannot carry the fraction, and the issue
 	// and validation responses must render byte-identical timestamps.
-	now := time.Now().Truncate(time.Second)
+	// iat_us keeps the exact instant for revocation (SPEC-037 R2).
+	issued := time.Now()
+	now := issued.Truncate(time.Second)
 	expiresAt := now.Add(s.tokenTTL)
 	// Like Keystone's token auth plugin, a re-scope INHERITS the methods of
 	// the token being re-scoped ("we want to maintain the values" —
@@ -590,11 +618,13 @@ func (s *AuthService) AuthenticateToken(ctx context.Context, req *AuthRequest, r
 		methods = []string{"token"}
 	}
 	tokenClaims := &TokenClaims{
-		UserID:    user.ID,
-		UserName:  user.Name,
-		Methods:   methods,
-		ProjectID: projectID,
-		Roles:     roles,
+		UserID:         user.ID,
+		UserName:       user.Name,
+		Methods:        methods,
+		ProjectID:      projectID,
+		Roles:          roles,
+		AuditIDs:       auditChain(claims.AuditIDs),
+		IssuedAtMicros: issued.UnixMicro(),
 		RegisteredClaims: jwt.RegisteredClaims{
 			IssuedAt:  jwt.NewNumericDate(now),
 			ExpiresAt: jwt.NewNumericDate(expiresAt),
@@ -614,6 +644,7 @@ func (s *AuthService) AuthenticateToken(ctx context.Context, req *AuthRequest, r
 	resp := &AuthResponse{}
 	resp.Token.ExpiresAt = keystoneTimestamp(expiresAt)
 	resp.Token.IssuedAt = keystoneTimestamp(now)
+	resp.Token.AuditIDs = tokenClaims.AuditIDs
 	resp.Token.Methods = tokenClaims.Methods
 
 	// Query user's domain name
@@ -711,12 +742,13 @@ func (s *AuthService) BuildTokenResponse(ctx context.Context, claims *TokenClaim
 	// carried them, omitted for older tokens (no guessing; real Keystone
 	// renders the methods the token was issued with).
 	resp.Token.Methods = claims.Methods
+	resp.Token.AuditIDs = claims.AuditIDs
 
 	// User: id/name/domain from the live row, exactly like the issue paths.
 	// A deleted user omits the key entirely — mirroring the dead-scope
 	// handling below: RGW's envelope parser requires a user, so the token is
-	// dead for it. (Lightstack's own API middleware validates the JWT
-	// signature and expiry only; that contract is unchanged.)
+	// dead for it. (A token whose project is gone or disabled never gets here:
+	// ValidateTokenContext refuses it, for every service's middleware too.)
 	var userDomainID string
 	var userEnabled bool
 	err := s.pool.QueryRow(ctx,
@@ -847,58 +879,129 @@ func (s *AuthService) ValidateToken(tokenString string) (*TokenClaims, error) {
 // ValidateTokenContext validates a JWT and checks its revocation record. The
 // database lookup makes revocation effective across all Lightstack instances.
 func (s *AuthService) ValidateTokenContext(ctx context.Context, tokenString string) (*TokenClaims, error) {
+	claims, refusal := s.parseUserToken(tokenString)
+	if refusal != nil {
+		return nil, refusal
+	}
+	revoked, err := s.tokenIsRevoked(ctx, claims)
+	if err != nil {
+		return nil, err
+	}
+	if revoked {
+		return nil, common.NewUnauthorizedError("token has been revoked")
+	}
+	if err := s.requireLiveProject(ctx, claims.ProjectID); err != nil {
+		return nil, err
+	}
+	return claims, nil
+}
+
+// parseUserToken checks tokenString's signature and expiry and returns its claims, refusing anything
+// that is not a user token Lightstack issued.
+func (s *AuthService) parseUserToken(tokenString string) (*TokenClaims, *common.OpenStackError) {
 	token, err := jwt.ParseWithClaims(tokenString, &TokenClaims{}, func(token *jwt.Token) (any, error) {
 		if _, ok := token.Method.(*jwt.SigningMethodHMAC); !ok {
 			return nil, fmt.Errorf("unexpected signing method: %v", token.Header["alg"])
 		}
 		return s.jwtSecret, nil
 	})
-
 	if err != nil {
 		return nil, common.NewUnauthorizedError("invalid token")
 	}
-
-	if claims, ok := token.Claims.(*TokenClaims); ok && token.Valid {
-		// Keystone tokens always carry an expiry. The JWT library only
-		// enforces exp when the claim is present, so a signed token without
-		// one would otherwise pass validation and later render an empty
-		// expires_at in the validation envelope — mandatory for Ceph RGW's
-		// TokenEnvelope decoder, which rejects the whole response on it.
-		// Treat a missing expiry as an invalid token.
-		if claims.ExpiresAt == nil {
-			return nil, common.NewUnauthorizedError("token missing expiry")
-		}
-		// A node token (SPEC-033 research R27) is signed with the same secret, and it is a node's,
-		// never a user's: it would authenticate a request as nobody.
-		if slices.Contains(claims.Audience, common.NodeTokenAudience) {
-			return nil, common.NewUnauthorizedError("not a user token")
-		}
-		revoked, err := s.tokenIsRevoked(ctx, tokenString)
-		if err != nil {
-			return nil, err
-		}
-		if revoked {
-			return nil, common.NewUnauthorizedError("token has been revoked")
-		}
-		return claims, nil
+	claims, ok := token.Claims.(*TokenClaims)
+	if !ok || !token.Valid {
+		return nil, common.NewUnauthorizedError("invalid token claims")
 	}
-
-	return nil, common.NewUnauthorizedError("invalid token claims")
+	if refusal := userTokenRefusal(claims); refusal != nil {
+		return nil, refusal
+	}
+	return claims, nil
 }
 
-func (s *AuthService) tokenIsRevoked(ctx context.Context, tokenString string) (bool, error) {
+// userTokenRefusal refuses signed claims that are not a user token Lightstack issued.
+func userTokenRefusal(claims *TokenClaims) *common.OpenStackError {
+	// Keystone tokens always carry an expiry. The JWT library only
+	// enforces exp when the claim is present, so a signed token without
+	// one would otherwise pass validation and later render an empty
+	// expires_at in the validation envelope — mandatory for Ceph RGW's
+	// TokenEnvelope decoder, which rejects the whole response on it.
+	// Treat a missing expiry as an invalid token.
+	if claims.ExpiresAt == nil {
+		return common.NewUnauthorizedError("token missing expiry")
+	}
+	// A node token (SPEC-033 research R27) is signed with the same secret, and it is a node's,
+	// never a user's: it would authenticate a request as nobody.
+	if slices.Contains(claims.Audience, common.NodeTokenAudience) {
+		return common.NewUnauthorizedError("not a user token")
+	}
+	// Every issued token carries its audit chain (SPEC-037 FR-002); one without it could not be
+	// revoked, so it is not a token.
+	if len(claims.AuditIDs) == 0 || claims.IssuedAtMicros == 0 {
+		return common.NewUnauthorizedError("invalid token")
+	}
+	return nil
+}
+
+// requireLiveProject refuses a project scope whose project or domain is deleted or disabled: the
+// issue paths refuse to scope a token to it, and validation stops accepting a token already scoped
+// to it, as upstream Keystone does. A project's deletion leaves its resources (SPEC-035 FR-026), so
+// nothing else would stop the token from creating more in a dead scope.
+func (s *AuthService) requireLiveProject(ctx context.Context, projectID string) error {
+	if s.pool == nil || projectID == "" {
+		return nil
+	}
+	var projectEnabled, domainEnabled bool
+	// Legacy projects may have no domain; a domain assigned to a project must exist and be enabled.
+	err := s.pool.QueryRow(ctx, `
+		SELECT COALESCE(p.enabled, true),
+		       (p.domain_id IS NULL OR (d.id IS NOT NULL AND COALESCE(d.enabled, true)))
+		FROM projects p
+		LEFT JOIN domains d ON d.id = p.domain_id
+		WHERE p.id = $1`, projectID).Scan(&projectEnabled, &domainEnabled)
+	if errors.Is(err, database.ErrNoRows) || (err == nil && !projectEnabled) {
+		return common.NewUnauthorizedError("the project no longer exists or is disabled")
+	}
+	if err != nil {
+		log.Error().Err(err).Str("project_id", projectID).Msg("failed to check the project scope")
+		return common.NewServiceUnavailableError("the project check is temporarily unavailable")
+	}
+	if !domainEnabled {
+		return common.NewUnauthorizedError("the project's domain no longer exists or is disabled")
+	}
+	return nil
+}
+
+// revocationEvent is one row of token_revocation_events: exactly one of its keys is set (SPEC-037 R3).
+type revocationEvent struct {
+	AuditID      string // a token: the one whose own audit id this is
+	AuditChainID string // a chain: every token whose root this is
+	UserID       string // a user: every token of the user
+}
+
+// revokedTokenQuery finds an unexpired event covering a token: $1 now, $2 the token's iat_us, $3 its
+// own audit id, $4 its chain's root, $5 its user.
+const revokedTokenQuery = `
+	SELECT EXISTS (
+		SELECT 1 FROM token_revocation_events
+		WHERE expires_at_unix > $1
+		  AND (audit_id = $3
+		       OR ((audit_chain_id = $4 OR user_id = $5) AND issued_before_us >= $2))
+	)`
+
+// tokenIsRevoked reports whether an unexpired event covers the token. A token event matches by audit
+// id alone, so a skew between the issuing and the revoking node's clocks cannot leave a revoked token
+// valid; chain and user events cover the tokens issued up to their instant, as upstream's
+// revocation_event (R3).
+func (s *AuthService) tokenIsRevoked(ctx context.Context, claims *TokenClaims) (bool, error) {
 	// A nil pool is used only by middleware tests that exercise JWT signature
 	// validation in isolation. The application always wires a database pool.
 	if s.pool == nil {
 		return false, nil
 	}
-	hash := sha256.Sum256([]byte(tokenString))
+	own, root := claims.AuditIDs[0], claims.AuditIDs[len(claims.AuditIDs)-1]
 	var revoked bool
-	err := s.pool.QueryRow(ctx, `
-		SELECT EXISTS (
-			SELECT 1 FROM token_revocations
-			WHERE token_hash = $1 AND expires_at_unix > $2
-		)`, hex.EncodeToString(hash[:]), time.Now().Unix()).Scan(&revoked)
+	err := s.pool.QueryRow(ctx, revokedTokenQuery,
+		time.Now().Unix(), claims.IssuedAtMicros, own, root, claims.UserID).Scan(&revoked)
 	if err != nil {
 		log.Error().Err(err).Msg("failed to check token revocation")
 		return false, common.NewServiceUnavailableError("token validation is temporarily unavailable")
@@ -906,25 +1009,48 @@ func (s *AuthService) tokenIsRevoked(ctx context.Context, tokenString string) (b
 	return revoked, nil
 }
 
-func (s *AuthService) revokeToken(ctx context.Context, tokenString string, expiresAt time.Time) error {
+// revocationBuffer is upstream's [revoke] expiration_buffer default: an event outlives the longest
+// token it can cover by this much (R4).
+const revocationBuffer = 1800 * time.Second
+
+// revoke writes events in one statement, all with the same instant, kept until every token they can
+// cover has expired: revoked_at + token_ttl + revocationBuffer (R4). Expired events are pruned
+// afterwards.
+func (s *AuthService) revoke(ctx context.Context, events ...revocationEvent) *common.OpenStackError {
 	if s.pool == nil {
 		return common.NewServiceUnavailableError("token revocation is temporarily unavailable")
 	}
-	hash := sha256.Sum256([]byte(tokenString))
-	_, err := s.pool.Exec(ctx, `
-		INSERT INTO token_revocations (token_hash, expires_at_unix)
-		VALUES ($1, $2) ON CONFLICT (token_hash) DO NOTHING`,
-		hex.EncodeToString(hash[:]), expiresAt.Unix())
-	if err != nil {
+	revokedAt := time.Now()
+	query, args := revocationInsert(events, revokedAt, revokedAt.Add(s.tokenTTL+revocationBuffer))
+	if _, err := s.pool.Exec(ctx, query, args...); err != nil {
 		log.Error().Err(err).Msg("failed to persist token revocation")
 		return common.NewServiceUnavailableError("token revocation is temporarily unavailable")
 	}
-	// Prune expired hashes opportunistically. Cleanup failure does not undo a
-	// successful revocation; it only leaves harmless, already-expired rows.
-	if _, err := s.pool.Exec(ctx, `DELETE FROM token_revocations WHERE expires_at_unix <= $1`, time.Now().Unix()); err != nil {
+	s.pruneRevocations(ctx)
+	return nil
+}
+
+// revocationInsert is the statement writing events, each issued before revokedAt and kept until
+// expiresAt, with its arguments.
+func revocationInsert(events []revocationEvent, revokedAt, expiresAt time.Time) (string, []any) {
+	values := make([]string, 0, len(events))
+	args := make([]any, 0, 5*len(events))
+	for i, e := range events {
+		n := 5 * i
+		values = append(values, fmt.Sprintf("($%d, $%d, $%d, $%d, $%d)", n+1, n+2, n+3, n+4, n+5))
+		args = append(args, common.NullIfEmpty(e.AuditID), common.NullIfEmpty(e.AuditChainID),
+			common.NullIfEmpty(e.UserID), revokedAt.UnixMicro(), expiresAt.Unix())
+	}
+	return `INSERT INTO token_revocation_events (audit_id, audit_chain_id, user_id, issued_before_us, expires_at_unix)
+		VALUES ` + strings.Join(values, ", "), args
+}
+
+// pruneRevocations deletes expired events. A failure does not undo a revocation already written; it
+// only leaves harmless, already-expired rows for the next one.
+func (s *AuthService) pruneRevocations(ctx context.Context) {
+	if _, err := s.pool.Exec(ctx, `DELETE FROM token_revocation_events WHERE expires_at_unix <= $1`, time.Now().Unix()); err != nil {
 		log.Warn().Err(err).Msg("failed to prune expired token revocations")
 	}
-	return nil
 }
 
 // HashPassword hashes a password using bcrypt

@@ -47,7 +47,7 @@ func newGlanceCacheRouter(t *testing.T) (*gin.Engine, *cache.Cache) {
 			c.Set("roles", strings.Split(roles, ","))
 		}
 	})
-	svc, err := NewService(testPool, "stub", "", "", storage.S3Options{}, cacheInst)
+	svc, err := NewService(testPool, testRelease, "stub", "", "", storage.S3Options{}, cacheInst)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}

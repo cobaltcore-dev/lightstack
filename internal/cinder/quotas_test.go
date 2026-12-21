@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/cobaltcore-dev/lightstack/internal/database/dbtest"
 	"github.com/google/uuid"
 )
 
@@ -118,8 +119,8 @@ func TestBackupUsageIsCounted(t *testing.T) {
 	// A project of its own. The test compares the limits view with the usage view, and
 	// packages run in parallel against one test database: on the shared seeded project
 	// another package's test could create a volume between the two reads and make two
-	// agreeing counters look divergent. Deleting the project cascades to everything
-	// seeded below.
+	// agreeing counters look divergent. The cleanup removes the project with everything
+	// seeded below (dbtest.DeleteProject).
 	projectID := uuid.NewString()
 	if _, err := testPool.Exec(ctx,
 		`INSERT INTO projects (id, name, description, enabled) VALUES ($1, $2, '', true)`,
@@ -127,7 +128,7 @@ func TestBackupUsageIsCounted(t *testing.T) {
 		t.Fatalf("seeding project: %v", err)
 	}
 	t.Cleanup(func() {
-		_, _ = testPool.Exec(context.Background(), "DELETE FROM projects WHERE id = $1", projectID)
+		dbtest.DeleteProject(t, testPool, projectID)
 	})
 
 	// volume_backups.volume_id is NOT NULL and references volumes(id), so the backup
@@ -512,8 +513,7 @@ func TestQuotaWriteTargetMatchesRead(t *testing.T) {
 	t.Cleanup(func() {
 		testPool.Exec(ctx, //nolint:errcheck // best-effort fixture cleanup
 			"DELETE FROM cinder_quotas WHERE project_id IN ($1, $2)", caller, seededProjectID)
-		testPool.Exec(ctx, //nolint:errcheck // best-effort fixture cleanup
-			"DELETE FROM projects WHERE id = $1", caller)
+		dbtest.DeleteProject(t, testPool, caller)
 	})
 	// An override the project named `default` already holds; the caller's DELETE must
 	// leave it alone.

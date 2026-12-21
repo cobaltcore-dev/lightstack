@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/cobaltcore-dev/lightstack/internal/apiversion"
 	"github.com/cobaltcore-dev/lightstack/internal/common"
 	"github.com/cobaltcore-dev/lightstack/internal/console"
 	"github.com/cobaltcore-dev/lightstack/internal/database"
@@ -32,6 +33,7 @@ import (
 // Service handles Nova API endpoints
 type Service struct {
 	pool        database.DB
+	release     apiversion.Release // the OpenStack release the API presents (SPEC-036)
 	libvirtURI  string
 	libvirtMode string
 	vmManager   *hypervisor.VMManager
@@ -54,11 +56,6 @@ type Service struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 }
-
-const (
-	novaMinVersion     = "2.1"
-	novaCurrentVersion = "2.90"
-)
 
 // NeutronService defines the interface for Neutron operations Nova needs.
 type NeutronService interface {
@@ -104,7 +101,9 @@ type NeutronService interface {
 }
 
 // NewService creates a new Nova service
-func NewService(pool database.DB, libvirtURI, libvirtMode string, cacheInstance *cache.Cache) *Service {
+// release is the OpenStack release the API presents (SPEC-036): the version documents, the
+// negotiated range and its headers read it.
+func NewService(pool database.DB, release apiversion.Release, libvirtURI, libvirtMode string, cacheInstance *cache.Cache) *Service {
 	ctx, cancel := context.WithCancel(context.Background())
 	// The node's name, as Neutron's (neutron.NewService): its guests' ports are bound to it. A host
 	// without one binds none, and a boot that needs a binding fails.
@@ -115,6 +114,7 @@ func NewService(pool database.DB, libvirtURI, libvirtMode string, cacheInstance 
 	return &Service{
 		node:        node,
 		pool:        pool,
+		release:     release,
 		libvirtURI:  libvirtURI,
 		libvirtMode: libvirtMode,
 		cache:       cacheInstance,
@@ -387,7 +387,7 @@ func (svc *Service) RegisterRoutes(r *gin.RouterGroup) {
 	// applied version is reported on every response, and an out-of-range one is refused
 	// before any handler runs. Attached to the group rather than to the version documents,
 	// which are what previously carried the header — and always as the maximum.
-	v21 := r.Group("/v2.1", MicroversionMiddleware())
+	v21 := r.Group("/v2.1", svc.microversionMiddleware())
 	{
 		// Servers (instances)
 		v21.GET("/servers", svc.ListServers)
@@ -488,6 +488,7 @@ func (svc *Service) RegisterRoutes(r *gin.RouterGroup) {
 		// Quotas
 		v21.GET("/os-quota-sets/:id", svc.GetQuotaSet)
 		v21.PUT("/os-quota-sets/:id", svc.UpdateQuotaSet)
+		v21.DELETE("/os-quota-sets/:id", svc.DeleteQuotaSet)
 		v21.GET("/os-quota-sets/:id/defaults", svc.GetQuotaSetDefaults)
 		v21.GET("/os-quota-sets/:id/detail", svc.GetQuotaSetDetail)
 
@@ -514,10 +515,10 @@ func (svc *Service) ListVersions(c *gin.Context) {
 	c.JSON(200, gin.H{
 		"versions": []gin.H{
 			{
-				"id":          "v2.1",
-				"status":      "CURRENT",
-				"version":     novaCurrentVersion,
-				"min_version": novaMinVersion,
+				"id":          svc.release.Compute.ID,
+				"status":      svc.release.Compute.Status,
+				"version":     svc.release.Compute.Max.String(),
+				"min_version": svc.release.Compute.Min.String(),
 				"links": []gin.H{
 					{"rel": "self", "href": fmt.Sprintf("%s/v2.1", common.BaseURL(c, 8774))},
 				},
@@ -535,14 +536,15 @@ func (svc *Service) ListVersions(c *gin.Context) {
 // SPEC-025 FR-001/FR-008). The version LIST at "/" always had links; this document,
 // which is the one discovery actually fetches, did not.
 func (svc *Service) GetVersion(c *gin.Context) {
-	c.Header("OpenStack-API-Version", "compute "+novaCurrentVersion)
-	c.Header("OpenStack-API-Minimum-Version", "compute "+novaMinVersion)
+	v := svc.release.Compute
+	c.Header("OpenStack-API-Version", "compute "+v.Max.String())
+	c.Header("OpenStack-API-Minimum-Version", "compute "+v.Min.String())
 	c.JSON(200, gin.H{
 		"version": gin.H{
-			"id":          "v2.1",
-			"status":      "CURRENT",
-			"version":     novaCurrentVersion,
-			"min_version": novaMinVersion,
+			"id":          v.ID,
+			"status":      v.Status,
+			"version":     v.Max.String(),
+			"min_version": v.Min.String(),
 			"links": []gin.H{
 				{"rel": "self", "href": fmt.Sprintf("%s/v2.1", common.BaseURL(c, 8774))},
 			},
@@ -1542,14 +1544,16 @@ func (svc *Service) CreateServer(c *gin.Context) {
 				Dur("duration", time.Since(libvirtStart)).
 				Msg("VM created successfully via libvirt")
 
-			// Update instance with libvirt UUID
+			// Update instance with libvirt UUID. One clock, in UTC: the usage report compares the
+			// launch time with UTC windows (SPEC-035 research R6).
 			dbCtx, dbCancel := context.WithTimeout(svc.ctx, 5*time.Second)
 			defer dbCancel()
+			now := time.Now().UTC()
 			if _, err := svc.pool.Exec(dbCtx, `
 				UPDATE instances
-				SET status = $1, power_state = $2, libvirt_domain_id = $3, launched_at = $4, updated_at = $5
-				WHERE id = $6
-			`, "ACTIVE", 1, libvirtUUID, time.Now(), time.Now(), instanceID); err != nil {
+				SET status = $1, power_state = $2, libvirt_domain_id = $3, launched_at = $4, updated_at = $4
+				WHERE id = $5
+			`, "ACTIVE", 1, libvirtUUID, now, instanceID); err != nil {
 				log.Error().Err(err).Str("instance_id", instanceID).Str("libvirt_uuid", libvirtUUID).Msg("failed to mark instance ACTIVE after libvirt create")
 			}
 		}()
@@ -1560,10 +1564,11 @@ func (svc *Service) CreateServer(c *gin.Context) {
 		svc.markInstanceError(instanceID, faultHypervisorNotReady)
 	} else {
 		logger.Debug().Msg("Stub mode: skipping libvirt VM creation")
-		// In stub mode, immediately set instance to ACTIVE so Terraform polling succeeds
+		// In stub mode, immediately set instance to ACTIVE so Terraform polling succeeds. The launch
+		// time is UTC, as the usage report compares it with UTC windows (SPEC-035 research R6).
 		if _, err := svc.pool.Exec(c.Request.Context(), `
-			UPDATE instances SET status = $1, power_state = $2, launched_at = $3, updated_at = $4 WHERE id = $5
-		`, "ACTIVE", 1, time.Now(), time.Now(), instanceID); err != nil {
+			UPDATE instances SET status = $1, power_state = $2, launched_at = $3, updated_at = $3 WHERE id = $4
+		`, "ACTIVE", 1, time.Now().UTC(), instanceID); err != nil {
 			log.Error().Err(err).Str("instance_id", instanceID).Msg("failed to mark stub instance ACTIVE")
 		}
 	}
@@ -2384,8 +2389,9 @@ type deletedServer struct {
 // deleteServerRecords deletes a server's records in its deletion's transaction: the instance first,
 // then its ports in id order, the order every change to a server's ports takes them in (SPEC-033
 // research R3, R25); its volumes released, or deleted on termination; the floating IPs of the ports
-// its boot made disassociated (FR-008d); those ports deleted and the ones attached by id detached; and
-// the instance row. No row means a concurrent deletion won: 404, upstream's answer.
+// its boot made disassociated (FR-008d); those ports deleted and the ones attached by id detached; the
+// usage reports' record of it written (SPEC-035 FR-017); and the instance row. No row means a
+// concurrent deletion won: 404, upstream's answer.
 func deleteServerRecords(ctx context.Context, tx database.Tx, instanceID, projectID string) (deletedServer, error) {
 	var deleted deletedServer
 	var one int
@@ -2410,6 +2416,15 @@ func deleteServerRecords(ctx context.Context, tx database.Tx, instanceID, projec
 	}
 	if err := releaseServerPortRecords(ctx, tx, instanceID); err != nil {
 		return deleted, err
+	}
+	// What the usage reports keep of the server, written with its deletion so the two commit or roll
+	// back together (SPEC-035 FR-017). Termination is UTC, as the reports compare it with UTC windows.
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO deleted_instances (id, project_id, name, flavor_name, vcpus, memory_mb, local_gb, launched_at, terminated_at)
+		SELECT i.id, i.project_id, i.name, f.name, f.vcpus, f.ram_mb, f.disk_gb, i.launched_at, $2
+		  FROM instances i LEFT JOIN flavors f ON f.id = i.flavor_id
+		 WHERE i.id = $1`, instanceID, time.Now().UTC()); err != nil {
+		return deleted, fmt.Errorf("record deleted instance: %w", err)
 	}
 	// By its resolved id alone: matching the name too would also delete a server named after this
 	// one's id, and leave its ports and attachments behind.

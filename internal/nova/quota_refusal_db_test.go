@@ -7,6 +7,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/cobaltcore-dev/lightstack/internal/database/dbtest"
 	"github.com/google/uuid"
 )
 
@@ -20,7 +21,7 @@ func quotaProject(t *testing.T, limits map[string]int) (project, image string) {
 	createTestProject(t, project, "quota-"+project[:8])
 	t.Cleanup(func() {
 		_, _ = testPool.Exec(context.Background(), `DELETE FROM images WHERE project_id = $1`, project)
-		_, _ = testPool.Exec(context.Background(), `DELETE FROM projects WHERE id = $1`, project)
+		dbtest.DeleteProject(t, testPool, project)
 	})
 	for resource, limit := range limits {
 		if _, err := testPool.Exec(ctx,

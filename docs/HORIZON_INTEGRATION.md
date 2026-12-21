@@ -1,7 +1,7 @@
 # lightstack-Horizon Integration Guide
 
-**Date**: October 12, 2026
-**Version**: Lightstack Unreleased (post-v0.6.1) + Horizon Flamingo 2025.2
+**Date**: December 21, 2026
+**Version**: Lightstack Unreleased (post-v0.6.1); APIs: 2026.2 Hibiscus or 2026.1 Gazpacho via `api_version`; bundled Horizon: Flamingo 2025.2
 **Status**: ⚠️ The Horizon dashboard is **usable for resource management**; the remaining open UI gap is domain switching (F18) — see the [Horizon Compatibility Report](compatibility/HORIZON_COMPATIBILITY_REPORT.md)
 
 ## Executive Summary
@@ -10,12 +10,12 @@ Lightstack serves the APIs OpenStack Horizon (Flamingo 2025.2) consumes, and Hor
 
 ### Key Features
 
-- ✅ **~335 functional operations** implemented vs the 330-endpoint baseline ([blueprint.md](blueprint.md))
+- **Historical coverage**: the Flamingo-era [blueprint.md](blueprint.md) estimated ~335 functional operations against its 330-operation baseline; current API releases are validated separately
 - ✅ **JWT-based authentication** with service catalog
 - ✅ **Multi-tenant isolation** enforced at database level
 - ✅ **Microversion support** (Nova 2.1-2.90, Cinder 3.0-3.71)
 - ✅ **Zero modifications required** in Horizon
-- ✅ **Production-trackable** deployment (see the [review report](review/comprehensive-review-report-2026-10-12.md) for open release blockers)
+- ✅ **Deployment guide** for evaluation and proof-of-concept use; configure real secrets before exposing services
 
 ---
 
@@ -116,7 +116,7 @@ X-Auth-Token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
 | **Glance** (Image) | 38 |
 | **Total** | **394** |
 
-> Coverage is ~335 functional operations against the 330-endpoint baseline —
+> This Flamingo-era count estimated ~335 functional operations against the 330-operation baseline —
 > see [blueprint.md](blueprint.md) (the counting authority; its table explains
 > the per-service deductions for discovery routes and aliases) and
 > [API_COVERAGE_REPORT.md](API_COVERAGE_REPORT.md) for the earlier, superseded count.
@@ -449,6 +449,7 @@ Lightstack serves the API surface OpenStack Horizon consumes: endpoints, authent
 
 **Key Strengths**:
 - Complete endpoint coverage (~335 functional operations vs the 330-endpoint baseline, [blueprint.md](blueprint.md))
+- The counts above are historical; current validation runs the contract suite for both `api_version` values
 - JWT authentication with service catalog
 - Multi-tenant project isolation
 - Microversion support

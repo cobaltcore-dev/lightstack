@@ -43,8 +43,8 @@ Complete installation guide for Lightstack (OpenStack-compatible cloud platform)
 - Docker Compose V2 (included with Docker Desktop)
 
 **For Binary Installation:**
-- PostgreSQL 18+ ([install guide](https://www.postgresql.org/download/))
-- Go 1.27+ (for building from source)
+- PostgreSQL 19+ ([install guide](https://www.postgresql.org/download/))
+- Go 1.27.3+ (for building from source)
 
 ---
 
@@ -69,8 +69,8 @@ docker compose -f deployments/docker-compose.yml up -d
 
 This starts two containers:
 - **PostgreSQL** on port 5432
-- **lightstack APIs** on ports 35357, 8774, 9696, 8776, 9292, 8775
-  (Placement also listens on 8778, but it is not published by compose)
+- **lightstack APIs** on ports 35357, 8774, 9696, 8776, 9292, 8778, 8775
+  (Placement on 8778 is published by the plain stack; the Horizon stack omits it)
 
 Caching is off unless `cache.enabled` is set in `lightstack.yaml`; the stack starts no cache
 container.
@@ -128,25 +128,33 @@ For advanced users who want to run Lightstack directly without Docker.
 **Ubuntu/Debian:**
 ```bash
 sudo apt update
-sudo apt install postgresql-18 postgresql-client-18
+sudo apt install -y postgresql-common
+# Enable the official PostgreSQL APT repository for PostgreSQL 19 packages.
+sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+sudo apt install postgresql-19 postgresql-client-19
 sudo systemctl start postgresql
 sudo systemctl enable postgresql
 ```
 
 **macOS:**
 ```bash
-brew install postgresql@18
-brew services start postgresql@18
+brew install postgresql@19
+brew services start postgresql@19
 ```
 
 #### Step 2: Create Database
 
 ```bash
-sudo -u postgres psql << EOF
-CREATE DATABASE lightstack;
+sudo -u postgres psql   # Ubuntu/Debian
+# On macOS with Homebrew, use: psql postgres
+```
+
+In the SQL prompt (development credentials shown):
+
+```sql
 CREATE USER lightstack WITH PASSWORD 'secret';
-GRANT ALL PRIVILEGES ON DATABASE lightstack TO lightstack;
-EOF
+CREATE DATABASE lightstack OWNER lightstack;
+\q
 ```
 
 #### Step 3: Build Lightstack
@@ -508,7 +516,7 @@ docker exec lightstack /app/lightstack-migrate status                    # Migra
 | Neutron | 9696 | Network |
 | Cinder | 8776 | Block Storage |
 | Glance | 9292 | Images |
-| Placement | 8778 | Placement API (stub; not published by compose) |
+| Placement | 8778 | Placement API (stub; published by the plain Compose stack) |
 | Metadata | 8775 | VM Metadata |
 | PostgreSQL | 5432 | Database |
 

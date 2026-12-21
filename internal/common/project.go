@@ -103,6 +103,20 @@ func QuotaTargetProject(c *gin.Context, pool database.DB) (string, *OpenStackErr
 	return caller, nil
 }
 
+// TargetProjectAllowGone is QuotaTargetProject for a request about what a project leaves behind
+// when it is deleted — its usage, its quotas. An administrator naming a project by UUID is taken at
+// the id, without the lookup, so a deleted project's records stay reachable, as upstream's usage and
+// quota APIs never look the project up (SPEC-035 FR-027). Names and every other caller resolve as
+// QuotaTargetProject does.
+func TargetProjectAllowGone(c *gin.Context, pool database.DB) (string, *OpenStackError) {
+	if HasRole(c, RoleAdmin) {
+		if id, err := uuid.Parse(c.Param("id")); err == nil {
+			return id.String(), nil
+		}
+	}
+	return QuotaTargetProject(c, pool)
+}
+
 // sameProjectID reports whether a and b name the same project. They are compared as UUIDs,
 // so the dashed and dash-free forms of one id match; anything that is not a UUID must be
 // equal as given.
@@ -113,4 +127,14 @@ func sameProjectID(a, b string) bool {
 		return a == b
 	}
 	return ua == ub
+}
+
+// OwnerOrAdmin renders "(column = project OR admin)": the condition under which a request reaches a
+// resource it addresses by id — its own project's, or any project's for an administrator, upstream's
+// admin_or_owner. project is the placeholder of the caller's project and admin the placeholder bound
+// to HasRole(c, RoleAdmin); binding the role rather than leaving the clause out keeps the statement's
+// placeholders the same for both. A deleted project's resources stay reachable this way (SPEC-035
+// FR-027): no token can be scoped to a project that is gone.
+func OwnerOrAdmin(column, project, admin string) string {
+	return "(" + column + " = " + project + " OR " + admin + ")"
 }

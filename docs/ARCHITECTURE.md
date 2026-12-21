@@ -52,13 +52,13 @@ Lightstack is built on three core principles:
 - User/project/role management
 
 **Technology:**
-- JWT tokens (no token database)
+- JWT credentials with database-backed revocation events
 - bcrypt password hashing
 - PostgreSQL for user/project storage
 
 **Key Design Decisions:**
-- **JWT over Fernet**: Stateless tokens, no shared secret rotation needed
-- **No token blacklist**: Tokens expire naturally based on TTL
+- **JWT over Fernet**: HMAC-signed tokens; nodes share the JWT secret and rotation invalidates existing tokens
+- **Revocation events**: Validation reads the shared database; tokens also expire naturally based on TTL
 - **Middleware-based auth**: All services share the same auth middleware
 
 ### 2. Nova (Compute Service)
@@ -148,7 +148,7 @@ Lightstack is built on three core principles:
                     ↓
 2. Nova API: POST /v2.1/servers
                     ↓
-3. Validate token (JWT signature check)
+3. Validate the JWT signature/expiry, revocation events and project/domain liveness
                     ↓
 4. Query PostgreSQL: Fetch flavor, image metadata
                     ↓
@@ -357,7 +357,7 @@ Key indexes for performance:
 - **API latency**: < 10ms for read operations
 - **VM creation**: < 2 seconds (depends on libvirt)
 - **Volume creation**: Synchronous; latency depends on the backend, with native RBD monitor/OSD calls bounded at 10 seconds
-- **Token validation**: < 1ms (JWT signature check)
+- **Token validation**: local signature verification plus shared database revocation and scope-liveness checks
 
 ### Connection Pooling
 

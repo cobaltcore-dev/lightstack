@@ -27,8 +27,8 @@ type pgColumn struct {
 	comment  string // COMMENT ON COLUMN; "" for none
 }
 
-// pgConstraint is one row of pg_constraint: its name, its kind (contype: p, u, f, c, and on
-// PostgreSQL 18 also n for NOT NULL) and pg_get_constraintdef's text.
+// pgConstraint is one row of pg_constraint: its name, its kind (contype: p, u, f, c, and from
+// PostgreSQL 18 on also n for NOT NULL) and pg_get_constraintdef's text.
 type pgConstraint struct {
 	name string
 	kind string

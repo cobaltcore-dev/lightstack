@@ -24,7 +24,14 @@ cleanup_rbd() {
 trap cleanup_rbd EXIT
 docker cp "$rbd_cluster":/etc/ceph/. "$rbd_conf_dir"
 test -s "$rbd_conf_dir/ceph.conf"
-rbd_runner=$(docker create --network "container:$rbd_cluster" -w /tmp/src \
+# The runner shares the cluster's network namespace, so ceph.conf's monitor (MON_IP 127.0.0.1)
+# reaches it. podman-compose puts the cluster in a pod that shares nothing, and podman lets only a
+# member of that pod join its namespace: join the pod as well there. Docker has no pods (the
+# template fails).
+rbd_net=(--network "container:$rbd_cluster")
+rbd_pod=$(docker inspect --format '{{.Pod}}' "$rbd_cluster" 2>/dev/null || true)
+if [[ -n "$rbd_pod" ]]; then rbd_net+=(--pod "$rbd_pod"); fi
+rbd_runner=$(docker create "${rbd_net[@]}" -w /tmp/src \
   -e GOFLAGS=-buildvcs=false -e LIGHTSTACK_TEST_CEPH_CONF=/etc/ceph/ceph.conf \
   golang:1.27.3 bash -c '
     set -euo pipefail

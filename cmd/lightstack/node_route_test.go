@@ -16,7 +16,7 @@ import (
 // middleware, through the real wiring, so the call reaches its own node-token check — its own 401 —
 // while every other route still asks for a user's token.
 func TestNeutronServerRoutesTheNodeCallAheadOfUserAuth(t *testing.T) {
-	svc := neutron.NewService(nil, "stub", nil)
+	svc := neutron.NewService(nil, testRelease, "stub", nil)
 	svc.SetNodes(neutron.NodeOptions{Name: "node-a", Secret: []byte("node-secret")})
 	srv := createNeutronServer(&common.Config{}, svc, keystone.NewAuthService(nil, "user-secret", time.Hour))
 	do := func(method, path string) *httptest.ResponseRecorder {

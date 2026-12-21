@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cobaltcore-dev/lightstack/internal/apiversion"
 	"github.com/cobaltcore-dev/lightstack/pkg/paths"
 	"gopkg.in/yaml.v3"
 )
@@ -16,18 +17,24 @@ type Config struct {
 	// StatePath is the node-local root for per-node state (pkg/paths): image bases,
 	// volumes, instance overlays, cloud-init ISOs, DHCP state and console tokens.
 	// Empty means /var/lib/lightstack; the chart sets it from realMode.hostStoragePath.
-	StatePath string         `yaml:"state_path"`
-	Database  DatabaseConfig `yaml:"database"`
-	Compute   ComputeConfig  `yaml:"compute"`
-	Keystone  KeystoneConfig `yaml:"keystone"`
-	Nova      NovaConfig     `yaml:"nova"`
-	Neutron   NeutronConfig  `yaml:"neutron"`
-	Cinder    CinderConfig   `yaml:"cinder"`
-	Glance    GlanceConfig   `yaml:"glance"`
-	Metadata  MetadataConfig `yaml:"metadata"`
-	Logging   LoggingConfig  `yaml:"logging"`
-	Cache     CacheConfig    `yaml:"cache"`
-	Server    ServerConfig   `yaml:"server"`
+	StatePath string `yaml:"state_path"`
+	// APIVersion selects the OpenStack release the APIs present: "actual" (the newest stable
+	// release, the default) or "previous" (the one before it). LIGHTSTACK_API_VERSION overrides it.
+	// LoadConfig leaves it "actual" or "previous", never empty (SPEC-036, internal/apiversion).
+	APIVersion string `yaml:"api_version"`
+	// Release is the version-table entry APIVersion selects, set by LoadConfig.
+	Release  apiversion.Release `yaml:"-"`
+	Database DatabaseConfig     `yaml:"database"`
+	Compute  ComputeConfig      `yaml:"compute"`
+	Keystone KeystoneConfig     `yaml:"keystone"`
+	Nova     NovaConfig         `yaml:"nova"`
+	Neutron  NeutronConfig      `yaml:"neutron"`
+	Cinder   CinderConfig       `yaml:"cinder"`
+	Glance   GlanceConfig       `yaml:"glance"`
+	Metadata MetadataConfig     `yaml:"metadata"`
+	Logging  LoggingConfig      `yaml:"logging"`
+	Cache    CacheConfig        `yaml:"cache"`
+	Server   ServerConfig       `yaml:"server"`
 }
 
 type ServerConfig struct {
@@ -291,6 +298,9 @@ func LoadConfig(path string) (*Config, error) {
 	}
 
 	// Environment variable overrides
+	if v := os.Getenv("LIGHTSTACK_API_VERSION"); v != "" {
+		cfg.APIVersion = v
+	}
 	if dbURL := os.Getenv("LIGHTSTACK_DB_URL"); dbURL != "" {
 		cfg.Database.URL = dbURL
 	}
@@ -367,6 +377,15 @@ func LoadConfig(path string) (*Config, error) {
 	if err := validateConsoleProxyBaseURL(cfg.Nova.ConsoleProxyBaseURL); err != nil {
 		return nil, err
 	}
+	// After the overrides, so a bad file value under a good LIGHTSTACK_API_VERSION never takes effect.
+	// Refused before anything opens: every entry point loads its configuration here (SPEC-036 FR-003).
+	if cfg.APIVersion == "" {
+		cfg.APIVersion = apiversion.Actual
+	}
+	if cfg.Release, err = apiversion.Select(cfg.APIVersion); err != nil {
+		return nil, err
+	}
+
 	statePath, err := resolveStatePath(cfg.StatePath)
 	if err != nil {
 		return nil, err

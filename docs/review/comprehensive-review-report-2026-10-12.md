@@ -4,6 +4,13 @@
 **Scope**: all of `internal/`, `pkg/`, `cmd/`, `charts/`, CI, release/deployment readiness
 **Companion**: documentation audit applied the same day (README/CLAUDE/STATUS corrections)
 
+> **Historical snapshot.** The findings and release verdict below apply to `e909227`,
+> not current main. In particular, the token-revocation no-op described in S1 was replaced
+> by database-backed revocation in [PR #141](https://github.com/cobaltcore-dev/lightstack/pull/141)
+> (SPEC-037); the other parts of S1 and the other findings have not all been revalidated here.
+> Migrations now start at the backend-specific `001` baseline, and PostgreSQL 19 is the
+> current deployment minimum. Do not use this report as a live release-blocker list.
+
 ---
 
 ## Executive Summary

@@ -12,7 +12,7 @@ Automated deployment scripts for Lightstack installation.
 - ✅ Checks hardware requirements (CPU, RAM, disk, virtualization support)
 - ✅ Installs KVM/libvirt hypervisor
 - ✅ Configures network bridge for external connectivity
-- ✅ Installs PostgreSQL 18 database
+- ✅ Installs PostgreSQL 19 database
 - ✅ Installs Docker and Docker Compose
 - ✅ Clones and builds Lightstack from source
 - ✅ Creates optimized configuration file
@@ -231,7 +231,7 @@ netplan apply
 **Purpose**: One-command turnkey deployment of Lightstack + Horizon + KVM on a dedicated host
 
 Deploys all 5 core services in real KVM mode, the Horizon dashboard (Flamingo 2025.2) with noVNC,
-PostgreSQL 18, and a `br-ext` network bridge for VM external connectivity. Configuration comes
+PostgreSQL 19, and a `br-ext` network bridge for VM external connectivity. Configuration comes
 entirely from the environment (`LIGHTSTACK_HOST_IP`, `LIGHTSTACK_NETWORK_IFACE`,
 `LIGHTSTACK_GATEWAY`, …) — there are no host-specific defaults.
 
@@ -258,4 +258,4 @@ Ideas under consideration — these scripts do **not** exist yet:
 
 ---
 
-**Last Updated**: October 12, 2026
+**Last Updated**: December 21, 2026

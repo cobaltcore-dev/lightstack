@@ -44,3 +44,17 @@ func existsOr404(c *gin.Context, err error, exists bool, resource, id string) bo
 	}
 	return false
 }
+
+// The existence lookups rowExistsOr404 runs, one per identity resource that needs one.
+const (
+	userExistsQuery   = "SELECT EXISTS(SELECT 1 FROM users WHERE id = $1)"
+	domainExistsQuery = "SELECT EXISTS(SELECT 1 FROM domains WHERE id = $1)"
+)
+
+// rowExistsOr404 runs query, an EXISTS lookup of id, and answers as existsOr404 does: 500 when the
+// lookup fails, the Keystone-verbatim 404 when no row matched. It reports whether it answered.
+func (svc *Service) rowExistsOr404(c *gin.Context, query, resource, id string) bool {
+	var exists bool
+	err := svc.pool.QueryRow(c.Request.Context(), query, id).Scan(&exists)
+	return existsOr404(c, err, exists, resource, id)
+}

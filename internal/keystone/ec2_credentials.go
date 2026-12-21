@@ -52,11 +52,12 @@ func ec2CredentialView(userID, tenantID, access, secret string) gin.H {
 // API returns the secret, so every handler must be owner-or-admin only — otherwise any
 // authenticated tenant could read or mint another user's S3 credential and reach that
 // tenant's RGW namespace (SPEC-014 FR-007; mirrors the self-or-admin check in
-// ChangePassword). The management group's canonicalization middleware puts valid ids
-// in canonical form so the caller's queries match on SQLite's text ids.
+// ChangePassword). Application credentials and user tokens use it too, so its 403 names
+// none of them (SPEC-037 R7). The management group's canonicalization middleware puts valid
+// ids in canonical form so the caller's queries match on SQLite's text ids.
 func denyIfNotSelfOrAdmin(c *gin.Context, userID string) (string, bool) {
 	if !sameUser(c.GetString("user_id"), userID) && !common.HasRole(c, common.RoleAdmin) {
-		common.SendError(c, common.NewForbiddenError("cannot manage another user's EC2 credentials"))
+		common.SendError(c, common.NewForbiddenError("cannot manage another user's resources"))
 		return "", true
 	}
 	// Authorization passed; the path id must still be a well-formed user id or no

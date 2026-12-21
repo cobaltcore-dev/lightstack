@@ -159,7 +159,7 @@ func TestNodeCallToken(t *testing.T) {
 		auth := keystone.NewAuthService(testPool, string(testNodeSecret), time.Hour)
 		engine := gin.New()
 		engine.Use(middleware.AuthMiddleware(auth))
-		NewService(testPool, "stub", nil).RegisterRoutes(&engine.RouterGroup)
+		NewService(testPool, testRelease, "stub", nil).RegisterRoutes(&engine.RouterGroup)
 		req := httptest.NewRequest(http.MethodGet, "/v2.0/networks", nil)
 		req.Header.Set("X-Auth-Token", signNodeToken(t, goodToken(node, nil)))
 		w := httptest.NewRecorder()

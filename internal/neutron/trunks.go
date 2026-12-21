@@ -100,7 +100,7 @@ func trunkPort(ctx context.Context, q subnetQuerier, portID string, caller calle
 		return "", common.NewBadRequestError("invalid port_id")
 	}
 	var id string
-	err := q.QueryRow(ctx, "SELECT id::text FROM ports WHERE id::text = $1 AND "+ownerOrAdmin("project_id", "$2", "$3"),
+	err := q.QueryRow(ctx, "SELECT id::text FROM ports WHERE id::text = $1 AND "+common.OwnerOrAdmin("project_id", "$2", "$3"),
 		portID, caller.project, caller.admin).Scan(&id)
 	if errors.Is(err, database.ErrNoRows) {
 		return "", common.NewNotFoundError("port")
@@ -185,7 +185,7 @@ func (svc *Service) GetTrunk(c *gin.Context) {
 	err := svc.pool.QueryRow(c.Request.Context(), `
 		SELECT id, name, description, project_id, port_id, admin_state_up, status, created_at, updated_at
 		FROM trunks
-		WHERE id = $1 AND `+ownerOrAdmin("project_id", "$2", "$3")+`
+		WHERE id = $1 AND `+common.OwnerOrAdmin("project_id", "$2", "$3")+`
 	`, trunkID, projectID, isAdmin(c)).Scan(&id, &name, &description, &projectIDStr, &portID, &adminStateUp, &status, &createdAt, &updatedAt)
 
 	if err != nil {
@@ -254,7 +254,7 @@ func (svc *Service) UpdateTrunk(c *gin.Context) {
 	// Verify trunk exists
 	var exists bool
 	err := svc.pool.QueryRow(c.Request.Context(),
-		"SELECT EXISTS(SELECT 1 FROM trunks WHERE id = $1 AND "+ownerOrAdmin("project_id", "$2", "$3")+")",
+		"SELECT EXISTS(SELECT 1 FROM trunks WHERE id = $1 AND "+common.OwnerOrAdmin("project_id", "$2", "$3")+")",
 		trunkID, projectID, isAdmin(c),
 	).Scan(&exists)
 
@@ -282,7 +282,7 @@ func (svc *Service) UpdateTrunk(c *gin.Context) {
 		u.Set("updated_at", time.Now())
 
 		query := "UPDATE trunks SET " + u.Assignments() +
-			" WHERE id = " + u.Arg(trunkID) + " AND " + ownerOrAdmin("project_id", u.Arg(projectID), u.Arg(isAdmin(c)))
+			" WHERE id = " + u.Arg(trunkID) + " AND " + common.OwnerOrAdmin("project_id", u.Arg(projectID), u.Arg(isAdmin(c)))
 
 		_, err = svc.pool.Exec(c.Request.Context(), query, u.Args()...)
 		if err != nil {
@@ -302,7 +302,7 @@ func (svc *Service) UpdateTrunk(c *gin.Context) {
 	err = svc.pool.QueryRow(c.Request.Context(), `
 		SELECT id, name, description, project_id, port_id, admin_state_up, status, created_at, updated_at
 		FROM trunks
-		WHERE id = $1 AND `+ownerOrAdmin("project_id", "$2", "$3")+`
+		WHERE id = $1 AND `+common.OwnerOrAdmin("project_id", "$2", "$3")+`
 	`, trunkID, projectID, isAdmin(c)).Scan(&id, &name, &description, &projectIDStr, &portID, &adminStateUp, &status, &createdAt, &updatedAt)
 
 	if err != nil {
@@ -361,7 +361,7 @@ func (svc *Service) DeleteTrunk(c *gin.Context) {
 	projectID := c.GetString("project_id")
 
 	result, err := svc.pool.Exec(c.Request.Context(),
-		"DELETE FROM trunks WHERE id = $1 AND "+ownerOrAdmin("project_id", "$2", "$3"),
+		"DELETE FROM trunks WHERE id = $1 AND "+common.OwnerOrAdmin("project_id", "$2", "$3"),
 		trunkID, projectID, isAdmin(c),
 	)
 
@@ -401,7 +401,7 @@ func (svc *Service) AddSubports(c *gin.Context) {
 	// Verify trunk exists
 	var exists bool
 	err := svc.pool.QueryRow(c.Request.Context(),
-		"SELECT EXISTS(SELECT 1 FROM trunks WHERE id = $1 AND "+ownerOrAdmin("project_id", "$2", "$3")+")",
+		"SELECT EXISTS(SELECT 1 FROM trunks WHERE id = $1 AND "+common.OwnerOrAdmin("project_id", "$2", "$3")+")",
 		trunkID, projectID, isAdmin(c),
 	).Scan(&exists)
 
@@ -449,7 +449,7 @@ func (svc *Service) AddSubports(c *gin.Context) {
 	err = svc.pool.QueryRow(c.Request.Context(), `
 		SELECT id, name, description, project_id, port_id, admin_state_up, status, created_at, updated_at
 		FROM trunks
-		WHERE id = $1 AND `+ownerOrAdmin("project_id", "$2", "$3")+`
+		WHERE id = $1 AND `+common.OwnerOrAdmin("project_id", "$2", "$3")+`
 	`, trunkID, projectID, isAdmin(c)).Scan(&id, &name, &description, &projectIDStr, &portID, &adminStateUp, &status, &createdAt, &updatedAt)
 
 	if err != nil {
@@ -521,7 +521,7 @@ func (svc *Service) RemoveSubports(c *gin.Context) {
 	// Verify trunk exists
 	var exists bool
 	err := svc.pool.QueryRow(c.Request.Context(),
-		"SELECT EXISTS(SELECT 1 FROM trunks WHERE id = $1 AND "+ownerOrAdmin("project_id", "$2", "$3")+")",
+		"SELECT EXISTS(SELECT 1 FROM trunks WHERE id = $1 AND "+common.OwnerOrAdmin("project_id", "$2", "$3")+")",
 		trunkID, projectID, isAdmin(c),
 	).Scan(&exists)
 
@@ -560,7 +560,7 @@ func (svc *Service) RemoveSubports(c *gin.Context) {
 	err = svc.pool.QueryRow(c.Request.Context(), `
 		SELECT id, name, description, project_id, port_id, admin_state_up, status, created_at, updated_at
 		FROM trunks
-		WHERE id = $1 AND `+ownerOrAdmin("project_id", "$2", "$3")+`
+		WHERE id = $1 AND `+common.OwnerOrAdmin("project_id", "$2", "$3")+`
 	`, trunkID, projectID, isAdmin(c)).Scan(&id, &name, &description, &projectIDStr, &portID, &adminStateUp, &status, &createdAt, &updatedAt)
 
 	if err != nil {

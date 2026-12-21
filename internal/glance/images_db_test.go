@@ -52,7 +52,7 @@ func newGlanceTestRouter(t *testing.T) *gin.Engine {
 
 func newGlanceTestService(t *testing.T) *Service {
 	t.Helper()
-	svc, err := NewService(testPool, "stub", "", "", storage.S3Options{}, nil)
+	svc, err := NewService(testPool, testRelease, "stub", "", "", storage.S3Options{}, nil)
 	if err != nil {
 		t.Fatalf("NewService: %v", err)
 	}

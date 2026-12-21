@@ -45,7 +45,7 @@ docker exec -it lightstack-postgres psql -U lightstack       # Database
 
 # Lightstack CLI subcommands (binary on the host, or /app/lightstack in the container)
 lightstack healthcheck --ready                        # Health probe (--live for liveness)
-lightstack cleanup --dry-run                          # Preview cleanup of orphaned state
+lightstack cleanup --dry-run                          # Preview destructive release teardown; deletes nothing
 lightstack console-tokens list                        # noVNC console tokens (also: purge)
 ```
 
@@ -59,7 +59,7 @@ lightstack console-tokens list                        # noVNC console tokens (al
 | Neutron | 9696 | http://localhost:9696/ |
 | Cinder | 8776 | http://localhost:8776/ |
 | Glance | 9292 | http://localhost:9292/ |
-| Placement (stub) | 8778 | in-process only — not published by the compose stacks |
+| Placement (stub) | 8778 | http://localhost:8778/ in the plain stack; not published by the Horizon stack |
 | Metadata | 8775 | http://localhost:8775/ |
 | noVNC console | — | not in the compose stacks; the proxy is chart/real-mode only (`console-tokens` manages its tokens) |
 | PostgreSQL | 5432 | localhost:5432 |

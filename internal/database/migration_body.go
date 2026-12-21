@@ -61,6 +61,17 @@ func renderDown(header string, version uint64, body []byte) []byte {
 	return b.Bytes()
 }
 
+// headerFor is the header of an assembled or frozen migration: the marker itself when one of its
+// fragments asked for foreign keys off — a marked migration's first line is the marker, as a
+// numbered marked file's is — and header otherwise. The kind of a migration comes from its file
+// name, so nothing reads the header's text.
+func headerFor(header string, marked bool) string {
+	if marked {
+		return strings.TrimPrefix(foreignKeysOffMarker, "-- ")
+	}
+	return header
+}
+
 // writeBody writes body and, when it does not end with one, a newline, so whatever follows starts
 // on its own line. renderUp and renderDown add it after the checksummed BODY; between fragments it
 // is part of the BODY (fragmentBody).

@@ -18,7 +18,7 @@ plus a Placement stub and the EC2 metadata service) in one binary or one contain
 | **E. Single node with real KVM** | Production demo / POC with real VMs | 15–20 min | [SINGLE_NODE_DEPLOYMENT.md](SINGLE_NODE_DEPLOYMENT.md) |
 
 All paths default to **stub mode** (unless stated otherwise): resources are tracked in
-PostgreSQL, no real VMs/networks are created. Stub mode is safe on any OS, including
+the configured PostgreSQL or SQLite database, and no real VMs/networks are created. Stub mode is safe on any OS, including
 macOS and non-Linux hosts. See [NETWORKING_MODES.md](NETWORKING_MODES.md) and
 [STORAGE_MODES.md](STORAGE_MODES.md) for real-mode configuration.
 
@@ -27,7 +27,7 @@ macOS and non-Linux hosts. See [NETWORKING_MODES.md](NETWORKING_MODES.md) and
 ## Prerequisites
 
 - **Docker** (with Compose v2) — for paths A and B
-- **Go 1.27+** — for path C only
+- **Go 1.27.3+** — for path C only
 - **OpenStack CLI** (optional but recommended):
 
 ```bash
@@ -66,8 +66,12 @@ lightstack           Up (healthy)
 lightstack-postgres  Up (healthy)
 ```
 
-- `postgres:18.7-alpine` — state database
+- `postgres:19.0-alpine` — state database
 - `lightstack` — all services in one container (built from `build/package/Dockerfile`)
+
+If reusing a database volume created by PostgreSQL 18 or an older Lightstack, follow
+[UPGRADING.md](UPGRADING.md) first. PostgreSQL 19 cannot open an older major-version data
+directory, and the migration squash requires a fresh database; back up before recreating it.
 
 Caching is configured only through the `cache:` block in `lightstack.yaml`; the bundled
 stack starts no cache container, so leave it disabled or point the block at a cache server
@@ -127,6 +131,7 @@ Adds the OpenStack Horizon web UI (Flamingo 2025.2). This compose file **require
 secret before it will start; the admin password is the shipped `secret`:
 
 ```bash
+git clone https://github.com/cobaltcore-dev/lightstack.git
 cd lightstack
 export LIGHTSTACK_JWT_SECRET="$(openssl rand -base64 32)"
 docker compose -f deployments/docker-compose-horizon.yml up -d
@@ -154,7 +159,7 @@ Details: [UNIFIED_DEPLOYMENT.md](UNIFIED_DEPLOYMENT.md) ·
 git clone https://github.com/cobaltcore-dev/lightstack.git
 cd lightstack
 
-# Start PostgreSQL (18) and apply migrations
+# Start PostgreSQL (the image configured by Makefile) and apply migrations
 make db-up
 make migrate   # runs lightstack-migrate via `go run` — no external CLI needed;
                # make run also auto-applies at startup
@@ -186,22 +191,33 @@ For development with hot reload: `make dev`. Full build/test/lint commands:
 ## Path D — Helm chart (Kubernetes)
 
 The chart lives in [`charts/lightstack`](../charts/lightstack/README.md). It requires a
-container image you supply (there is no default by design):
+container image you supply. Run from the cloned repository root; build and push an image
+to a registry your cluster can pull, replacing the example repository below with yours:
 
 ```bash
+export LIGHTSTACK_IMAGE_REPOSITORY=registry.example.com/your-team/lightstack
+export LIGHTSTACK_IMAGE_TAG=dev
+export LIGHTSTACK_HELM_ADMIN_PASSWORD="$(openssl rand -base64 16)"
+export LIGHTSTACK_HELM_JWT_SECRET="$(openssl rand -base64 32)"
+docker build -t "$LIGHTSTACK_IMAGE_REPOSITORY:$LIGHTSTACK_IMAGE_TAG" \
+  -f build/package/Dockerfile .
+docker push "$LIGHTSTACK_IMAGE_REPOSITORY:$LIGHTSTACK_IMAGE_TAG"
+
 helm install lightstack ./charts/lightstack \
-  --set image.repository=<your-registry>/lightstack \
-  --set image.tag=<tag> \
+  --set-string image.repository="$LIGHTSTACK_IMAGE_REPOSITORY" \
+  --set-string image.tag="$LIGHTSTACK_IMAGE_TAG" \
   --set database.url="postgres://user:pass@host:5432/lightstack?sslmode=disable" \
-  --set secrets.adminPassword=$(openssl rand -base64 16) \
-  --set secrets.jwtSecret=$(openssl rand -base64 32)
+  --set-string secrets.adminPassword="$LIGHTSTACK_HELM_ADMIN_PASSWORD" \
+  --set-string secrets.jwtSecret="$LIGHTSTACK_HELM_JWT_SECRET"
 ```
 
 > The chart fails fast at install time if `database.url`, `secrets.jwtSecret` or
 > `secrets.adminPassword` are missing — there are no insecure defaults. This stub-mode
 > stack has no console proxy; the noVNC proxy is deployed by the chart in real mode.
 
-The chart runs readiness/liveness probes, drain handling and (optional) host-state
+Use your PostgreSQL 19 endpoint in `database.url`, and retain
+`LIGHTSTACK_HELM_ADMIN_PASSWORD` for the admin login. Build the image for your nodes'
+architecture. The chart runs readiness/liveness probes, drain handling and (optional) host-state
 teardown jobs. See [KUBERNETES_DEPLOYMENT.md](KUBERNETES_DEPLOYMENT.md) and the
 [chart README](../charts/lightstack/README.md).
 
@@ -234,6 +250,7 @@ All install paths seed the same admin identity (`admin`, project `default`, doma
   starts and serves with it, so change `keystone.admin_password` before exposing it.
   The single-node script generates the JWT secret (and a PostgreSQL password when none is
   entered); the admin password it writes to `/root/.lightstack-env` is `secret`.
+- **Path C (source):** `admin` / `secret` from the shipped development config.
 - **Path D (Helm):** `admin` / `secrets.adminPassword` — a required chart value; the chart
   refuses to render without it.
 
@@ -253,7 +270,7 @@ All install paths seed the same admin identity (`admin`, project `default`, doma
 | `The resource could not be found` (404) on auth | Wrong `OS_AUTH_URL` path — it must end in `/v3`. |
 | Authentication fails | Domain names are case-sensitive: `OS_USER_DOMAIN_NAME=Default`. |
 | Compose build fails | Run from the repo root with `-f deployments/docker-compose.yml`. |
-| Port already in use | Something else holds 35357/8774/9696/8776/9292/8775 (plus 5432 for the stack's postgres) — stop it or edit the port mapping. |
+| Port already in use | Something else holds 35357/8774/9696/8776/9292/8778/8775 (plus 5432 for the stack's postgres) — stop it or edit the port mapping. |
 
 More: [TROUBLESHOOTING.md](TROUBLESHOOTING.md)
 

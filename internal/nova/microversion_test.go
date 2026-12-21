@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/cobaltcore-dev/lightstack/internal/apiversion"
+	"github.com/cobaltcore-dev/lightstack/internal/apiversion/apiversiontest"
 	"github.com/gin-gonic/gin"
 )
 
@@ -19,13 +21,31 @@ import (
 // proves nothing about a gate. That divergence is recorded as entry 2 in the
 // constitution's Known Divergences register.
 
-func mvCtx(header, value string) *gin.Context {
+// negotiated runs the negotiation middleware of a service built with rel over a request carrying
+// headers, and returns the context the handlers would see. The gates read the version the
+// middleware resolved, so every gate test goes through it (SPEC-036 R6).
+func negotiated(t *testing.T, rel apiversion.Release, headers map[string]string) *gin.Context {
+	t.Helper()
+	gin.SetMode(gin.TestMode)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest("GET", "/v2.1/servers", nil)
-	if header != "" {
-		c.Request.Header.Set(header, value)
+	for k, v := range headers {
+		c.Request.Header.Set(k, v)
+	}
+	NewService(nil, rel, "", "stub", nil).microversionMiddleware()(c)
+	if c.IsAborted() {
+		t.Fatalf("headers %v were refused; a gate test negotiates inside the range", headers)
 	}
 	return c
+}
+
+// mvCtx is negotiated for one header on the actual entry ("" for none).
+func mvCtx(t *testing.T, header, value string) *gin.Context {
+	t.Helper()
+	if header == "" {
+		return negotiated(t, testRelease, nil)
+	}
+	return negotiated(t, testRelease, map[string]string{header: value})
 }
 
 // TestRequestedMicroversionParsing is T100: header precedence and the `latest` keyword.
@@ -33,7 +53,7 @@ func mvCtx(header, value string) *gin.Context {
 func TestRequestedMicroversionParsing(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	maxVersion := microversion{2, 90}
+	maxVersion := testRelease.Compute.Max
 
 	for _, tc := range []struct {
 		name   string
@@ -41,28 +61,28 @@ func TestRequestedMicroversionParsing(t *testing.T) {
 		value  string
 		want   microversion
 	}{
-		{"service-qualified form", "OpenStack-API-Version", "compute 2.21", microversion{2, 21}},
-		{"nova-specific form", "X-OpenStack-Nova-API-Version", "2.21", microversion{2, 21}},
+		{"service-qualified form", "OpenStack-API-Version", "compute 2.21", microversion{Major: 2, Minor: 21}},
+		{"nova-specific form", "X-OpenStack-Nova-API-Version", "2.21", microversion{Major: 2, Minor: 21}},
 		{"latest resolves to the maximum", "OpenStack-API-Version", "compute latest", maxVersion},
 		{"no header resolves to the maximum", "", "", maxVersion},
 		{"unparseable is treated as no negotiation", "OpenStack-API-Version", "compute banana", maxVersion},
 		// A single-digit minor is its own version, not a fraction: 2.9 is minor 9, and it
 		// must NOT come back as the 2.90 maximum.
-		{"single-digit minor is minor 9", "OpenStack-API-Version", "compute 2.9", microversion{2, 9}},
+		{"single-digit minor is minor 9", "OpenStack-API-Version", "compute 2.9", microversion{Major: 2, Minor: 9}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := requestedMicroversion(mvCtx(tc.header, tc.value)); got != tc.want {
+			if got := requestedMicroversion(mvCtx(t, tc.header, tc.value)); got != tc.want {
 				t.Errorf("requestedMicroversion = %v; want %v", got, tc.want)
 			}
 		})
 	}
 
 	// Both headers present: the service-qualified one wins, as upstream specifies.
-	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	c.Request = httptest.NewRequest("GET", "/v2.1/servers", nil)
-	c.Request.Header.Set("OpenStack-API-Version", "compute 2.30")
-	c.Request.Header.Set("X-OpenStack-Nova-API-Version", "2.10")
-	if got := requestedMicroversion(c); got != (microversion{2, 30}) {
+	c := negotiated(t, testRelease, map[string]string{
+		"OpenStack-API-Version":        "compute 2.30",
+		"X-OpenStack-Nova-API-Version": "2.10",
+	})
+	if got := requestedMicroversion(c); got != (microversion{Major: 2, Minor: 30}) {
 		t.Errorf("with both headers requestedMicroversion = %v; want 2.30 — OpenStack-API-Version takes precedence", got)
 	}
 }
@@ -82,7 +102,7 @@ func TestMicroversionOutOfRangeRefused(t *testing.T) {
 			t.Errorf("%s: code=%d body=%s; want 406", v, code, body)
 		}
 		// Upstream's message names the range, which is what lets a client negotiate down.
-		if !strings.Contains(body, novaMinVersion) || !strings.Contains(body, novaCurrentVersion) {
+		if !strings.Contains(body, testRelease.Compute.Min.String()) || !strings.Contains(body, testRelease.Compute.Max.String()) {
 			t.Errorf("%s: body=%s; the refusal must name the supported range", v, body)
 		}
 	}
@@ -126,7 +146,7 @@ func TestMicroversionAppliedVersionReported(t *testing.T) {
 	for _, tc := range []struct{ negotiated, want string }{
 		{"compute 2.21", "compute 2.21"},
 		{"compute 2.1", "compute 2.1"},
-		{"compute latest", "compute " + novaCurrentVersion},
+		{"compute latest", "compute " + testRelease.Compute.Max.String()},
 	} {
 		req := httptest.NewRequest(http.MethodGet, "/v2.1/servers", nil)
 		for k, v := range testAuthHdr(seededProjectID, seededUserID) {
@@ -163,9 +183,9 @@ func TestMicroversionNoHeaderUnchanged(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("no header: code=%d body=%s; want 200", w.Code, w.Body.String())
 	}
-	if got := w.Header().Get("OpenStack-API-Version"); got != "compute "+novaCurrentVersion {
+	if got := w.Header().Get("OpenStack-API-Version"); got != "compute "+testRelease.Compute.Max.String() {
 		t.Errorf("no header: response version = %q; want the maximum %q (FR-040a, upstream would assume the minimum)",
-			got, "compute "+novaCurrentVersion)
+			got, "compute "+testRelease.Compute.Max.String())
 	}
 }
 
@@ -177,16 +197,16 @@ func TestMicroversionNoHeaderUnchanged(t *testing.T) {
 func TestCreateImageGatedAt245(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
-	if wantsCreateImageIDInBody(mvCtx("OpenStack-API-Version", "compute 2.45")) != true {
+	if wantsCreateImageIDInBody(mvCtx(t, "OpenStack-API-Version", "compute 2.45")) != true {
 		t.Error("at 2.45 the image_id body must be served")
 	}
-	if wantsCreateImageIDInBody(mvCtx("OpenStack-API-Version", "compute 2.44")) != false {
+	if wantsCreateImageIDInBody(mvCtx(t, "OpenStack-API-Version", "compute 2.44")) != false {
 		t.Error("at 2.44 the image_id body must NOT be served — upstream identifies the image by Location alone")
 	}
-	if wantsCreateImageIDInBody(mvCtx("OpenStack-API-Version", "compute 2.90")) != true {
+	if wantsCreateImageIDInBody(mvCtx(t, "OpenStack-API-Version", "compute 2.90")) != true {
 		t.Error("at the maximum the image_id body must be served")
 	}
-	if wantsCreateImageIDInBody(mvCtx("", "")) != true {
+	if wantsCreateImageIDInBody(mvCtx(t, "", "")) != true {
 		t.Error("with no header the maximum applies, so the body must be served (FR-040a)")
 	}
 }
@@ -211,10 +231,10 @@ func TestCreateImageActionsBothGated(t *testing.T) {
 	}
 
 	// Both read the same gate, so one helper is the whole contract.
-	if !wantsCreateImageIDInBody(mvCtx("OpenStack-API-Version", "compute 2.45")) {
+	if !wantsCreateImageIDInBody(mvCtx(t, "OpenStack-API-Version", "compute 2.45")) {
 		t.Error("at 2.45 the image_id body must be served")
 	}
-	if wantsCreateImageIDInBody(mvCtx("OpenStack-API-Version", "compute 2.44")) {
+	if wantsCreateImageIDInBody(mvCtx(t, "OpenStack-API-Version", "compute 2.44")) {
 		t.Error("at 2.44 it must not be")
 	}
 }
@@ -256,7 +276,7 @@ func TestMicroversionOrderingIsNotFloat(t *testing.T) {
 		{"2.90", true, true},
 	} {
 		t.Run(tc.negotiated, func(t *testing.T) {
-			c := mvCtx("OpenStack-API-Version", "compute "+tc.negotiated)
+			c := mvCtx(t, "OpenStack-API-Version", "compute "+tc.negotiated)
 			if got := wantsDeletedInstanceActions(c); got != tc.deletedActions {
 				t.Errorf("negotiated %s: wantsDeletedInstanceActions = %v; want %v (gate is version 2.21)",
 					tc.negotiated, got, tc.deletedActions)
@@ -291,13 +311,49 @@ func TestMicroversionRangeCheckIsNotFloat(t *testing.T) {
 		{"1.99", true},
 	} {
 		t.Run(tc.negotiated, func(t *testing.T) {
-			msg, out := negotiatedVersionOutOfRange(mvCtx("OpenStack-API-Version", "compute "+tc.negotiated))
-			if out != tc.outOfRange {
-				t.Errorf("negotiated %s: outOfRange = %v; want %v", tc.negotiated, out, tc.outOfRange)
+			w := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(w)
+			c.Request = httptest.NewRequest("GET", "/v2.1/servers", nil)
+			c.Request.Header.Set("OpenStack-API-Version", "compute "+tc.negotiated)
+			NewService(nil, testRelease, "", "stub", nil).microversionMiddleware()(c)
+			if out := c.IsAborted(); out != tc.outOfRange {
+				t.Errorf("negotiated %s: refused = %v; want %v", tc.negotiated, out, tc.outOfRange)
 			}
-			if out && (!strings.Contains(msg, novaMinVersion) || !strings.Contains(msg, novaCurrentVersion)) {
+			msg := w.Body.String()
+			if tc.outOfRange && (!strings.Contains(msg, testRelease.Compute.Min.String()) || !strings.Contains(msg, testRelease.Compute.Max.String())) {
 				t.Errorf("negotiated %s: refusal %q must name the supported range", tc.negotiated, msg)
 			}
 		})
+	}
+}
+
+// TestGatesClosedWithoutNegotiation pins SPEC-036 R6: a handler reached without the middleware (only
+// possible in a test) sees the zero microversion, so every gate is closed. No negotiation means no
+// gated behaviour, never more than was asked for.
+func TestGatesClosedWithoutNegotiation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("GET", "/v2.1/servers", nil)
+	if got := requestedMicroversion(c); got != (microversion{}) {
+		t.Errorf("requestedMicroversion without the middleware = %v; want the zero version", got)
+	}
+	if wantsDeletedInstanceActions(c) || wantsCreateImageIDInBody(c) {
+		t.Error("a gate opened without negotiation")
+	}
+}
+
+// TestGatesFollowTheSelectedMaximum pins SPEC-036 FR-010: a request that does not negotiate is
+// answered at the selected entry's maximum, not a constant. The synthetic entry ends at 2.50, so
+// the 2.45 gate opens and the 2.75 one stays closed.
+func TestGatesFollowTheSelectedMaximum(t *testing.T) {
+	c := negotiated(t, apiversiontest.Synthetic(), nil)
+	if got, want := requestedMicroversion(c), (microversion{Major: 2, Minor: 50}); got != want {
+		t.Errorf("no header under the synthetic entry: requestedMicroversion = %v; want %v", got, want)
+	}
+	if !wantsCreateImageIDInBody(c) {
+		t.Error("the 2.45 gate is closed at 2.50")
+	}
+	if requestedMicroversion(c).AtLeast(microversionStrictQuery) {
+		t.Error("the 2.75 gate is open at 2.50")
 	}
 }

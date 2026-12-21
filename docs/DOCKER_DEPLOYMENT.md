@@ -78,7 +78,7 @@ cd lightstack
 ```yaml
 services:
   postgres:
-    image: postgres:18.7-alpine
+    image: postgres:19.0-alpine
     container_name: lightstack-postgres
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-lightstack}
@@ -158,8 +158,8 @@ docker compose -f deployments/docker-compose.yml ps
 **Expected output:**
 ```
 NAME                  IMAGE                    COMMAND                  SERVICE     STATUS
-lightstack            lightstack               "/bin/sh -c '/app/o3…"   lightstack  Up (healthy)
-lightstack-postgres   postgres:18.7-alpine     "docker-entrypoint.s…"   postgres    Up (healthy)
+lightstack            lightstack               "/bin/sh -c '/app/li…"   lightstack  Up (healthy)
+lightstack-postgres   postgres:19.0-alpine     "docker-entrypoint.s…"   postgres    Up (healthy)
 ```
 
 ```bash
@@ -223,7 +223,7 @@ All should return JSON with version information.
 │  ┌───────────────┴───────────────────────┐     │
 │  │  lightstack-postgres Container                │     │
 │  │  ┌──────────────────────────────────┐ │     │
-│  │  │  PostgreSQL 18.7                  │ │     │
+│  │  │  PostgreSQL 19                  │ │     │
 │  │  │  Database: lightstack            │ │     │
 │  │  │  Volume: postgres_data           │ │     │
 │  │  └──────────────────────────────────┘ │     │
@@ -264,7 +264,7 @@ Contains:
 
 > ⚠️ **Volume migration required when upgrading an existing deployment.** The
 > Postgres data-volume mount path changed from `/var/lib/postgresql/data` to
-> `/var/lib/postgresql` (Postgres 18+ stores its data in a versioned
+> `/var/lib/postgresql` (Postgres 19+ stores its data in a versioned
 > subdirectory such as `18/docker/`, so the volume must be mounted one level
 > up). A pre-existing named volume that was mounted at the old `/data` path
 > will appear **empty** after `docker compose -f deployments/docker-compose.yml down && ... up` — the data is still
@@ -846,7 +846,7 @@ Mount the adjusted file as shown in [Custom Configuration File](#custom-configur
 - ✅ Data persistence
 - ✅ Easy updates (`docker compose -f deployments/docker-compose.yml build && docker compose -f deployments/docker-compose.yml up -d`)
 - ✅ Multi-architecture support (ARM64 + AMD64)
-- ✅ Production-trackable configuration (set real secrets before exposing it — the compose defaults are for evaluation only; see the [review report](review/comprehensive-review-report-2026-10-12.md))
+- ✅ Evaluation configuration; replace the development credentials before exposing services
 
 **Next steps:**
 - [QUICKSTART.md](QUICKSTART.md) - Create your first VM

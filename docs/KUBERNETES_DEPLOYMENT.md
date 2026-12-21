@@ -7,13 +7,15 @@ Lightstack runs as a single binary serving all OpenStack services, making it str
 - Kubernetes 1.28+
 - kubectl configured for your cluster
 - Helm 3.x (for Helm deployment)
-- PostgreSQL 18+ (external or in-cluster)
-- A container image in a registry your cluster can pull. **No image is published yet** — build and push one first:
+- PostgreSQL 19+ (external or in-cluster)
+- A container image in a registry your cluster can pull. Supply your own image by building and pushing it:
   ```bash
-  docker build -t <registry>/lightstack:<tag> -f build/package/Dockerfile .
-  docker push <registry>/lightstack:<tag>
+  export LIGHTSTACK_IMAGE_REPOSITORY=registry.example.com/your-team/lightstack
+  export LIGHTSTACK_IMAGE_TAG=dev
+  docker build -t "$LIGHTSTACK_IMAGE_REPOSITORY:$LIGHTSTACK_IMAGE_TAG" -f build/package/Dockerfile .
+  docker push "$LIGHTSTACK_IMAGE_REPOSITORY:$LIGHTSTACK_IMAGE_TAG"
   ```
-  (See [QUICKSTART.md Path D](QUICKSTART.md#path-d--helm-chart-kubernetes) for the containerized flow; once the v0.7.0 release pipeline runs, published images will appear under `ghcr.io/cobaltcore-dev/lightstack`.)
+  (See [QUICKSTART.md Path D](QUICKSTART.md#path-d--helm-chart-kubernetes) for the containerized flow; use your own image repository — installation does not depend on a future release pipeline.)
 
 ## Architecture
 
@@ -29,7 +31,7 @@ Lightstack deploys as a single pod running 7 HTTP listeners on different ports:
 | Placement | 8778 | Allocation (stub) |
 | Metadata | 8775 | EC2-compatible metadata |
 
-All state lives in PostgreSQL. The pod itself is stateless, which makes horizontal scaling and rolling updates straightforward.
+Control-plane records live in the database. Local storage mode also writes image and volume data outside it; persist that data and choose shared backends before scaling across nodes.
 
 ---
 
@@ -253,7 +255,7 @@ spec:
               mountPath: /var/lib/lightstack   # = state_path (default); change both together
           livenessProbe:
             httpGet:
-              path: /v3
+              path: /livez
               port: keystone
             initialDelaySeconds: 30
             periodSeconds: 15
@@ -261,7 +263,7 @@ spec:
             failureThreshold: 3
           readinessProbe:
             httpGet:
-              path: /v3
+              path: /readyz
               port: keystone
             initialDelaySeconds: 10
             periodSeconds: 10
@@ -382,12 +384,15 @@ spec:
 
 ## Health Checks
 
-Both probes hit the same endpoint:
+Use the health endpoints on the Keystone listener (port 35357):
 
-- **Liveness**: `GET /v3` on port 35357 (Keystone version endpoint)
-- **Readiness**: `GET /v3` on port 35357
+- **Liveness**: `GET /livez` checks that the process is up without calling dependencies.
+- **Readiness**: `GET /readyz` checks database reachability, bound listeners and the
+  dependencies required by the selected mode; failures return 503 and remove the pod
+  from load balancing. A database outage does not trigger a liveness restart.
 
-If Keystone responds, the process is up and all seven listeners are running — they share the same binary and start together. A non-200 response or connection failure signals that the pod should be restarted (liveness) or removed from load balancing (readiness).
+`GET /v3` is version discovery and does not prove that dependencies are ready. The
+Helm chart also uses `/readyz` for its startup probe to allow initial setup to finish.
 
 ---
 
@@ -502,7 +507,7 @@ Repeat for each service. This matches the port layout used in the Docker Compose
 
 ## Scaling
 
-Lightstack is stateless — all state lives in PostgreSQL. Scale horizontally by increasing `replicas`:
+For API scaling, persist the database and any local backing files, and configure the multi-node networking/storage requirements in the [chart](../charts/lightstack/README.md). Increasing `replicas` alone does not provide those guarantees:
 
 ```bash
 kubectl scale deployment lightstack -n lightstack --replicas=3
@@ -759,7 +764,7 @@ Use an external, highly available PostgreSQL instance. Options:
 - **Cloud-managed**: AWS RDS, Google Cloud SQL, Azure Database for PostgreSQL
 - **In-cluster operators**: CloudNativePG, Zalando Postgres Operator
 
-Minimum version: PostgreSQL 18.
+Minimum version: PostgreSQL 19.
 
 ### Secrets management
 

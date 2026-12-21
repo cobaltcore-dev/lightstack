@@ -45,7 +45,7 @@ func newEnvelopeRouter() *gin.Engine {
 	r.NoRoute(middleware.NotFoundHandler())
 	r.HandleMethodNotAllowed = true
 	r.NoMethod(middleware.MethodNotAllowedHandler())
-	NewService(testPool, "stub", nil).RegisterRoutes(&r.RouterGroup)
+	NewService(testPool, testRelease, "stub", nil).RegisterRoutes(&r.RouterGroup)
 	return r
 }
 
@@ -247,7 +247,7 @@ func TestNeutronEnvelopeOnPathsThatNeverEnterAHandler(t *testing.T) {
 		r.Use(func(c *gin.Context) {
 			common.AbortWithError(c, common.NewUnauthorizedError("authentication required"))
 		})
-		NewService(testPool, "stub", nil).RegisterRoutes(&r.RouterGroup)
+		NewService(testPool, testRelease, "stub", nil).RegisterRoutes(&r.RouterGroup)
 
 		code, body := doReq(r, http.MethodGet, "/v2.0/networks", nil)
 		if code != http.StatusUnauthorized {

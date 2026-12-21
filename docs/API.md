@@ -77,7 +77,7 @@ curl -X GET http://localhost:35357/v3/auth/tokens \
 ### Token Revocation
 
 ```bash
-# Revoke a token (JWT tokens expire naturally, this is a no-op)
+# Revoke a token (revocation is checked across nodes; see KEYSTONE_AUTH_FLOW.md)
 curl -X DELETE http://localhost:35357/v3/auth/tokens \
   -H "X-Auth-Token: YOUR_TOKEN" \
   -H "X-Subject-Token: TOKEN_TO_REVOKE"

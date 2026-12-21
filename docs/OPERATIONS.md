@@ -35,7 +35,7 @@ This guide covers operational tasks for running Lightstack in production environ
 
 ```bash
 # Docker deployment
-docker compose ps
+docker compose -f deployments/docker-compose.yml ps
 
 # Expected output:
 # NAME           STATUS
@@ -51,13 +51,13 @@ sudo systemctl status postgresql
 
 ```bash
 # Docker
-docker compose logs lightstack --tail=100 --follow
+docker compose -f deployments/docker-compose.yml logs lightstack --tail=100 --follow
 
 # Systemd
 sudo journalctl -u lightstack -f
 
 # Check for errors
-docker compose logs lightstack | grep -i error
+docker compose -f deployments/docker-compose.yml logs lightstack | grep -i error
 ```
 
 ### Resource Usage
@@ -174,16 +174,16 @@ openstack token issue
 
 ```bash
 # Errors
-docker compose logs lightstack | grep -i "ERROR"
+docker compose -f deployments/docker-compose.yml logs lightstack | grep -i "ERROR"
 
 # Authentication failures
-docker compose logs lightstack | grep "authentication failed"
+docker compose -f deployments/docker-compose.yml logs lightstack | grep "authentication failed"
 
 # Database issues
-docker compose logs lightstack | grep "database"
+docker compose -f deployments/docker-compose.yml logs lightstack | grep "database"
 
 # Slow queries (if debug logging enabled)
-docker compose logs lightstack | grep "slow query"
+docker compose -f deployments/docker-compose.yml logs lightstack | grep "slow query"
 ```
 
 ### Alerting Rules
@@ -265,7 +265,7 @@ docker exec lightstack-postgres pg_dump -U lightstack lightstack | gzip > lights
 
 ```bash
 # Stop lightstack (prevent writes during restore)
-docker compose stop lightstack
+docker compose -f deployments/docker-compose.yml stop lightstack
 
 # Restore from backup
 cat lightstack-backup.sql | docker exec -i lightstack-postgres psql -U lightstack lightstack
@@ -274,7 +274,7 @@ cat lightstack-backup.sql | docker exec -i lightstack-postgres psql -U lightstac
 gunzip -c lightstack-backup.sql.gz | docker exec -i lightstack-postgres psql -U lightstack lightstack
 
 # Start lightstack
-docker compose start lightstack
+docker compose -f deployments/docker-compose.yml start lightstack
 ```
 
 ### Configuration Backup
@@ -308,21 +308,21 @@ set -e
 
 # 1. Setup
 cd /opt/lightstack
-docker compose down -v
+docker compose -f deployments/docker-compose.yml down -v
 
 # 2. Restore config (from backup location)
 cp /backups/config/docker-compose.yml deployments/
 cp /backups/config/lightstack.yaml config/
 
 # 3. Start database only
-docker compose up -d postgres
+docker compose -f deployments/docker-compose.yml up -d postgres
 sleep 10
 
 # 4. Restore database
 gunzip -c /backups/lightstack/latest.sql.gz | docker exec -i lightstack-postgres psql -U lightstack lightstack
 
 # 5. Start lightstack
-docker compose up -d lightstack
+docker compose -f deployments/docker-compose.yml up -d lightstack
 
 # 6. Verify
 sleep 10
@@ -347,15 +347,15 @@ cd /opt/lightstack
 git pull
 
 # Rebuild image
-docker compose build lightstack
+docker compose -f deployments/docker-compose.yml build lightstack
 
 # Stop and start (runs migrations automatically)
-docker compose down
-docker compose up -d
+docker compose -f deployments/docker-compose.yml down
+docker compose -f deployments/docker-compose.yml up -d
 
 # Verify
-docker compose ps
-docker compose logs lightstack --tail=50
+docker compose -f deployments/docker-compose.yml ps
+docker compose -f deployments/docker-compose.yml logs lightstack --tail=50
 ```
 
 ### Database Migrations
@@ -366,22 +366,31 @@ docker exec lightstack /app/lightstack-migrate status
 
 # Run pending migrations
 docker exec lightstack /app/lightstack-migrate up
-
-# Rollback last migration (if needed)
-echo yes | docker exec -i lightstack /app/lightstack-migrate down
 ```
 
-> **`down` and `reset` prompt interactively** (and `goto`/`force` too); `up` does not.
-> Redirecting an answer into stdin — `echo yes | ...` for `down`, `echo RESET | ...` for
-> `reset` — is required when running non-interactively, otherwise the prompt reads EOF
-> and the command exits having done nothing.
+Migrations start at the backend-specific `001` baseline. Pending schema changes are
+timestamped fragments under `migrations/next/`, assembled into one migration per release;
+numbered migrations on main are immutable. See [the migration rules](../migrations/README.md).
 
-> ⚠️ **Rolling back requires care.** Some migrations were edited in place after shipping
-> (e.g. `065`, the console-token columns, and `071`, the placement catalog rows), so a
-> database that already ran the original version keeps it. Migrate the schema down
-> **before** reverting the binary — and note that down-migrations may lose data added by
-> the up side (the console columns and catalog rows above are dropped with it). See
-> [UPGRADING.md](UPGRADING.md).
+**A down migration can delete data.** At version `001`, `down` drops the entire
+application schema. For an applied release migration (`002` or later), first inspect its
+down SQL, back up the database, and stop every server using it. Use the migration tool
+and configuration matching that database. For the single-node Compose stack:
+
+```bash
+# Only after checking the version, reviewing the down SQL, and backing up:
+docker compose -f deployments/docker-compose.yml stop lightstack
+docker compose -f deployments/docker-compose.yml run --rm --no-deps lightstack \
+  /app/lightstack-migrate down
+```
+
+`down` asks for `yes` interactively; `reset` asks for `RESET`, and `goto`/`force` also
+prompt. Do not automatically confirm an operation before checking what it will remove.
+Restart only a build compatible with the resulting schema.
+
+**Returning to a pre-squash release requires a recreated database or a backup taken before
+the upgrade.** A down migration cannot restore the old migration history. Never run an
+earlier binary on a squashed database; see [UPGRADING.md](UPGRADING.md#the-migration-squash).
 
 ### Database Maintenance
 
@@ -426,13 +435,15 @@ SystemKeepFree=2G
 ### Cleanup Old Data
 
 ```bash
-# Deleted VMs: nothing to run — Lightstack hard-DELETEs rows (there is no
-# soft-delete `deleted`/`deleted_at` column on `instances`). To reclaim the
-# space old rows left behind in tables and indexes:
-docker exec lightstack-postgres psql -U lightstack -d lightstack -c "VACUUM FULL;"
+# Deleted VMs: live instance rows are removed, while deleted_instances
+# preserves usage history. Keep those records according to your accounting
+# policy; Nova prunes them after nova.instance_action_retention. To reclaim space
+# left by dead rows in tables and indexes:
+docker exec lightstack-postgres psql -U lightstack -d lightstack -c "VACUUM ANALYZE;"
 
-# Tokens: nothing to clean up in the database — tokens are stateless JWTs and
-# there is no `tokens` table. They expire on their own per `keystone.token_ttl`.
+# Identity tokens are JWTs, but revocation is recorded in token_revocation_events.
+# Expired revocation events are pruned when new revocations are written;
+# do not delete live events, which would make revoked tokens usable again.
 # noVNC console tokens can be inspected and revoked with:
 #   lightstack console-tokens list
 #   lightstack console-tokens purge
@@ -446,8 +457,8 @@ docker exec lightstack-postgres psql -U lightstack -d lightstack -c "VACUUM FULL
 
 **Check logs:**
 ```bash
-docker compose logs lightstack
-docker compose logs postgres
+docker compose -f deployments/docker-compose.yml logs lightstack
+docker compose -f deployments/docker-compose.yml logs postgres
 ```
 
 **Common issues:**
@@ -478,7 +489,7 @@ docker exec lightstack-postgres psql -U lightstack -d lightstack -c "
 docker stats lightstack
 
 # Restart if memory leak suspected
-docker compose restart lightstack
+docker compose -f deployments/docker-compose.yml restart lightstack
 ```
 
 ### Database Connection Exhaustion
@@ -557,7 +568,7 @@ NEW_SECRET=$(openssl rand -hex 32)
 # LIGHTSTACK_JWT_SECRET: "$NEW_SECRET"
 
 # 3. Restart lightstack
-docker compose restart lightstack
+docker compose -f deployments/docker-compose.yml restart lightstack
 
 # 4. All existing tokens invalidated - users must re-authenticate
 ```
@@ -571,21 +582,22 @@ openstack user set --password <new-secure-password> admin
 openstack user password set
 ```
 
-> Do not reset passwords with SQL: password hashing is bcrypt in the application
-> (Go), not pgcrypto in the database, so a `crypt(..., gen_salt('bf'))` `UPDATE`
-> produces a hash Lightstack cannot verify. Rotate via the Identity API.
+> Rotate passwords through the Identity API so authorization, request validation and hashing
+> run with the update. Direct SQL bypasses those behaviors even when it writes a valid bcrypt
+> hash. Password updates do not revoke existing tokens; revoke them separately when required
+> (see [token revocation](KEYSTONE_AUTH_FLOW.md#token-revocation)).
 
 ### Audit Logs
 
 ```bash
 # Review recent authentication attempts
-docker compose logs lightstack | grep "authentication"
+docker compose -f deployments/docker-compose.yml logs lightstack | grep "authentication"
 
 # Review API access
-docker compose logs lightstack | grep "POST\|DELETE"
+docker compose -f deployments/docker-compose.yml logs lightstack | grep "POST\|DELETE"
 
 # Failed login attempts
-docker compose logs lightstack | grep "authentication failed"
+docker compose -f deployments/docker-compose.yml logs lightstack | grep "authentication failed"
 ```
 
 ### Firewall Configuration
@@ -617,7 +629,7 @@ database:
 
 **PostgreSQL tuning:**
 ```sql
--- /var/lib/postgresql/18/docker/postgresql.conf
+-- /var/lib/postgresql/19/docker/postgresql.conf
 shared_buffers = 256MB         # 25% of RAM
 effective_cache_size = 1GB     # 50-75% of RAM
 work_mem = 16MB
@@ -676,10 +688,10 @@ docker exec lightstack-postgres psql -U lightstack -d lightstack -c "
 # Primary-Replica setup
 services:
   postgres-primary:
-    image: postgres:18.7-alpine
+    image: postgres:19.0-alpine
 
   postgres-replica:
-    image: postgres:18.7-alpine
+    image: postgres:19.0-alpine
 ```
 
 > The `POSTGRES_REPLICATION_MODE` / `POSTGRES_MASTER_HOST` variables shown in earlier
@@ -734,9 +746,8 @@ The `lightstack` binary ships operational subcommands. The server itself takes o
 `--config` and `--migrations`; the subcommands add their own flags as shown:
 
 ```bash
-# Reclaim host state for deleted instances
-# (--dry-run reports what would be reclaimed without doing it)
-lightstack cleanup [--dry-run]
+# Inspect the release teardown without deleting anything
+lightstack cleanup --dry-run
 
 # Liveness/readiness probe for wrappers, orchestrators and health scripts
 lightstack healthcheck [--ready|--live]
@@ -745,6 +756,13 @@ lightstack healthcheck [--ready|--live]
 lightstack console-tokens list
 lightstack console-tokens purge
 ```
+
+**`lightstack cleanup` without `--dry-run` is destructive release teardown.** It destroys
+and undefines all recorded libvirt domains, including running VMs; purges host networking;
+removes local VM disks, images, volumes and console state; and removes the local SQLite
+database after successful teardown. RBD and S3 data remain operator-owned. Use it when
+uninstalling a release, with its matching configuration and database available for inventory,
+as described in [UPGRADING.md](UPGRADING.md). It is not routine cleanup of deleted instances.
 
 For the health script, prefer the built-in probe over a hand-rolled curl:
 

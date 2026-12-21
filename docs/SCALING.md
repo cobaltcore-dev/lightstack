@@ -273,7 +273,7 @@ sudo sysctl -p
 
 ```bash
 # Install PostgreSQL and Patroni
-sudo apt install -y postgresql-18 postgresql-contrib-18 python3-psycopg2
+sudo apt install -y postgresql-19 postgresql-contrib-19 python3-psycopg2
 sudo pip3 install patroni[etcd] python-etcd
 
 # Stop default PostgreSQL
@@ -379,8 +379,8 @@ bootstrap:
 postgresql:
   listen: 192.168.10.11:5432
   connect_address: 192.168.10.11:5432
-  data_dir: /var/lib/postgresql/18/main
-  bin_dir: /usr/lib/postgresql/18/bin
+  data_dir: /var/lib/postgresql/19/main
+  bin_dir: /usr/lib/postgresql/19/bin
   pgpass: /tmp/pgpass
   authentication:
     replication:
@@ -1167,5 +1167,5 @@ This scaling guide provides a deployment pattern for a multi-node Lightstack wit
 ---
 
 **Document Version**: 1.0
-**Last Updated**: October 12, 2026
+**Last Updated**: December 21, 2026
 **Tested On**: Ubuntu 24.04 LTS (3-node cluster)

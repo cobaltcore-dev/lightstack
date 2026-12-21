@@ -43,12 +43,27 @@ Lightstack demonstrates **strong API compatibility** with OpenStack 2025.2, achi
 
 **API Coverage**: 58/63 endpoints (~92%)
 
+#### Per release (`api_version`, SPEC-037)
+
+Both releases advertise Identity `v3.14`. Every endpoint was checked against keystone's source for
+Flamingo, Gazpacho and Hibiscus; the per-endpoint result is in
+[`docs/specs/037-identity-release-api/spec.md`](../specs/037-identity-release-api/spec.md).
+
+| Behaviour | `actual` (2026.2 Hibiscus) | `previous` (2026.1 Gazpacho) |
+|---|---|---|
+| `DELETE /v3/auth/tokens` | revokes the token and every token rooted at it; `?cascade=false` revokes the one token | revokes the one token; `?cascade` is not read |
+| `DELETE /v3/users/{user_id}/tokens` | revokes every token of the user issued up to the call; self or admin, `403` before `404` | absent (`404`) |
+| `PATCH /v3/credentials/{id}` | `{"credential": {"blob": …}}` only; anything else `400` with the first line of keystone's schema message, nothing written | same |
+| `audit_ids` in token bodies | `[own]`, or `[own, root]` for a token issued with the `token` method; the `/v3/s3tokens` and `/v3/ec2tokens` bodies carry one fresh id | same |
+| `GET /v3/application_credentials/{id}` | removed (no upstream release has it) | removed |
+
 #### ✅ Fully Implemented & Tested
 - **Authentication** (4 endpoints)
   - `POST /v3/auth/tokens` - Token creation ✅
   - `GET /v3/auth/tokens` - Token validation ✅
   - `HEAD /v3/auth/tokens` - Token check ✅
-  - `DELETE /v3/auth/tokens` - Token revocation ✅
+  - `DELETE /v3/auth/tokens` - Token revocation ✅ (cascade under `actual`)
+  - `DELETE /v3/users/{user_id}/tokens` - Revoke a user's tokens ✅ (`actual` only)
   - `GET /v3/auth/catalog` - Service catalog ⚠️ (known bug)
   - `GET /v3/auth/projects` - Available projects ✅
 
@@ -72,8 +87,8 @@ Lightstack demonstrates **strong API compatibility** with OpenStack 2025.2, achi
   - List, Create, Get, Update, Delete, Members
   - Test coverage: 2 passing tests
 
-- **Application Credentials** (5 endpoints) - v3.10+ ✅
-  - List, Create, Get, Delete
+- **Application Credentials** (4 endpoints) - v3.10+ ✅
+  - List, Create, Get, Delete, all under `/v3/users/{user_id}/`
   - Test coverage: 5 passing tests
 
 - **EC2 Credentials** (5 endpoints) - AWS-style ✅

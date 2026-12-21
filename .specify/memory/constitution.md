@@ -1,46 +1,20 @@
 <!--
 SYNC IMPACT REPORT — constitution amendment
 ===========================================
-Version change: 1.5.0 → 1.6.0 (MINOR — two new permitted exceptions; one exception's scope stated to
-match the component it was written for; one divergence registered). Refined in place on
-2026-11-18 and 2026-11-20, and editorially on 2026-11-24, before reaching `main`.
+Version change: 1.6.0 → 2.0.0 (MAJOR — Article I's target is redefined: from one OpenStack release,
+Flamingo, to the two newest stable releases, selected by `api_version`).
 
 Modified principles:
-  - I. OpenStack Flamingo API Compatibility — rules unchanged. Known Divergences gains entry 5:
-    a security group resolves only in the project it applies to, administrators included
-    (SPEC-033 FR-004, FR-018), narrowed on 2026-11-20 to names in an administrator's server actions
-    once administrators could see every project's groups. Entry 6 (unique security-group names)
-    was added on 2026-11-20 and withdrawn the same day: it had no limit-1 ground, and names follow
-    upstream (SPEC-033 FR-026).
-  - V. Project Isolation (2026-11-20) — its network-isolation bullet described per-project namespaces,
-    which no longer exist; it now names bridges, router and DHCP namespaces and per-port chains.
-  - II. Synchronous Operations — title and rules unchanged.
-    - "Permitted exception — stateless reconciliation loops": the loop corrects the record, or
-      makes node-local state match it — re-asserting what the record holds and removing what it no
-      longer holds, its own state only (was: corrects the record). The drift it may correct now
-      names node-local state lost to a restart or edited by hand, and three cases no request can
-      reach without a queue: the nodes that did not serve a change, a request whose process stopped
-      after storing its change, and a node whose own undo failed after the request had answered with
-      an error. A request that changes node-local state applies it before answering, or fails and
-      undoes it. Its three limits are otherwise unchanged.
-      Refined 2026-11-20: the request applies its change on the node that holds that state, asked
-      synchronously through a bounded call when that is not the serving node; the loop's first case
-      becomes state on nodes other than the one a change applies on.
-    - New: "Permitted exception — a change undone when its external work fails", with five limits.
-      It covers records whose node-local state is derived from them alone — stored, changed or
-      removed — and leaves resources whose external work cannot be derived again to the
-      reservation exception.
-    - New (2026-11-20): "Permitted exception — a removal applied before its record goes", with four
-      limits: checks first, host removal, record deletion that re-checks, re-application from the
-      records on any failure.
+  - I. OpenStack Flamingo API Compatibility → I. OpenStack API Compatibility (NON-NEGOTIABLE). The
+    target is the two newest stable OpenStack releases, selected by `api_version`; endpoints, the
+    Horizon version and the microversion ranges follow the selected release. The rules, the
+    verification and the Known Divergences register are unchanged.
 
 Changed sections:
-  - Technology Constraints → Forbidden Patterns: the async-worker exemption names loops that make
-    node-local state match the record.
-  - Technology Constraints → Required Dependencies (editorial refinement, 2026-11-24): iptables is run
-    as commands; the go-iptables binding is gone (SPEC-033 T232).
-  - Known Divergences from Upstream: entry 5 (entry 6 added and withdrawn on 2026-11-20).
-  - Amendment Log: entry for v1.6.0.
+  - Technology Constraints → OpenStack Version Targeting: states the same target and points to the
+    version table, `internal/apiversion`, for every per-service version. It names no release and no
+    version value of its own.
+  - Amendment Log: entry for v2.0.0.
 
 Added sections: none.
 Removed sections: none.
@@ -48,43 +22,39 @@ Removed sections: none.
 Template deferral check (templates are never edited — report only):
   - ✅ $HOME/.specify/templates/plan-template.md — Constitution Check still defers
     ("[Gates determined based on constitution file]", line 34).
-  - ✅ $HOME/.specify/templates/spec-template.md — no principle references.
-  - ✅ $HOME/.specify/templates/tasks-template.md — no principle references.
-  - ✅ $HOME/.claude/commands/*.md — no reference to Article II's exceptions, to reconciliation
-    loops or to the register, and no CLAUDE.md-only guidance.
+  - ✅ $HOME/.specify/templates/spec-template.md, tasks-template.md — no release named.
+  - ✅ $HOME/.claude/commands/*.md — no release named, no reference to Article I's target.
 
 Runtime guidance updated in the repo:
-  - docs/specs/033-sg-port-membership/ — spec (both analysis sessions; FR-007b, FR-008, FR-008a–c,
-    FR-010, FR-021a), plan (the Constitution Check cites v1.6.0), research (R5, R8, R19–R24) and
-    tasks.
-  - CLAUDE.md — Project Isolation: security groups resolve only in their own project (register entry 5);
-    since 2026-11-20, a name in an administrator's server action resolves in the server's project, an id
-    may name any group the caller can see. Two database backends: a change to security-group membership
-    or rules, or to a floating IP's association, stores, applies and, on failure, undoes. Refined
-    2026-11-20: the node that holds the state applies it; deletions remove host state before their
-    record.
+  - docs/specs/036-api-version-switch/ — spec (FR-018), plan (Constitution Check), research (R9) and
+    tasks (T047, T048).
+  - CLAUDE.md — Core Philosophy names the two releases and the version table.
+  - README.md, docs/CONFIGURATION.md, docs/UPGRADING.md, docs/HORIZON_SETUP.md,
+    docs/UNIFIED_DEPLOYMENT.md, charts/lightstack/CONTRACT.md — the target, the setting, and the
+    Horizon image the product is verified with, kept apart.
 
 Follow-up TODOs:
-  - ✅ (2026-11-20) The Neutron request paths that logged a failed node-local step and answered
-    success are brought in line by SPEC-033 round 2 (FR-045); the migration plan names no departure.
   - ⚠ CLAUDE.md "The Nine Articles (Constitution)" and .claude/memory/constitution.md (v1.0,
     "Library-First" …) still describe a different, generic document (flagged since v1.2.0; unchanged
     here — needs a decision).
   - ⚠ README.md:587 and docs/API_COVERAGE_REPORT.md:127 quote 35 MB as historical measurements; left
     as recorded (carried from v1.3.0).
+  - ⚠ Dated reports (docs/compatibility/OPENSTACK_COMPATIBILITY_REPORT.md, docs/blueprint.md,
+    ROADMAP.md, CHANGELOG.md) keep the release they were written against.
 -->
 
 # Lightstack Constitution
 
 ## Core Principles
 
-### I. OpenStack Flamingo API Compatibility (NON-NEGOTIABLE)
-Lightstack MUST maintain 100% API compatibility with OpenStack Flamingo (2025.2 release).
-- All API endpoints must match Flamingo specifications exactly
-- Horizon dashboard (Flamingo version) must work without modification
+### I. OpenStack API Compatibility (NON-NEGOTIABLE)
+Lightstack MUST maintain 100% API compatibility with the two newest stable OpenStack releases, one
+at a time, selected by `api_version`: `actual`, the newest, or `previous`, the one before it.
+- All API endpoints must match the selected release's specifications exactly
+- Horizon dashboard (the selected release's version) must work without modification
 - OpenStack CLI tools must function identically to native OpenStack
 - API responses must match expected JSON structure, fields, and data types
-- Microversion support follows Flamingo microversion ranges
+- Microversion support follows the selected release's microversion ranges
 
 **Verification**: Every feature must pass contract tests using real OpenStack clients (Horizon, python-openstackclient, gophercloud).
 
@@ -341,14 +311,13 @@ undocumented divergence does not merely go unfixed; it silently bounds the value
 ## Technology Constraints
 
 ### OpenStack Version Targeting
-- **Target Version**: OpenStack Flamingo (2025.2)
-- **API Versions**:
-  - Identity (Keystone): v3
-  - Compute (Nova): v2.1 (microversions 2.1-2.90)
-  - Network (Neutron): v2.0
-  - Block Storage (Cinder): v3 (microversions 3.0-3.71)
-  - Image (Glance): v2
-  - Placement: v1.0 (microversions 1.0-1.40)
+- **Target**: the two newest stable OpenStack releases. The configuration setting `api_version`
+  selects one: `actual` (the newest) or `previous` (the one before it).
+- **API Versions**: every service's versions, microversion ranges and Network extensions, per
+  release, live in the version table, `internal/apiversion`, and nowhere else. Each service receives
+  the selected entry from its constructor; no handler holds a version value.
+- **A newer release**: adopting it swaps the two entries' names and writes the new release into
+  `actual`; the oldest leaves the table.
 
 ### Required Dependencies
 - **Database**: PostgreSQL 14+, or SQLite embedded through `modernc.org/sqlite` (pure Go, no cgo) for
@@ -429,6 +398,25 @@ Amendments require:
 - Migration plan for existing deployments
 
 ## Amendment Log
+
+### v2.0.0 — 2026-12-15 — the two newest stable OpenStack releases, selected by `api_version` (Article I)
+
+**Rationale**: SPEC-036 (cloud-storage#673, epic #672) has Lightstack serve either of the two newest
+stable OpenStack releases, 2026.2 Hibiscus and 2026.1 Gazpacho today, chosen by the setting
+`api_version`, with every advertised version read from one per-release table. Article I named one
+release, Flamingo (2025.2), and Technology Constraints listed its per-service versions. Both stopped
+describing the product: it no longer targets Flamingo, and the versions it advertises now live in the
+table, where a list in this document would drift from them.
+
+**Scope**: a redefinition of a NON-NEGOTIABLE article's subject, hence MAJOR: something compliant with
+Flamingo is not thereby compliant with Hibiscus. The rules themselves — endpoints, Horizon, the CLI,
+response shapes, microversion ranges — are unchanged, and now follow the selected release. The
+verification requirement and the Known Divergences register are unchanged.
+
+**Migration plan**: `docs/UPGRADING.md`, "OpenStack release: `api_version`". A configuration without
+the setting serves `actual`; switching needs no migration, because the database is the same for both
+values. Each service's own values for Hibiscus and Gazpacho arrive with that service's child ticket
+of epic #672; until then both entries hold the values Lightstack advertised before.
 
 ### v1.6.0 — 2026-11-17, refined 2026-11-18 and 2026-11-20, editorially 2026-11-24 — a change undone when its external work fails; a removal applied before its record goes; loops that make node-local state match the record (Article II); register entry 5 (Article I)
 
@@ -595,4 +583,4 @@ forbidden, and the synchronous-operations rule for API operations is unchanged.
 **Migration plan**: none required. No behaviour changes. One shipped component stops being a deviation,
 and SPEC-025's compute state reconciler and action-history reclamation are permitted on the same terms.
 
-**Version**: 1.6.0 | **Ratified**: 2026-03-13 | **Last Amended**: 2026-11-26
+**Version**: 2.0.0 | **Ratified**: 2026-03-13 | **Last Amended**: 2026-12-15

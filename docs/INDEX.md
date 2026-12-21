@@ -127,7 +127,7 @@ Understand lightstack's design, implementation, and OpenStack compatibility.
   - [ADR-001](adr/ADR-001-database-dependency-injection.md) - Database dependency injection approach
   - [ADR-002](adr/ADR-002-rate-limiting-architecture.md) - Rate limiting architecture
 
-**Key Stats**: Lightstack implements ~335 functional operations across the 5 core OpenStack services (Keystone, Nova, Neutron, Cinder, Glance). See [BLUEPRINT](blueprint.md) for the counting rule and per-service breakdown.
+**Coverage reference**: the Flamingo-era [BLUEPRINT](blueprint.md) estimated ~335 functional operations across the five core services. Those counts are a historical comparison; current conformance is checked for both selected API releases in CI.
 
 ---
 
@@ -156,7 +156,7 @@ Test reports, strategies, and code quality reviews.
 
 #### Code Reviews
 - **[review/full-repo-review-report](review/full-repo-review-report.md)** - Full codebase review (42 findings, April 2026)
-- **[review/comprehensive-review-report-2026-10-12](review/comprehensive-review-report-2026-10-12.md)** ⭐ **NEW** - Full review at HEAD e909227: security (JWT/revocation), concurrency (shutdown races), release readiness (version stamping, tag/chart drift), top-10 action list
+- **[review/comprehensive-review-report-2026-10-12](review/comprehensive-review-report-2026-10-12.md)** - Historical review at `e909227` (October 12); its findings and release verdict describe that commit, not current main
 
 #### Compatibility
 - **[compatibility/OPENSTACK_COMPATIBILITY_REPORT](compatibility/OPENSTACK_COMPATIBILITY_REPORT.md)** - OpenStack 2025.2 compatibility analysis
@@ -304,7 +304,7 @@ Analysis of dashboard compatibility and integration options.
 - GitHub: https://github.com/cobaltcore-dev/lightstack
 - License: Apache 2.0
 - Current Version: Unreleased (post-v0.6.1; see [CHANGELOG.md](../CHANGELOG.md))
-- API Coverage: ~335 functional operations across 5 core services (see [BLUEPRINT](blueprint.md))
+- API Coverage: historical counts in [BLUEPRINT](blueprint.md); current validation uses contract and CLI conformance gates
 
 ---
 

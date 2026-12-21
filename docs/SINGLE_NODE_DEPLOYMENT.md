@@ -225,8 +225,8 @@ docker compose version
 ### Step 5: Install PostgreSQL
 
 ```bash
-# Install PostgreSQL 18
-sudo apt install -y postgresql-18 postgresql-client-18
+# Install PostgreSQL 19
+sudo apt install -y postgresql-19 postgresql-client-19
 
 # Start and enable PostgreSQL
 sudo systemctl enable --now postgresql
@@ -1028,7 +1028,7 @@ sudo systemctl restart libvirtd
 
 ```bash
 # Edit PostgreSQL config
-sudo vim /etc/postgresql/18/main/postgresql.conf
+sudo vim /etc/postgresql/19/main/postgresql.conf
 
 # Increase shared_buffers (25% of RAM for demo)
 shared_buffers = 4GB
@@ -1171,5 +1171,5 @@ docker compose up -d
 ---
 
 **Document Version**: 1.0
-**Last Updated**: October 12, 2026
+**Last Updated**: December 21, 2026
 **Tested On**: Ubuntu 24.04 LTS with KVM

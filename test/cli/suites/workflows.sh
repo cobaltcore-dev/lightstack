@@ -291,6 +291,9 @@ osc security group create "$WF_SG_GRP"
 assert_rc 0
 WF_SG_ID="$(wf_jq '.id')"
 assert_jq '.name' "$WF_SG_GRP"
+osc security group show "$WF_SG_ID"
+assert_rc 0
+WF_SG_DEFAULT_RULE_IDS="$(wf_jq '[.rules[].id] | sort | join(",")')"
 
 osc security group rule create "$WF_SG_ID" --protocol tcp --dst-port 22:22 --remote-ip 0.0.0.0/0
 assert_rc 0
@@ -329,7 +332,8 @@ assert_rc 0
 
 osc security group show "$WF_SG_ID"
 assert_rc 0
-assert_jq '.rules | length' 0
+assert_jq '[.rules[].id] | sort | join(",")' "$WF_SG_DEFAULT_RULE_IDS"
+assert_jq '[.rules[] | select(.id == "'$WF_SG_RULE_ID'")] | length' 0
 
 osc server delete --wait "$WF_SG_SRV_ID"
 assert_rc 0

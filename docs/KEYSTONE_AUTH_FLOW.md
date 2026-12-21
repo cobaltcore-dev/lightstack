@@ -1,6 +1,6 @@
 # Keystone Authentication Flow with Horizon
 
-**Last Updated**: 2026-10-12
+**Last Updated**: 2026-12-21
 **lightstack Version**: Unreleased (post-v0.6.1)
 
 ## Overview
@@ -196,7 +196,8 @@ Nova/Neutron/Cinder/Glance middleware:
 
 ### Token Format
 
-Lightstack uses **JSON Web Tokens (JWT)** for stateless authentication.
+Lightstack uses **JSON Web Tokens (JWT)** for signed credentials. Validation also
+checks shared database revocation events and project/domain liveness.
 
 **Token Structure**:
 ```
@@ -611,10 +612,11 @@ func AuthMiddleware() gin.HandlerFunc {
 
 ### Validation Performance
 
-- **No database queries**: JWT validation is stateless
-- **Signature verification**: ~0.1ms per request
-- **Scalable**: Handles thousands of requests per second
-- **Cached**: `jwt_secret` loaded once at startup
+- **Signature and expiry**: verified locally with the JWT secret loaded at startup.
+- **Revocation**: checked against `token_revocation_events` in the shared database on every
+  request; an unavailable revocation lookup fails closed with 503.
+- **Scope liveness**: a missing or disabled project/domain makes its scoped token invalid.
+- **Latency**: includes those database checks; a signature-only timing is not total validation latency.
 
 ---
 
@@ -663,12 +665,21 @@ Horizon stores tokens in:
 
 ### Token Revocation
 
-JWT tokens are **stateless** - cannot be revoked before expiration.
+`DELETE /v3/auth/tokens` revokes the token named by `X-Subject-Token` and returns 204.
+The caller authenticates with `X-Auth-Token`. Missing subject tokens return 400; unknown,
+invalid, expired or already revoked subjects return 404. Revocation is persisted in the
+shared database, and every node rejects the token on its next request.
 
-**Mitigation Strategies**:
-1. **Short TTL**: Limits exposure window
-2. **Secret rotation**: Invalidates all tokens (disruptive)
-3. **Blacklist** (future): Maintain revoked token IDs in Redis
+- **`actual` (Hibiscus):** revocation cascades to tokens rooted at the subject unless
+  `?cascade=false` is supplied. Revoking a non-root token does not revoke siblings.
+- **`previous` (Gazpacho):** revokes only the subject; `cascade` is ignored.
+- **All tokens for a user:** `DELETE /v3/users/{user_id}/tokens` is available under
+  `actual` to that user or an administrator, and revokes tokens issued up to the call.
+  Under `previous`, the path returns 404. Password changes alone do not revoke tokens.
+
+New tokens include `audit_ids` identifying their revocation chain. Tokens without the
+required audit claims are refused. Short TTLs still limit exposure; rotating the JWT
+secret invalidates every token. See [SPEC-037](specs/037-identity-release-api/contracts/identity-api.md).
 
 ### Password Security
 
@@ -802,5 +813,5 @@ func generateToken(user User, project Project, roles []string) (string, error) {
 ---
 
 **Version**: Unreleased (post-v0.6.1)
-**Last Updated**: 2026-10-12
+**Last Updated**: 2026-12-21
 **Authors**: Lightstack Development Team

@@ -45,7 +45,7 @@ func TestStateReconcilerLeavesTheRecordAloneWhenItCannotTell(t *testing.T) {
 
 	// A service with no hypervisor at all: the sweep must be a no-op, not a mass
 	// correction of every running server.
-	blind := NewService(testPool, "", "real", nil)
+	blind := NewService(testPool, testRelease, "", "real", nil)
 	t.Cleanup(blind.Shutdown)
 	NewStateReconciler(blind, time.Minute).sweep(context.Background())
 

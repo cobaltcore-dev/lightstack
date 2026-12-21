@@ -16,7 +16,8 @@ HELM_INSTALLER_COMMIT := d6c1a0e4027caa6abc7892e7ea9f0cda7447baa3
 HELM_INSTALLER_SHA256 := e4a604efcff328eef2b2c7e67445d609f333e3875b34420ebf4e5ae379d259bb
 
 # Database variables
-POSTGRES_VERSION?=18
+# renovate: datasource=docker depName=postgres
+POSTGRES_VERSION?=19.0-alpine
 # Development-only defaults. Do NOT use in production.
 # Production should set DB_URL via environment variable with sslmode=require.
 DB_URL?=postgres://lightstack:secret@localhost:5432/lightstack?sslmode=disable

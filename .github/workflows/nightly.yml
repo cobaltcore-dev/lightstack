@@ -29,7 +29,7 @@ jobs:
     # The full CLI and Terraform suites share one native server setup.
     services:
       postgres:
-        image: postgres:18.7-alpine
+        image: postgres:19.0-alpine
         env:
           POSTGRES_USER: lightstack
           POSTGRES_PASSWORD: secret
@@ -55,9 +55,9 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
           cache-dependency-path: |
             go.sum
             tools/go.sum
@@ -97,11 +97,15 @@ jobs:
 
           echo "✅ All Lightstack services are ready"
 
+      - name: Read pinned Terraform version
+        if: matrix.suite == 'terraform'
+        run: echo "LIGHTSTACK_TF_VERSION_PIN=$(cat test/terraform/.terraform-version)" >> "$GITHUB_ENV"
+
       - name: Set up Terraform
         if: matrix.suite == 'terraform'
-        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
-          terraform_version: "1.13.4"
+          terraform_version: "${{ env.LIGHTSTACK_TF_VERSION_PIN }}"
           terraform_wrapper: false
 
       - name: Install pinned OpenStack CLI
