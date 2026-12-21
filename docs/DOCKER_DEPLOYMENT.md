@@ -19,7 +19,7 @@ Complete guide for deploying Lightstack using Docker and Docker Compose.
 
 ## Overview
 
-Lightstack provides a production-ready Docker Compose deployment that includes:
+Lightstack provides a Docker Compose deployment that includes:
 
 - **lightstack service** - All OpenStack APIs in one container
 - **PostgreSQL** - Persistent database storage
@@ -73,7 +73,7 @@ cd lightstack
 
 ### Step 2: Review Configuration
 
-**File:** `docker-compose.yml`
+**File:** `deployments/docker-compose.yml`
 
 ```yaml
 services:
@@ -81,42 +81,44 @@ services:
     image: postgres:19.0-alpine
     container_name: lightstack-postgres
     environment:
-      POSTGRES_DB: lightstack
-      POSTGRES_USER: lightstack
-      POSTGRES_PASSWORD: secret
+      POSTGRES_DB: ${POSTGRES_DB:-lightstack}
+      POSTGRES_USER: ${POSTGRES_USER:-lightstack}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-secret}
     volumes:
       - postgres_data:/var/lib/postgresql
     ports:
       - "5432:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U lightstack"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-lightstack}"]
       interval: 5s
       timeout: 5s
       retries: 5
 
   lightstack:
     build:
-      context: .
-      dockerfile: deployments/docker/Dockerfile
+      context: ..
+      dockerfile: build/package/Dockerfile
     container_name: lightstack
     depends_on:
       postgres:
         condition: service_healthy
     ports:
-      - "5001:35357"   # Keystone (identity)
-      - "8774:8774"    # Nova (compute)
-      - "9696:9696"    # Neutron (network)
-      - "8776:8776"    # Cinder (volumes)
-      - "9292:9292"    # Glance (images)
-      - "8775:8775"    # Metadata service
+      - "35357:35357"   # Keystone (identity)
+      - "8774:8774"     # Nova (compute)
+      - "9696:9696"     # Neutron (network)
+      - "8776:8776"     # Cinder (volumes)
+      - "9292:9292"     # Glance (images)
+      - "8775:8775"     # Metadata service
     environment:
-      LIGHTSTACK_DB_URL: "postgres://lightstack:secret@postgres:5432/lightstack?sslmode=disable"
+      LIGHTSTACK_DB_URL: "postgres://${POSTGRES_USER:-lightstack}:${POSTGRES_PASSWORD:-secret}@postgres:5432/${POSTGRES_DB:-lightstack}?sslmode=disable"
+      LIGHTSTACK_JWT_SECRET: "${LIGHTSTACK_JWT_SECRET:-change-me-in-production}"
+      LIGHTSTACK_ENDPOINT_HOST: "localhost"
+      LIGHTSTACK_METADATA_TRUST_INSTANCE_HEADER: "true"   # test stack only
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:35357/v3"]
+      test: ["CMD-SHELL", "curl -f http://localhost:35357/v3 || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 3
-      start_period: 30s
     restart: unless-stopped
 
 volumes:
@@ -126,13 +128,12 @@ volumes:
 ### Step 3: Start Services
 
 ```bash
-docker compose up -d
+docker compose -f deployments/docker-compose.yml up -d
 ```
 
 **Expected output:**
 ```
 [+] Running 3/3
- ✔ Network lightstack_default   Created
  ✔ Container lightstack-postgres       Started (healthy)
  ✔ Container lightstack                Started (healthy)
 ```
@@ -151,38 +152,40 @@ It drops the `postgres` service and sets `LIGHTSTACK_DB_URL=sqlite:///var/lib/li
 
 ```bash
 # Check service status
-docker compose ps
+docker compose -f deployments/docker-compose.yml ps
 ```
 
 **Expected output:**
 ```
-NAME           IMAGE                COMMAND                  SERVICE    STATUS
-lightstack            lightstack       "/bin/sh -c '/app/o3…"   lightstack        Up (healthy)
-lightstack-postgres   postgres:19.0-alpine   "docker-entrypoint.s…"   postgres   Up (healthy)
+NAME                  IMAGE                    COMMAND                  SERVICE     STATUS
+lightstack            lightstack               "/bin/sh -c '/app/li…"   lightstack  Up (healthy)
+lightstack-postgres   postgres:19.0-alpine     "docker-entrypoint.s…"   postgres    Up (healthy)
 ```
 
 ```bash
 # Check logs
-docker compose logs lightstack --tail=20
+docker compose -f deployments/docker-compose.yml logs lightstack --tail=20
 ```
 
-**Expected healthy logs:**
+**Expected healthy logs** (illustrative — the binary logs plain-text startup lines
+plus zerolog JSON for request logs; look for the migration run and the per-service
+listener lines, with no repeated errors or restarts):
 ```
-lightstack | 2026-03-07T21:45:12Z [INFO] Running migrations...
-lightstack | 2026-03-07T21:45:13Z [INFO] Migrations complete
-lightstack | 2026-03-07T21:45:13Z [INFO] Starting lightstack services...
-lightstack | 2026-03-07T21:45:13Z [INFO] Keystone listening on :35357
-lightstack | 2026-03-07T21:45:13Z [INFO] Nova listening on :8774
-lightstack | 2026-03-07T21:45:13Z [INFO] Neutron listening on :9696
-lightstack | 2026-03-07T21:45:13Z [INFO] Cinder listening on :8776
-lightstack | 2026-03-07T21:45:13Z [INFO] Glance listening on :9292
+Running database migrations...
+Database connection established (pool: max=50, min=2)
+  - Keystone:              http://localhost:35357
+  - Nova:                  http://localhost:8774
+  - Neutron:               http://localhost:9696
+  - Cinder:                http://localhost:8776
+  - Glance:                http://localhost:9292
+  - Placement:             http://localhost:8778
 ```
 
 ### Step 5: Test APIs
 
 ```bash
 # Test Keystone
-curl http://localhost:5001/v3
+curl http://localhost:35357/v3
 
 # Test Nova
 curl http://localhost:8774/v2.1
@@ -208,7 +211,7 @@ All should return JSON with version information.
 │  │  lightstack Container                         │     │
 │  │  ┌──────────────────────────────────┐ │     │
 │  │  │  lightstack Binary (ARM64 or AMD64)     │ │     │
-│  │  │  - Keystone :35357 → :5001       │ │     │
+│  │  │  - Keystone :35357                │ │     │
 │  │  │  - Nova :8774                    │ │     │
 │  │  │  - Neutron :9696                 │ │     │
 │  │  │  - Cinder :8776                  │ │     │
@@ -220,7 +223,7 @@ All should return JSON with version information.
 │  ┌───────────────┴───────────────────────┐     │
 │  │  lightstack-postgres Container                │     │
 │  │  ┌──────────────────────────────────┐ │     │
-│  │  │  PostgreSQL 16                   │ │     │
+│  │  │  PostgreSQL 19                  │ │     │
 │  │  │  Database: lightstack            │ │     │
 │  │  │  Volume: postgres_data           │ │     │
 │  │  └──────────────────────────────────┘ │     │
@@ -234,9 +237,9 @@ All should return JSON with version information.
 ```
 Client (OpenStack CLI)
     ↓
-http://localhost:5001/v3 (Keystone)
+http://localhost:35357/v3 (Keystone)
     ↓
-lightstack Container :35357 (internal)
+lightstack Container :35357
     ↓
 Authentication & Token Generation
     ↓
@@ -259,26 +262,15 @@ Contains:
     - Survives container restarts
 ```
 
-> ⚠️ **Volume migration required when upgrading an existing deployment.** The
-> Postgres data-volume mount path changed from `/var/lib/postgresql/data` to
-> `/var/lib/postgresql` (Postgres 18+ stores its data in a versioned
-> subdirectory such as `18/docker/`, so the volume must be mounted one level
-> up). A pre-existing named volume that was mounted at the old `/data` path
-> will appear **empty** after `docker compose down && up` — the data is still
-> in the volume, but Postgres no longer reads it, so the apparent data loss is
-> silent.
-
-**Before upgrading**, back up the database:
-
-```bash
-docker exec lightstack-postgres pg_dump -U lightstack lightstack > lightstack-backup.sql
-```
-
-**After upgrading**, if the database appears empty, restore from the backup:
-
-```bash
-docker exec -i lightstack-postgres psql -U lightstack lightstack < lightstack-backup.sql
-```
+> PostgreSQL 19 stores data under a versioned directory such as `19/docker/` beneath
+> the mounted `/var/lib/postgresql` root. It cannot open a data directory initialized by
+> an older PostgreSQL major version. Back up before changing the image or volume layout.
+>
+> The Lightstack migration squash also requires a fresh application database. A pre-squash
+> dump cannot initialize the current build; restore it only with the matching earlier build
+> if reverting. Follow [UPGRADING.md](UPGRADING.md) rather than blindly restoring an old dump
+> after an image update. For same-version recovery, use the
+> [backup/restore procedure](OPERATIONS.md#backup-and-recovery).
 
 ---
 
@@ -286,42 +278,50 @@ docker exec -i lightstack-postgres psql -U lightstack lightstack < lightstack-ba
 
 ### Environment Variables
 
-Override defaults by editing `docker-compose.yml`:
+Override defaults by editing `deployments/docker-compose.yml`. The binary reads these environment variables:
 
 ```yaml
 lightstack:
   environment:
-    # Database
+    # Database (connection string — the binary does not read separate
+    # DB_USER/DB_PASSWORD/DB_NAME variables)
     LIGHTSTACK_DB_URL: "postgres://lightstack:secret@postgres:5432/lightstack?sslmode=disable"
 
     # JWT Secret (CHANGE IN PRODUCTION!)
     LIGHTSTACK_JWT_SECRET: "your-secret-key-here"
 
-    # Token TTL
-    LIGHTSTACK_TOKEN_TTL: "24h"
+    # Host/scheme used in advertised service-catalog endpoint URLs
+    LIGHTSTACK_ENDPOINT_HOST: "localhost"
+    LIGHTSTACK_ENDPOINT_SCHEME: "http"
 
-    # Service Ports (internal)
-    LIGHTSTACK_KEYSTONE_PORT: "35357"
-    LIGHTSTACK_NOVA_PORT: "8774"
-    LIGHTSTACK_NEUTRON_PORT: "9696"
-    LIGHTSTACK_CINDER_PORT: "8776"
-    LIGHTSTACK_GLANCE_PORT: "9292"
+    # Test stacks only: trust X-Instance-ID from any caller. Never where real
+    # guests reach the metadata service.
+    LIGHTSTACK_METADATA_TRUST_INSTANCE_HEADER: "true"
 ```
+
+Caching is configured only through the `cache:` block in `lightstack.yaml`; there is no
+environment variable for it, and the bundled compose stack starts no cache container.
+
+Other supported variables include `LIGHTSTACK_METADATA_TRUST_INSTANCE_HEADER` (test stacks only), `LIGHTSTACK_KEYSTONE_RGW_COMPAT_TENANT_IDS`, and the `LIGHTSTACK_GLANCE_S3_*` family for Glance S3 storage.
+
+Settings without an environment equivalent — such as the Keystone token TTL (`keystone.token_ttl`) and the service listen ports (`keystone.port`, `nova.port`, etc.) — are configured in `lightstack.yaml`.
 
 ### Port Mapping
 
-Change external ports without modifying Lightstack code:
+Keep published API ports equal to the ports in discovery links and the service catalog:
 
 ```yaml
 lightstack:
   ports:
-    - "5001:35357"   # External:Internal
+    - "35357:35357"   # External:Internal
     - "8774:8774"
 ```
 
-**Why 5001 instead of 5000?**
-- macOS uses port 5000 for AirPlay/AirTunes
-- Solution: Map external 5001 to internal 35357
+Lightstack replaces the request's port with each API's fixed advertised port. Publishing
+Keystone as `35358:35357` still advertises `http://<host>:35357/v3` in discovery and
+the catalog, so clients return to 35357. There is no advertised-port environment override.
+Resolve conflicts by stopping the conflicting service or using a host where the standard
+API ports are available. Changing only the Docker mapping is insufficient.
 
 ### Custom Configuration File
 
@@ -356,34 +356,34 @@ postgres:
 
 ```bash
 # Start all services
-docker compose up -d
+docker compose -f deployments/docker-compose.yml up -d
 
 # Stop all services (keeps data)
-docker compose down
+docker compose -f deployments/docker-compose.yml down
 
 # Stop and remove volumes (DELETES ALL DATA!)
-docker compose down -v
+docker compose -f deployments/docker-compose.yml down -v
 
 # Restart single service
-docker compose restart lightstack
-docker compose restart postgres
+docker compose -f deployments/docker-compose.yml restart lightstack
+docker compose -f deployments/docker-compose.yml restart postgres
 ```
 
 ### View Logs
 
 ```bash
 # All services
-docker compose logs -f
+docker compose -f deployments/docker-compose.yml logs -f
 
 # Specific service
-docker compose logs -f lightstack
-docker compose logs -f postgres
+docker compose -f deployments/docker-compose.yml logs -f lightstack
+docker compose -f deployments/docker-compose.yml logs -f postgres
 
 # Last N lines
-docker compose logs lightstack --tail=50
+docker compose -f deployments/docker-compose.yml logs lightstack --tail=50
 
 # Since timestamp
-docker compose logs --since="2026-03-07T20:00:00"
+docker compose -f deployments/docker-compose.yml logs --since="2026-03-07T20:00:00"
 ```
 
 ### Execute Commands in Containers
@@ -416,10 +416,17 @@ docker exec lightstack-postgres psql -U lightstack -d lightstack \
   -c "SELECT id, name, status FROM instances;"
 
 # Backup database
-docker exec lightstack-postgres pg_dump -U lightstack lightstack > backup.sql
+set -euo pipefail
+umask 077
+docker exec lightstack-postgres pg_dump -U lightstack lightstack > backup.sql.tmp
+mv backup.sql.tmp backup.sql
+```
 
-# Restore database
-cat backup.sql | docker exec -i lightstack-postgres psql -U lightstack lightstack
+For same-version recovery, stop all API writers and restore into an empty application-owned
+database. Follow [OPERATIONS](OPERATIONS.md#database-restore), then run:
+
+```bash
+docker exec -i lightstack-postgres psql -v ON_ERROR_STOP=1 -U lightstack lightstack < backup.sql
 ```
 
 ### Running on SQLite (single node)
@@ -535,10 +542,10 @@ that holds no Lightstack schema, or only part of it, and lists what is missing.
 git pull
 
 # Rebuild image
-docker compose build lightstack
+docker compose -f deployments/docker-compose.yml build lightstack
 
 # Restart with new image
-docker compose up -d
+docker compose -f deployments/docker-compose.yml up -d
 ```
 
 ---
@@ -552,31 +559,31 @@ docker compose up -d
 **Debug:**
 ```bash
 # Check exit reason
-docker compose logs lightstack
+docker compose -f deployments/docker-compose.yml logs lightstack
 
 # Common issues:
 # - Database not ready: wait 10 seconds
-# - Port conflict: change port in docker-compose.yml
+# - Port conflict: change port in deployments/docker-compose.yml
 # - Migration failure: check postgres logs
 ```
 
 ### Port Already in Use
 
-**Symptom:** `Bind for 0.0.0.0:5001 failed: port is already allocated`
+**Symptom:** `Bind for 0.0.0.0:35357 failed: port is already allocated`
 
 **Solution:**
 ```bash
 # Find what's using the port
-lsof -i:5001
+lsof -i:35357
 
-# Option 1: Kill the process
-kill -9 <PID>
-
-# Option 2: Change lightstack port
-# Edit docker-compose.yml:
-ports:
-  - "5002:35357"   # Use different port
+# Option 1: Stop the conflicting process after identifying it
+PID=REPLACE_WITH_IDENTIFIED_PID
+kill "$PID"
 ```
+
+For an API-port conflict, stop the conflicting service or move the stack to a host with
+the standard API ports available. Preserve the published API ports as explained in
+[Port Mapping](#port-mapping), so discovery and catalog URLs remain reachable.
 
 ### Database Connection Failed
 
@@ -585,10 +592,10 @@ ports:
 **Debug:**
 ```bash
 # Check postgres is running
-docker compose ps postgres
+docker compose -f deployments/docker-compose.yml ps postgres
 
 # Check postgres logs
-docker compose logs postgres
+docker compose -f deployments/docker-compose.yml logs postgres
 
 # Test connection from lightstack container
 docker exec lightstack nc -zv postgres 5432
@@ -597,10 +604,10 @@ docker exec lightstack nc -zv postgres 5432
 **Solution:**
 ```bash
 # Restart postgres
-docker compose restart postgres
+docker compose -f deployments/docker-compose.yml restart postgres
 
 # Wait for healthy status
-docker compose ps
+docker compose -f deployments/docker-compose.yml ps
 ```
 
 ### Health Check Failing
@@ -619,13 +626,13 @@ docker exec lightstack curl -f http://localhost:35357/v3
 **Common fixes:**
 ```bash
 # Wait longer (first start takes 30s for migrations)
-docker compose ps
+docker compose -f deployments/docker-compose.yml ps
 
 # Check lightstack is actually listening
 docker exec lightstack netstat -tlnp
 
 # Restart service
-docker compose restart lightstack
+docker compose -f deployments/docker-compose.yml restart lightstack
 ```
 
 ### Migrations Failed
@@ -642,8 +649,8 @@ docker exec lightstack /app/lightstack-migrate reset
 docker exec lightstack /app/lightstack-migrate up
 
 # Or: Fresh start
-docker compose down -v
-docker compose up -d
+docker compose -f deployments/docker-compose.yml down -v
+docker compose -f deployments/docker-compose.yml up -d
 ```
 
 ### Container Out of Memory
@@ -674,7 +681,7 @@ Lightstack Docker images support both ARM64 and AMD64 architectures.
 
 **Build for current platform:**
 ```bash
-docker compose build lightstack
+docker compose -f deployments/docker-compose.yml build lightstack
 ```
 
 **Build for specific platform:**
@@ -682,7 +689,7 @@ docker compose build lightstack
 docker buildx build \
   --platform linux/amd64 \
   -t lightstack:amd64 \
-  -f deployments/docker/Dockerfile \
+  -f build/package/Dockerfile \
   .
 ```
 
@@ -691,7 +698,7 @@ docker buildx build \
 docker buildx build \
   --platform linux/amd64,linux/arm64 \
   -t lightstack:latest \
-  -f deployments/docker/Dockerfile \
+  -f build/package/Dockerfile \
   .
 ```
 
@@ -727,9 +734,8 @@ See [MULTIARCH.md](MULTIARCH.md) for detailed multi-architecture guide.
    ```
 
 3. **Enable TLS:**
-   - Use reverse proxy (nginx, traefik)
-   - Mount TLS certificates
-   - Configure Lightstack to listen on HTTPS
+   - Terminate TLS at a reverse proxy (nginx, traefik) — the binary has no TLS listener
+   - Set `LIGHTSTACK_ENDPOINT_SCHEME=https` so advertised URLs and the catalog use https
 
 4. **Resource limits:**
    ```yaml
@@ -756,20 +762,22 @@ See [MULTIARCH.md](MULTIARCH.md) for detailed multi-architecture guide.
 
 6. **Backups:**
    ```bash
-   # Automated daily backup
-   0 2 * * * docker exec lightstack-postgres pg_dump -U lightstack lightstack | gzip > /backups/lightstack-$(date +\%Y\%m\%d).sql.gz
+   # Install the checked backup script from OPERATIONS.md first.
+   0 2 * * * /usr/local/bin/lightstack-backup.sh
    ```
 
 ### Monitoring
 
 **Health check endpoint:**
 ```bash
-curl http://localhost:5001/v3
+curl http://localhost:35357/v3
 ```
 
-**Prometheus metrics** (if enabled):
+**Prometheus metrics** — planned, not yet implemented (no `/metrics` endpoint or
+9090 listener exists as of v0.6.x; see [OPERATIONS.md](OPERATIONS.md#monitoring)
+for what the health endpoints provide today):
 ```bash
-curl http://localhost:9090/metrics
+# curl http://localhost:9090/metrics   # (the endpoint above, once implemented)
 ```
 
 **Container stats:**
@@ -815,25 +823,30 @@ postgres:
 
 ### Lightstack Connection Pool
 
+Connection pool settings are configured in `lightstack.yaml` (not via environment variables):
+
 ```yaml
-lightstack:
-  environment:
-    LIGHTSTACK_DB_MAX_CONNECTIONS: "20"
-    LIGHTSTACK_DB_MAX_IDLE: "5"
-    LIGHTSTACK_DB_CONN_MAX_LIFETIME: "1h"
+database:
+  max_connections: 50
+  min_connections: 2
+  max_conn_lifetime: 1h
+  max_conn_idle_time: 10m
+  health_check_period: 30s
 ```
+
+Mount the adjusted file as shown in [Custom Configuration File](#custom-configuration-file).
 
 ---
 
 ## Summary
 
 **Docker Compose deployment provides:**
-- ✅ One-command deployment (`docker compose up -d`)
+- ✅ One-command deployment (`docker compose -f deployments/docker-compose.yml up -d`)
 - ✅ Automatic health checks
 - ✅ Data persistence
-- ✅ Easy updates (`docker compose pull && docker compose up -d`)
+- ✅ Easy updates (`docker compose -f deployments/docker-compose.yml build && docker compose -f deployments/docker-compose.yml up -d`)
 - ✅ Multi-architecture support (ARM64 + AMD64)
-- ✅ Production-ready configuration
+- ✅ Evaluation configuration; replace the development credentials before exposing services
 
 **Next steps:**
 - [QUICKSTART.md](QUICKSTART.md) - Create your first VM

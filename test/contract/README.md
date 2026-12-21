@@ -19,7 +19,7 @@ Contract tests ensure **100% API compatibility** with OpenStack:
 4. **Implement endpoint** in `internal/{service}/handlers.go`
 5. **Run test** → Confirm GREEN (passes)
 6. **Run full suite** → All tests still pass
-7. **Update GAP_ANALYSIS.md** → Mark endpoint as ✅
+7. **Record the result** → note the run in the PR; the dated report under `docs/testing/` is a historical snapshot, not a live status document
 
 ## Running Contract Tests
 
@@ -29,7 +29,8 @@ Lightstack must be running:
 
 ```bash
 # Start lightstack with Docker Compose
-docker compose up -d
+# (path is relative to the repo root)
+docker compose -f deployments/docker-compose.yml up -d
 
 # Or run directly
 make run
@@ -44,9 +45,9 @@ source ~/.lightstack-env
 # Or set manually
 export OS_AUTH_URL=http://localhost:35357/v3
 export OS_USERNAME=admin
-export OS_PASSWORD=secret
+export OS_PASSWORD=secret  # plain dev stack public default (local testing only)
 export OS_PROJECT_NAME=default
-export OS_USER_DOMAIN_NAME=default
+export OS_USER_DOMAIN_NAME=Default   # the seeded domain name is case-sensitive
 
 # The database of the Lightstack under test, for the few fixtures the API cannot
 # create (contract.Seed). Tests that need it skip when it is unset.
@@ -77,7 +78,8 @@ go test ./test/contract/keystone -run TestKeystoneCreateUser_Contract -v
 ### CI Integration
 
 Contract tests run in the `contract-tests` job of the main CI pipeline
-(`.github/workflows/ci.yml`):
+(`.github/workflows/ci.yml`), as a strict gate: every test must pass, and pipefail preserves a failed test
+command's exit status. CLI conformance checks command behavior separately.
 
 ```yaml
 # .github/workflows/ci.yml — contract-tests job
@@ -94,9 +96,8 @@ Contract tests run in the `contract-tests` job of the main CI pipeline
 ```
 
 The job brings up `deployments/docker-compose.yml`, waits for all five
-service ports, then runs the suite. Note: the job is currently a soft gate
-(`continue-on-error` with a pass-rate floor) — see `ci.yml` for the current
-threshold logic.
+service ports, then runs the suite. The job requires the test command to succeed under pipefail; any failed
+contract test fails CI.
 
 ## Writing Contract Tests
 
@@ -153,13 +154,17 @@ func TestKeystoneCreateUser_Contract(t *testing.T) {
 
 ## Test Coverage
 
-Current endpoint coverage per service (implemented vs. covered, including the
-list of endpoints with zero coverage) is tracked in
+Current endpoint coverage per service (implemented vs. covered, including the list of
+endpoints with zero coverage) is tracked in
 [docs/testing/BLUEPRINT_TEST_COVERAGE.md](../../docs/testing/BLUEPRINT_TEST_COVERAGE.md) —
-consult that matrix instead of any older per-run count in this repo. A
-machine-generated CLI conformance report (`test/cli/results/`, produced by
-`make cli-coverage`) is being added under SPEC-031 and will extend this
+consult that matrix instead of any older per-run count in this repo. A machine-generated
+CLI conformance report (`test/cli/results/`, produced by `make cli-coverage`) extends this
 coverage tracking to the `openstack` CLI surface.
+
+The contract suite requires **every test to pass**; per-command status
+comes from the CLI conformance suite above. The last frozen contract run was **223 of 233
+tests passing (95.7%) on 2026-03-30** — a historical snapshot, not the current pass rate:
+[docs/testing/CONTRACT_TESTS_FINAL.md](../../docs/testing/CONTRACT_TESTS_FINAL.md).
 
 ## Validation Gates
 

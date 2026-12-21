@@ -5,7 +5,7 @@
 
 **Purpose**: Deploy Lightstack on a single host with KVM hypervisor for demonstration and testing
 **Target Audience**: Developers, evaluators, demo environments
-**Production Ready**: No - for single-node demos only (see SCALING.md for production)
+**Production Ready**: No - for single-node demos only; [SCALING](SCALING.md) describes multi-node evaluation and its limits.
 
 ---
 
@@ -226,6 +226,8 @@ docker compose version
 
 ```bash
 # Install PostgreSQL 19
+sudo apt install -y postgresql-common
+sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
 sudo apt install -y postgresql-19 postgresql-client-19
 
 # Start and enable PostgreSQL
@@ -277,13 +279,11 @@ database:
   url: "postgres://lightstack:your-secure-password@localhost:5432/lightstack?sslmode=disable"
 
 keystone:
-  host: "0.0.0.0"
   port: 35357
   jwt_secret: "CHANGE-THIS-IN-PRODUCTION-min-32-chars-required-for-security"
   token_ttl: 24h
 
 nova:
-  host: "0.0.0.0"
   port: 8774
   libvirt_mode: real  # IMPORTANT: Enable real KVM mode
   libvirt_uri: "qemu:///system"
@@ -294,29 +294,23 @@ nova:
   console_reconcile_interval: 30s   # how often expired links are reaped
 
 neutron:
-  host: "0.0.0.0"
   port: 9696
   networking_mode: iptables  # Real networking with iptables
-  external_bridge: "br-ext"  # Bridge created earlier
   vxlan_enabled: false  # Single node doesn't need VXLAN
 
 cinder:
-  host: "0.0.0.0"
   port: 8776
   storage_mode: local  # Local filesystem storage
 
 glance:
-  host: "0.0.0.0"
   port: 9292
   storage_mode: local
 
 metadata:
-  host: "0.0.0.0"
-  port: 8775
+  bind_address: "0.0.0.0:8775"
 
 compute:
   node_id: "compute-node-1"
-  node_name: "lightstack-demo"
   tunnel_ip: "192.168.1.100"  # Replace with your host IP
 EOF
 
@@ -475,7 +469,7 @@ OPENSTACK_API_VERSIONS = {
     "identity": 3,
     "image": 2,
     "volume": 3,
-    "compute": 2.1,
+    "compute": 2,  # integer 2 — Horizon rejects 2.1 here
 }
 
 OPENSTACK_KEYSTONE_MULTIDOMAIN_SUPPORT = True
@@ -1036,7 +1030,7 @@ sudo systemctl restart libvirtd
 
 ```bash
 # Edit PostgreSQL config
-sudo vim /etc/postgresql/18/main/postgresql.conf
+sudo vim /etc/postgresql/19/main/postgresql.conf
 
 # Increase shared_buffers (25% of RAM for demo)
 shared_buffers = 4GB
@@ -1131,7 +1125,7 @@ docker compose up -d
 - ❌ No firewall rules (if UFW disabled)
 - ❌ No intrusion detection
 
-**For Production**: See [SCALING.md](SCALING.md) for secure multi-node deployment.
+**Multi-Node Evaluation**: See [SCALING.md](SCALING.md) for the reference topology and remaining host-validation limits.
 
 ---
 
@@ -1179,5 +1173,5 @@ docker compose up -d
 ---
 
 **Document Version**: 1.0
-**Last Updated**: March 17, 2026
+**Last Updated**: December 21, 2026
 **Tested On**: Ubuntu 24.04 LTS with KVM

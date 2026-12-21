@@ -2,16 +2,16 @@
 
 [![CI Pipeline](https://github.com/cobaltcore-dev/lightstack/actions/workflows/ci.yml/badge.svg)](https://github.com/cobaltcore-dev/lightstack/actions/workflows/ci.yml)
 
-**Status**: v0.6.1 - Production Ready | 104% API Coverage (342/330 endpoints) | 100% Terraform Compatible
-**Last Updated**: April 22, 2026
+**Status**: Unreleased (post-v0.6.1) | Five core OpenStack services | [Terraform conformance harness](test/terraform/README.md)
+**Last Updated**: December 21, 2026
 
 **lightstack** (OpenStack 3 Kubernetes-style) is a lightweight, high-performance implementation of OpenStack APIs in pure Go, inspired by how K3s simplified Kubernetes.
 
 ---
 
-## 🎉 Milestone: 104% API Coverage - Full Terraform Compatibility!
+## 🎯 Coverage & Terraform Compatibility
 
-With **104% API coverage (342/330 endpoints)**, lightstack delivers complete OpenStack Terraform provider compatibility. Existing Terraform scripts and OpenStack CLI commands run against lightstack without any modifications. The Horizon **dashboard is usable for resource management** — networks, volumes and instances can be created from it, while the noVNC console is still open ([report](docs/compatibility/HORIZON_COMPATIBILITY_REPORT.md)).
+The [Flamingo-era blueprint](docs/blueprint.md) estimated **~335 functional operations** against a 330-operation baseline; this is a historical comparison, not a compatibility percentage for today's selected release. The current [Terraform conformance harness](test/terraform/README.md) exercises compute, networks, security groups and volumes with the unmodified provider. Its scope does not include every provider resource or Terraform Swift object storage. The Horizon **dashboard is usable for resource management** — networks, volumes and instances can be created from it, and the noVNC console works in real mode ([report](docs/compatibility/HORIZON_COMPATIBILITY_REPORT.md)).
 
 ## 🎯 What is lightstack?
 
@@ -19,61 +19,65 @@ Just as **K3s** is to Kubernetes, **lightstack** is to OpenStack:
 - **Lightweight**: Single small binary vs multi-GB Python distributions
 - **Fast**: Go-based synchronous architecture (10x faster than traditional OpenStack)
 - **Simple**: One process, one database, zero message queues
-- **Drop-in Compatible**: Use existing Terraform scripts and OpenStack CLI unchanged (Horizon's UI is API-compatible but **not** a drop-in for resource management — see the [compatibility report](docs/compatibility/HORIZON_COMPATIBILITY_REPORT.md))
-- **Production Ready**: All HIGH and MEDIUM priority features complete
-- **Modern**: Serves the two newest stable OpenStack releases, 2026.2 Hibiscus and 2026.1 Gazpacho, selected by `api_version` ([configuration](docs/CONFIGURATION.md#openstack-release))
+- **Client compatibility**: OpenStack CLI and the unmodified Terraform provider drive workflows covered by the [conformance harness](test/terraform/README.md); see the [Horizon report](docs/compatibility/HORIZON_COMPATIBILITY_REPORT.md) for dashboard coverage
+- **Deployment modes**: evaluate APIs in stub mode or use Linux with libvirt/KVM for real VMs; configure deployment secrets before exposing services
+- **Modern**: serves 2026.2 Hibiscus or 2026.1 Gazpacho, selected by `api_version` ([configuration](docs/CONFIGURATION.md#openstack-release))
 
-## 🆕 What's New in v0.6.0
+## 🆕 What's New since v0.6.1
 
-**Code Quality Overhaul** — 39 commits fixing 32 of 42 findings from a comprehensive codebase review:
+**Real mode, tenancy, and hardening** — see [CHANGELOG.md](CHANGELOG.md) (Unreleased) for the full list:
 
-- **Security**: Cryptographic random for MAC addresses and passwords, configurable CORS, SQL injection hardening
-- **Error Handling**: 1,200 inline errors migrated to structured OpenStack-compatible framework — zero internal error leakage
-- **Reliability**: Database transactions for multi-statement ops, goroutine lifecycle with graceful shutdown
-- **Observability**: Unified structured logging with zerolog, scan error logging, swallowed error fixes
-
-See [CHANGELOG.md](CHANGELOG.md) for the full list.
+- **SPEC-009**: single-node real mode — qcow2 overlays, network reconciler, cloud-init metadata, boot-from-volume
+- **SPEC-021**: real noVNC console with revocable one-time tokens + `console-tokens` subcommand
+- **SPEC-023**: tenant scoping & authorization model (`admin_or_owner`, `all_tenants` opt-in, domain-scope refusal)
+- **SPEC-024**: Neutron API fidelity & real-mode networking (root-namespace bridges, external networks)
+- **SPEC-025**: Nova client-discovery fixes + block-storage quota enforcement on all call sites
+- **SPEC-026**: rename to lightstack | **SPEC-027**: database pool injection (ADR-001)
+- **SPEC-014**: Ceph RGW/S3 Glance backend + tenant object storage (EC2 credentials, `/v3/s3tokens`)
+- **Placement** service (`:8778`, stub) and `cleanup` / `healthcheck` subcommands
 
 ## 📦 What's Included
 
-### OpenStack Services (342 Endpoints)
-- **Keystone v3** (Identity) - 61 endpoints - JWT authentication, domains, service catalog, credentials
-- **Nova v2.1** (Compute) - 72 endpoints - VM lifecycle, migrations, console access, availability zones
-- **Neutron v2.0** (Network) - 98 endpoints - L3 routing, security groups, port forwarding, QoS
-- **Cinder v3** (Block Storage) - 73 endpoints - Multi-backend volumes, snapshots, backups, volume groups
-- **Glance v2** (Image Service) - 38 endpoints - Multi-backend images, sharing, import workflow, metadefs
+### OpenStack Services
+- **Keystone v3** (Identity) - JWT authentication, domains, service catalog, credentials, EC2 credentials, `/v3/s3tokens`
+- **Nova v2.1** (Compute) - VM lifecycle, migrations, console access, availability zones
+- **Neutron v2.0** (Network) - L3 routing, security groups, port forwarding, QoS
+- **Cinder v3** (Block Storage) - Multi-backend volumes, snapshots, backups, volume groups
+- **Glance v2** (Image Service) - Multi-backend images, sharing, import workflow, metadefs
+- **Placement** (stub) - version discovery + empty resource-provider listings, for Horizon compatibility
 
-**Total: 342 implemented endpoints** across all five core services (+12 beyond baseline).
+Plus an EC2-compatible **metadata service** (`:8775`, no auth, guest-only trust model).
+
+Coverage is measured in *functional operations*, not raw routes — see [docs/blueprint.md](docs/blueprint.md) for the per-resource detail and the reconciliation of the earlier "342 endpoints / 104%" count.
 
 ### Development Velocity
 - **69+ Sprints Completed** (Sprint 1-70, excluding 43)
-- **+241 Endpoints Added** (from 101 to 342)
-- **+71% Coverage Gain** (from 33% to 104%)
+- **Coverage**: substantial against the 330-endpoint baseline (see [docs/blueprint.md](docs/blueprint.md))
 - **Recent Achievements**:
   - Sprint 66-68: Horizon integration + performance optimization
   - Sprint 56-57: Nova server actions complete
-  - Final Audit: Verified 104% coverage
+  - SPEC-009 → SPEC-027: real-mode single node, noVNC console, tenant scoping, Neutron fidelity, quota enforcement
 
 ### Client Compatibility
 
-**Zero-Modification Migration**: lightstack provides complete API compatibility - use your existing tools unchanged.
+**Client validation**: the [conformance harnesses](test/terraform/README.md) exercise specific workflows. Check their scope when migrating an existing deployment.
 
-- ✅ **Terraform Provider**: All `openstack_*` resources work identically (compute, network, storage)
-- ⚠️ **Horizon Dashboard**: **usable for resource management** — network, volume and instance create work from the UI; open gaps include the noVNC console (F1) ([report](docs/compatibility/HORIZON_COMPATIBILITY_REPORT.md))
+- ✅ **Terraform Provider**: the compat scenario covers compute, networks, security groups and volumes; sc007 checks real-mode SSH, routing and attached storage. Terraform Swift object storage is outside these scenarios ([runbooks](test/terraform/README.md))
+- ⚠️ **Horizon Dashboard**: **usable for resource management** — network, volume and instance create work from the UI; the remaining open gap is domain switching (F18) — F10/F11 were fixed by SPEC-024/#546 ([report](docs/compatibility/HORIZON_COMPATIBILITY_REPORT.md))
 - ✅ **OpenStack CLI**: All `openstack` commands function identically
 - ✅ **gophercloud SDK**: Full Go client library compatibility
 - ✅ **python-openstackclient**: Python client verified
 
-**Migration Path**: Point your Terraform provider or OpenStack client to lightstack endpoints - no script changes required.
+**Migration Path**: configure the Keystone endpoint and credentials, then validate your workflows against the selected API release before migrating.
 
 ### Architecture
-- **Single Binary**: All services in one small process
-- **PostgreSQL 19+**: Unified state management (55 migrations, 35+ tables)
+- **Single Binary**: All services in one process
+- **PostgreSQL 19+ or SQLite**: one state store, backend-specific 001 baselines and release migrations with equivalent schemas
 - **Synchronous Architecture**: No RabbitMQ/message queues (10x faster)
 - **libvirt/KVM**: Real compute virtualization (stub mode for development)
 - **Storage Backends**: Ceph RBD, AWS S3, MinIO, local filesystem (hybrid failover support)
 - **Network Isolation**: Linux namespaces, VXLAN multi-node, iptables security groups
-- **JWT Tokens**: Stateless authentication (HMAC-SHA256, 24-hour TTL)
+- **JWT Tokens**: HMAC-SHA256 signatures and a 24-hour default TTL; validation checks shared database revocation events
 - **Multi-Mode Support**: Seamless development (stub) to production (real) transition
 
 ## 🏗️ Architecture
@@ -82,11 +86,13 @@ See [CHANGELOG.md](CHANGELOG.md) for the full list.
 ┌─────────────────────────────────────────────────────────────┐
 │                         lightstack Binary                           │
 ├─────────────────────────────────────────────────────────────┤
-│  Keystone (Identity)      :35357   [61 endpoints]          │
-│  Nova (Compute)           :8774    [72 endpoints]          │
-│  Neutron (Network)        :9696    [98 endpoints]          │
-│  Cinder (Block Storage)   :8776    [73 endpoints]          │
-│  Glance (Image)           :9292    [38 endpoints]          │
+│  Keystone (Identity)      :35357                      │
+│  Nova (Compute)           :8774                       │
+│  Neutron (Network)        :9696                       │
+│  Cinder (Block Storage)   :8776                       │
+│  Glance (Image)           :9292                       │
+│  Placement (stub)         :8778                       │
+│  Metadata (EC2-style)     :8775                       │
 └─────────────────────────────────────────────────────────────┘
                          ↓
         ┌────────────────┼────────────────┐
@@ -109,7 +115,7 @@ Just as K3s removed heavyweight components from Kubernetes:
 ### Synchronous Architecture
 - No message queues (RabbitMQ/AMQP)
 - Direct libvirt/Ceph/netlink calls
-- Fail-fast design (1-second timeouts)
+- Fail-fast design with bounded external calls
 - Horizontal scaling via load balancer
 
 ### Multi-Tenancy
@@ -125,17 +131,17 @@ Just as K3s removed heavyweight components from Kubernetes:
 **Quick Links**:
 - [Getting Started](docs/QUICKSTART.md) - 5-minute quick start
 - [Single-Node Deployment](docs/SINGLE_NODE_DEPLOYMENT.md) - Deploy with real KVM on one host
-- [Production Scaling](docs/SCALING.md) - Multi-node HA cluster (3-node to 10+)
+- [Multi-Node Evaluation](docs/SCALING.md) - Reference topology and validation limits
 - [Horizon Compatibility Report](docs/compatibility/HORIZON_COMPATIBILITY_REPORT.md) ⭐ **NEW** - Browser-level verification: dashboard **usable** for resource management after #532/#533 (findings F1–F18)
 - [Horizon Integration](docs/HORIZON_INTEGRATION.md) - Web dashboard integration architecture
-- [API Coverage Report](docs/API_COVERAGE_REPORT.md) - Complete 104% coverage analysis
+- [API Coverage Report](docs/API_COVERAGE_REPORT.md) - Superseded by [docs/blueprint.md](docs/blueprint.md)
 
 **Learning Paths**:
 | Goal | Guide | Time |
 |------|-------|------|
 | Quick Evaluation | [QUICKSTART](docs/QUICKSTART.md) → [QUICK_REFERENCE](docs/QUICK_REFERENCE.md) | 30 min |
 | Demo/POC | [SINGLE_NODE_DEPLOYMENT](docs/SINGLE_NODE_DEPLOYMENT.md) → [HORIZON_INTEGRATION](docs/HORIZON_INTEGRATION.md) | 1 day |
-| Production | [ARCHITECTURE](docs/ARCHITECTURE.md) → [SCALING](docs/SCALING.md) → [OPERATIONS](docs/OPERATIONS.md) | 1-2 weeks |
+| Multi-node evaluation | [ARCHITECTURE](docs/ARCHITECTURE.md) → [SCALING](docs/SCALING.md) → [OPERATIONS](docs/OPERATIONS.md) | Host validation required |
 
 ---
 
@@ -175,19 +181,21 @@ sudo ./deploy-single-node.sh
 git clone https://github.com/cobaltcore-dev/lightstack.git
 cd lightstack/deployments
 
-# 2. Start all services (lightstack + Horizon + PostgreSQL + noVNC)
+# 2. Start all services (lightstack + Horizon + PostgreSQL).
+#    The JWT secret is required; the admin password is the shipped `secret`.
+export LIGHTSTACK_JWT_SECRET="$(openssl rand -base64 32)"
 docker compose -f docker-compose-horizon.yml up -d
 
 # 3. Access Horizon Dashboard
 open http://localhost/dashboard
 # Login: Domain=Default, User=admin, Password=secret
+# Change keystone.admin_password before exposing the deployment.
 ```
 
 **What's included**:
 - PostgreSQL 19 database
 - lightstack services (Keystone, Nova, Neutron, Cinder, Glance)
-- Horizon Dashboard
-- noVNC console proxy
+- Horizon Dashboard (OpenStack Flamingo 2025.2)
 - Complete web UI for cloud management
 
 **Documentation**: [docs/UNIFIED_DEPLOYMENT.md](docs/UNIFIED_DEPLOYMENT.md) | [docs/QUICK_REFERENCE.md](docs/QUICK_REFERENCE.md)
@@ -213,14 +221,22 @@ brew install pipx && pipx install python-openstackclient
 export OS_AUTH_URL=http://localhost:35357/v3
 export OS_PROJECT_NAME=default
 export OS_USERNAME=admin
-export OS_PASSWORD=secret
+export OS_PASSWORD=secret  # plain dev stack public default (local testing only)
 export OS_USER_DOMAIN_NAME=Default
 export OS_PROJECT_DOMAIN_NAME=Default
 
-# 5. Test it!
+# 5. Create the prerequisites for a first VM
+openstack network create my-net
+openstack subnet create --network my-net --subnet-range 10.0.0.0/24 my-subnet
+curl -LO https://download.cirros-cloud.net/0.6.2/cirros-0.6.2-x86_64-disk.img
+openstack image create --file cirros-0.6.2-x86_64-disk.img --disk-format qcow2 cirros
+
+# 6. Test it!
 openstack token issue
 openstack server create --flavor m1.small --image cirros --network my-net test-vm
 ```
+
+(See [docs/QUICKSTART.md](docs/QUICKSTART.md) for the guided version of this flow.)
 
 See [docs/QUICKSTART.md](docs/QUICKSTART.md) for the complete quick start guide.
 
@@ -230,12 +246,12 @@ See [docs/QUICKSTART.md](docs/QUICKSTART.md) for the complete quick start guide.
 
 **IMPORTANT**: Horizon dashboard integration is **extended functionality** (not core lightstack feature). Horizon requires independent setup and configuration to work with lightstack. See setup guides below for detailed integration steps.
 
-Lightstack serves the OpenStack APIs that Horizon consumes. **The dashboard is usable for resource management**: creating a network with a subnet, creating a volume and launching an instance all work from the UI, verified in stub and real mode (#532, #533). Open UI gaps: the noVNC console (F1), standalone port create in real mode (F10), router gateways (F11), project create (F13) and domain switching (F18). See the [Horizon Compatibility Report](docs/compatibility/HORIZON_COMPATIBILITY_REPORT.md) (findings F1–F18).
+Lightstack serves the selected OpenStack API release; the bundled Horizon image is Flamingo 2025.2. **The dashboard is usable for resource management**: creating a network with a subnet, creating a volume and launching an instance all work from the UI, verified in stub and real mode (#532, #533). The noVNC console works in real mode (#534, SPEC-021) — it is absent from the stub compose stacks, which ship no console proxy. Standalone port create in real mode (F10) and router gateways (F11) were fixed by SPEC-024/#546 (the Horizon re-pass is still outstanding); the remaining open UI gap is domain switching (F18). See the [Horizon Compatibility Report](docs/compatibility/HORIZON_COMPATIBILITY_REPORT.md) (findings F1–F18).
 
 **Features** — each works through the **API/CLI**; the trailing note is the *dashboard* status from the
 [compatibility report](docs/compatibility/HORIZON_COMPATIBILITY_REPORT.md):
-- ✅ Instance lifecycle (launch, start, stop, delete, resize, rebuild) — ⚠️ the launch wizard's "Create New Volume" boots from the image without creating a volume (F16)
-- ✅ VNC console access (integrated with noVNC proxy) — ❌ UI console shows no guest (F1); `openstack console log show` works
+- ✅ Instance lifecycle (launch, start, stop, delete, resize, rebuild) — ✅ the launch wizard's "Create New Volume" creates a volume from the image and boots from it (F16 fixed, SPEC-020 FR-025)
+- ✅ VNC console access (integrated with noVNC proxy; works in real mode, #534) — absent from the stub stacks, which ship no console proxy
 - ✅ Network topology visualization
 - ✅ Volume management (create, attach, snapshot)
 - ✅ Image management (upload, download, launch)
@@ -266,15 +282,16 @@ OPENSTACK_API_VERSIONS = {
     "identity": 3,
     "image": 2,
     "volume": 3,
-    "compute": 2.1,
+    "compute": 2,  # integer 2 — Horizon rejects 2.1 here
 }
 OPENSTACK_KEYSTONE_MULTIDOMAIN_SUPPORT = True
 OPENSTACK_KEYSTONE_DEFAULT_DOMAIN = "Default"
-SESSION_TIMEOUT = 14400  # 4 hours (matches lightstack token TTL)
+SESSION_TIMEOUT = 14400  # 4 hours (deliberately shorter than lightstack's 24h token_ttl)
 CONSOLE_TYPE = 'VNC'  # a Horizon CONSOLES key; 'novnc' is not one, and fails without calling Nova
 ```
 
-**Login Credentials**: Domain=Default, User=admin, Password=secret
+**Login Credentials**: Domain=Default, User=admin, Password=the seeded `secret` (change
+`keystone.admin_password` before exposing the deployment)
 
 ### 📖 Installation & Deployment
 
@@ -290,12 +307,11 @@ CONSOLE_TYPE = 'VNC'  # a Horizon CONSOLES key; 'novnc' is not one, and fails wi
 - 15-20 minute automated installation
 - See [scripts/README.md](scripts/README.md) for usage
 
-**Production Multi-Node Deployment (For Scaling)** ⭐ NEW:
+**Multi-Node Evaluation**:
 - See [docs/SCALING.md](docs/SCALING.md)
-- Scale from 3-node HA cluster to 10+ node production
-- High availability with HAProxy + Keepalived + Patroni
-- Shared storage with Ceph, VXLAN multi-node networking
-- Load balancing, monitoring, backup, disaster recovery
+- Reference topology, native Ceph build and per-node configuration
+- External database/storage and separate API load-balancer requirements
+- Cross-node guest networking and failover remain gated on issue #52
 
 **Upgrading lightstack**: see [docs/UPGRADING.md](docs/UPGRADING.md).
 
@@ -320,10 +336,10 @@ neutron:
   networking_mode: stub  # "stub", "iptables", or "ebpf"
 
 cinder:
-  storage_mode: local  # "local", "rbd", "s3", or hybrid like "local,rbd"
+  storage_mode: local  # "stub", "local", "rbd", or hybrid like "local,rbd"
 
 glance:
-  storage_mode: local  # "local", "rbd", "s3", or hybrid like "local,s3"
+  storage_mode: local  # "stub", "local", "s3", or hybrid like "local,s3" (Ceph RGW supported)
 ```
 
 **For complete configuration guide, see [docs/CONFIGURATION.md](docs/CONFIGURATION.md)**
@@ -336,20 +352,20 @@ glance:
 lightstack/
 ├── cmd/lightstack/                     # Main binary entry point
 ├── internal/                    # Private packages
-│   ├── keystone/               # Identity service (61 endpoints)
-│   ├── nova/                   # Compute service (72 endpoints)
-│   ├── neutron/                # Network service (98 endpoints)
-│   ├── cinder/                 # Block storage (73 endpoints)
-│   ├── glance/                 # Image service (38 endpoints)
-│   ├── database/               # DB models and migrations (55 migrations)
+│   ├── keystone/               # Identity service
+│   ├── nova/                   # Compute service
+│   ├── neutron/                # Network service
+│   ├── cinder/                 # Block storage
+│   ├── glance/                 # Image service
+│   ├── database/               # DB models and release-migration runner
 │   ├── middleware/             # Auth, logging, CORS, recovery
 │   └── common/                 # Shared utilities
 ├── pkg/                         # Public/reusable packages
 │   ├── hypervisor/             # libvirt abstraction (real + stub modes)
 │   ├── networking/             # netlink, VXLAN, security groups
 │   └── storage/                # Storage backends (RBD, S3, local)
-├── migrations/                  # SQL migrations (110 files - 55 up/down pairs)
-├── test/contract/              # Contract tests (71 test files, TDD-first)
+├── migrations/                  # 001 baselines and release fragments
+├── test/contract/              # Contract tests (gophercloud clients, TDD-first)
 ├── test/*.sh                   # Integration tests (20+ bash scripts)
 ├── config/                     # Configuration files (YAML)
 ├── docs/                       # Documentation
@@ -382,54 +398,65 @@ make fmt
 make lint
 ```
 
+### CLI Subcommands
+
+The binary ships operational subcommands alongside the API servers:
+
+```bash
+lightstack cleanup --dry-run            # Preview destructive release teardown (SPEC-010)
+lightstack healthcheck [--ready|--live] # Probe this node's health endpoints, exit 0/1 (SPEC-013)
+lightstack console-tokens list          # Inspect issued noVNC console tokens (SPEC-021)
+lightstack console-tokens purge         # Revoke console tokens
+```
+
+Without `--dry-run`, `cleanup` destroys the release's VMs, host networking and local storage, including its SQLite database. See [OPERATIONS.md](docs/OPERATIONS.md#cli-subcommands) before using it for uninstall. It is not orphan-only maintenance.
+
 ## Default Credentials
 
-The seed data creates:
+All install paths seed the same admin identity (`admin`, project `default`):
 
-- **User:** `admin`
-- **Password:** `secret`
-- **Project:** `default`
+- **Horizon compose, plain Docker dev stack, single-node script:** the shipped password
+  `secret`. Nothing in the binary refuses it — the deployment starts and serves with it.
+- **Helm:** `secrets.adminPassword` is a required value; the chart refuses to render without it.
 
-**⚠️ Change these in production!**
+**⚠️ Nothing enforces a change.** Change `keystone.admin_password` (or `secrets.adminPassword`
+for Helm) before the deployment is reachable by anyone you do not trust, and change the JWT
+secret with it. The shipped JWT placeholder only produces a `WARN` on stderr.
 
 ## 📊 Project Status
 
-### API Coverage: 104% (342/330 endpoints) ✅ EXCEEDS BASELINE
+### API Coverage and Validation
 
-| Service | Endpoints | Coverage | Status |
-|---------|-----------|----------|--------|
-| Keystone (Identity) | 61 | 100%+ | ✅ Production Ready |
-| Nova (Compute) | 72 | 100%+ | ✅ Production Ready |
-| Neutron (Network) | 98 | 100%+ | ✅ Production Ready |
-| Cinder (Block Storage) | 73 | 100%+ | ✅ Production Ready |
-| Glance (Image) | 38 | 100%+ | ✅ Production Ready |
-| **TOTAL** | **342** | **104%** | ✅ **Production Ready** |
+| Service | Status |
+|---------|--------|
+| Keystone (Identity) | ✅ Feature-complete for the covered surface |
+| Nova (Compute) | ✅ Feature-complete for the covered surface |
+| Neutron (Network) | ✅ Feature-complete for the covered surface |
+| Cinder (Block Storage) | ✅ Feature-complete for the covered surface |
+| Glance (Image) | ✅ Feature-complete for the covered surface |
+| Placement | ⚠️ Stub (version discovery + empty listings, for Horizon) |
+
+**See [docs/blueprint.md](docs/blueprint.md) for the reconciled, per-resource coverage analysis.** (The earlier "104% (342/330)" figure counted raw routes — URL aliases and version discovery — and is superseded.)
 
 **Priority Status**:
-- ✅ **HIGH Priority**: 100% complete (all critical production features)
-- ✅ **MEDIUM Priority**: 100% complete (all important management features)
+- **Release readiness**: validate the deployment mode and client workflows you need; dated [review reports](docs/review/) preserve earlier findings, not a current release verdict
+- ✅ **MEDIUM Priority**: complete for the covered surface
 - ⏳ **LOW Priority**: Optional only (enterprise SSO, DVR - <5% demand)
-
-**See [docs/API_COVERAGE_REPORT.md](docs/API_COVERAGE_REPORT.md) for detailed coverage analysis.**
 
 ### Testing & Validation
 
-- ✅ **Contract Tests**: **157/191 passing (82%)** - Using gophercloud SDK (OpenStack Go client)
-  - Nova: 77/82 (94%) - Core compute operations validated
-  - Neutron: 49/58 (84%) - Networking highly compatible
-  - Glance: 27/29 (93%) - Image service fully functional
-  - Cinder: 4/22 (18%) - Basic volumes work, groups need implementation
-  - Full report: [CONTRACT_TESTS_FINAL_REPORT.md](CONTRACT_TESTS_FINAL_REPORT.md)
+- ✅ **Contract Tests**: every gophercloud contract test must pass in CI. CLI conformance independently verifies command behavior. Historical snapshots remain dated in the testing reports.
+  - Historical snapshot: [CONTRACT_TESTS_FINAL.md](docs/testing/CONTRACT_TESTS_FINAL.md)
 - ✅ **TDD Methodology**: All endpoints developed test-first (RED → GREEN → REFACTOR)
 - ✅ **20+ Integration Tests**: Bash scripts with OpenStack CLI validation
 - ✅ **Schema Validation**: OpenStack API spec compliance
-- ✅ **Horizon Testing**: browser-level verification done — create/write flows work in stub and real mode; the noVNC console is still open (F1) ([report](docs/compatibility/HORIZON_COMPATIBILITY_REPORT.md))
+- ✅ **Horizon Testing**: browser-level verification done — create/write flows work in stub and real mode; the noVNC console works in real mode (#534); F10/F11 were fixed by SPEC-024/#546 (Horizon re-pass outstanding), leaving domain switching (F18) open ([report](docs/compatibility/HORIZON_COMPATIBILITY_REPORT.md))
 - ✅ **Client Compatibility**: OpenStack CLI, Terraform, gophercloud, python-openstackclient
-- 🚀 **CI/CD Strategy**: Comprehensive E2E and automation plan - [E2E_CI_TESTING_STRATEGY.md](E2E_CI_TESTING_STRATEGY.md)
+- 🚀 **CI/CD Strategy**: Comprehensive E2E and automation plan - [E2E_CI_TESTING_STRATEGY.md](docs/testing/E2E_CI_TESTING_STRATEGY.md)
 
 ### Current Capabilities
 
-**✅ Fully Implemented (342 endpoints):**
+**Implemented workflows (coverage depends on mode and backend):**
 - Complete server lifecycle management (create, start, stop, reboot, delete, resize, rebuild)
 - All server actions (migrate, evacuate, rescue, snapshot, backup, password reset)
 - Full networking (L3 routing, floating IPs, port forwarding, security groups, QoS)
@@ -437,7 +464,7 @@ The seed data creates:
 - Volume operations (snapshots, backups, transfers, cloning, volume groups)
 - Image management (upload, download, sharing, import workflow, metadefs)
 - Multi-tenancy (domains, projects, users, groups, RBAC)
-- Console access (VNC, SPICE, Serial, RDP)
+- Console access (noVNC in real mode; serial console log via CLI — SPICE/RDP are refused with a clear error)
 - Tenant usage reporting and availability zones
 - Service catalog management and credential management
 - Performance optimization (pagination, indexes, <3s queries)
@@ -447,7 +474,7 @@ The seed data creates:
 - Neutron DVR/Advanced (~8 endpoints) - Large cloud provider features
 - Nova Microversions (variable) - Incremental enhancements, add on-demand
 
-**Strategic Decision**: lightstack exceeds the OpenStack baseline. Remaining features are enterprise-only with <5% demand, better implemented on-request based on user feedback.
+**Remaining work**: consult [WHATS_LEFT.md](docs/WHATS_LEFT.md) for mode-specific limits, unimplemented features and validation requirements.
 
 ### Performance Characteristics
 
@@ -470,24 +497,23 @@ The seed data creates:
 
 ### Roadmap
 
-**Completed (v0.1-v0.6.0):**
-- ✅ All 5 core OpenStack services (Keystone, Nova, Neutron, Cinder, Glance)
-- ✅ 104% API coverage (342/330 endpoints) - EXCEEDS BASELINE
-- ✅ All HIGH and MEDIUM priority features
-- ✅ Real libvirt/KVM integration with stub mode fallback
+**Completed (v0.1-v0.6.1 + unreleased):**
+- ✅ All 5 core OpenStack services (Keystone, Nova, Neutron, Cinder, Glance) + Placement stub
+- ✅ Substantial coverage vs the 330-endpoint baseline (see [docs/blueprint.md](docs/blueprint.md))
+- ✅ Core API workflows covered by the contract and CLI conformance suites
+- ✅ Real libvirt/KVM integration and a separately selected stub mode; real mode never falls back to fake VMs
 - ✅ Multi-backend storage (Ceph RBD, S3, hybrid failover)
 - ✅ VXLAN multi-node networking
 - ✅ L3 routing, floating IPs, and port forwarding
-- ⚠️ Horizon dashboard: usable for resource management; open gaps include the noVNC console (findings F1–F18)
-- ✅ Comprehensive test coverage (71 contract test files, 20+ integration tests)
-- ✅ Production deployments validated
+- ⚠️ Horizon dashboard: usable for resource management; remaining open gap F18 (findings F1–F18; F10/F11 fixed by SPEC-024/#546, Horizon re-pass outstanding)
+- ✅ Gophercloud contract tests, OpenStack CLI conformance and integration suites
+- ✅ Deployment paths exercised: Compose, KVM/systemd and turnkey scripts; configure real secrets and follow the [upgrade procedure](docs/UPGRADING.md)
 - ✅ Performance optimization (pagination, indexes)
 
-**Current Focus (v0.6.x - Stability & Polish):**
+**Current Focus (stability, real-mode polish & release process):**
 - 🔧 Bug fixes and error handling improvements
 - 🔧 Performance monitoring and optimization
-- 🔧 Documentation enhancements
-- 🔧 Community feedback integration
+- 🔧 Release engineering: version stamping, tagged releases, published images (see the review notes in `docs/review/`)
 
 **Future Considerations (on-demand):**
 - [ ] Additional services (Barbican, Designate, Octavia) - based on user requests
@@ -495,16 +521,17 @@ The seed data creates:
 - [ ] eBPF-based security groups (kernel-space filtering performance boost)
 - [ ] High availability (multi-node control plane)
 
-**Philosophy**: lightstack has exceeded the OpenStack baseline. Focus is now on stability, performance, and real-world production hardening rather than speculative feature additions.
+**Focus**: keep the selected OpenStack releases compatible with client workflows, improve stability and performance, and validate real deployments.
 
 ## 🤝 Contributing
 
 Contributions welcome! See `docs/CONTRIBUTING.md` for guidelines.
 
-**Current focus areas (v0.6.x stability phase):**
+**Current focus areas (stability phase):**
 - Bug fixes and error handling improvements
 - Performance monitoring and optimization
 - Documentation and tutorials
+- Release engineering (tagged releases, published container images, chart alignment)
 - Real-world deployment validation
 - Community feedback integration
 
@@ -526,7 +553,7 @@ Contributions welcome! See `docs/CONTRIBUTING.md` for guidelines.
 ### Deployment Guides
 - **[Unified Deployment](docs/UNIFIED_DEPLOYMENT.md)** - lightstack + Horizon in one command
 - **[Single-Node Deployment](docs/SINGLE_NODE_DEPLOYMENT.md)** ⭐ NEW - Real KVM on one host (demos/POC)
-- **[Production Scaling](docs/SCALING.md)** ⭐ NEW - Multi-node HA cluster (3-node to 10+)
+- **[Multi-Node Evaluation](docs/SCALING.md)** - Reference topology and validation limits
 - **[Docker Deployment](docs/DOCKER_DEPLOYMENT.md)** - Container-specific guide
 - **[Multi-Architecture](docs/MULTIARCH.md)** - ARM64 and AMD64 support
 
@@ -546,7 +573,7 @@ Contributions welcome! See `docs/CONTRIBUTING.md` for guidelines.
 
 ### Development & API
 - **[Architecture](docs/ARCHITECTURE.md)** - System design and components
-- **[API Coverage Report](docs/API_COVERAGE_REPORT.md)** - Complete 104% coverage analysis
+- **[API Coverage Report](docs/API_COVERAGE_REPORT.md)** - Superseded by [docs/blueprint.md](docs/blueprint.md)
 - **[What's Left?](docs/WHATS_LEFT.md)** - Optional enterprise features overview
 - **[API Reference](docs/API.md)** - OpenStack API compatibility details
 - **[Contributing](docs/CONTRIBUTING.md)** - Development guidelines
@@ -558,10 +585,10 @@ Contributions welcome! See `docs/CONTRIBUTING.md` for guidelines.
 - **[eBPF Status](docs/EBPF_STATUS.md)** - eBPF security groups (experimental)
 
 ### Testing & Validation
-- **[Contract Tests](test/contract/README.md)** - 157/191 passing (82%) using gophercloud SDK
-  - Full results: [CONTRACT_TESTS_FINAL_REPORT.md](CONTRACT_TESTS_FINAL_REPORT.md)
+- **[Contract Tests](test/contract/README.md)** - every test must pass in CI; the 2026-03-30 result is a historical snapshot
+  - Historical snapshot: [CONTRACT_TESTS_FINAL.md](docs/testing/CONTRACT_TESTS_FINAL.md)
 - **[Integration Tests](test/)** - 20+ bash scripts for workflow validation
-- **[E2E & CI Strategy](E2E_CI_TESTING_STRATEGY.md)** - Comprehensive testing and automation plan
+- **[E2E & CI Strategy](docs/testing/E2E_CI_TESTING_STRATEGY.md)** - Comprehensive testing and automation plan
 
 **For complete documentation index with learning paths, see [docs/INDEX.md](docs/INDEX.md)**
 
@@ -573,12 +600,11 @@ Apache License 2.0 - See [LICENSE](LICENSE)
 
 **Project**: lightstack - OpenStack 3 Kubernetes-style
 **Inspired by**: K3s (Lightweight Kubernetes)
-**Language**: Go 1.26+
+**Language**: Go 1.27.3+
 **Repository**: github.com/cobaltcore-dev/lightstack
 
 ---
 
-**Status**: ✅ v0.6.0 Production Ready | **Coverage**: 104% (342/330 endpoints) | **Horizon**: usable for resource management
-**Build**: ✅ SUCCESS (35MB) | **Tests**: ✅ 157/191 Contract Tests PASS (82%)
-**Achievement**: 🎉 Exceeds OpenStack Baseline by 12 Endpoints
-**Updated**: March 17, 2026
+**Status**: Unreleased (post-v0.6.1) | Five core OpenStack services | [Terraform conformance harness](test/terraform/README.md)
+**Tests**: ✅ Contract tests and CLI conformance must both pass CI
+**Updated**: December 21, 2026

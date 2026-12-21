@@ -44,7 +44,8 @@ Complete installation guide for Lightstack (OpenStack-compatible cloud platform)
 
 **For Binary Installation:**
 - PostgreSQL 19+ ([install guide](https://www.postgresql.org/download/))
-- Go 1.26+ (for building from source)
+- Go 1.27.3+ (for building from source)
+- `qemu-img` for local storage operations (`qemu-utils` on Ubuntu/Debian, `qemu` via Homebrew)
 
 ---
 
@@ -64,21 +65,25 @@ cd lightstack
 #### Step 2: Start Services
 
 ```bash
-docker compose up -d
+docker compose -f deployments/docker-compose.yml up -d
 ```
 
-This starts:
+This starts two containers:
 - **PostgreSQL** on port 5432
-- **lightstack APIs** on ports 5001, 8774, 9696, 8776, 9292, 8775
+- **lightstack APIs** on ports 35357, 8774, 9696, 8776, 9292, 8778, 8775
+  (Placement on 8778 is published by the plain stack; the Horizon stack omits it)
+
+Caching is off unless `cache.enabled` is set in `lightstack.yaml`; the stack starts no cache
+container.
 
 #### Step 3: Wait for Services
 
 ```bash
 # Check status
-docker compose ps
+docker compose -f deployments/docker-compose.yml ps
 
 # Wait for healthy status
-docker compose logs -f lightstack
+docker compose -f deployments/docker-compose.yml logs -f lightstack
 ```
 
 First startup takes 30-60 seconds as migrations run automatically.
@@ -88,7 +93,7 @@ First startup takes 30-60 seconds as migrations run automatically.
 ```bash
 # Create environment file
 cat > ~/.lightstack-env << 'EOF'
-export OS_AUTH_URL=http://localhost:5001/v3
+export OS_AUTH_URL=http://localhost:35357/v3
 export OS_PROJECT_NAME=default
 export OS_PROJECT_DOMAIN_NAME=Default
 export OS_USERNAME=admin
@@ -124,25 +129,33 @@ For advanced users who want to run Lightstack directly without Docker.
 **Ubuntu/Debian:**
 ```bash
 sudo apt update
-sudo apt install postgresql-14 postgresql-client-14
+sudo apt install -y postgresql-common
+# Enable the official PostgreSQL APT repository for PostgreSQL 19 packages.
+sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+sudo apt install postgresql-19 postgresql-client-19
 sudo systemctl start postgresql
 sudo systemctl enable postgresql
 ```
 
 **macOS:**
 ```bash
-brew install postgresql@14
-brew services start postgresql@14
+brew install postgresql@19
+brew services start postgresql@19
 ```
 
 #### Step 2: Create Database
 
 ```bash
-sudo -u postgres psql << EOF
-CREATE DATABASE lightstack;
+sudo -u postgres psql   # Ubuntu/Debian
+# On macOS with Homebrew, use: psql postgres
+```
+
+In the SQL prompt (development credentials shown):
+
+```sql
 CREATE USER lightstack WITH PASSWORD 'secret';
-GRANT ALL PRIVILEGES ON DATABASE lightstack TO lightstack;
-EOF
+CREATE DATABASE lightstack OWNER lightstack;
+\q
 ```
 
 #### Step 3: Build Lightstack
@@ -168,6 +181,7 @@ sudo mkdir -p /etc/lightstack
 
 # Copy config
 sudo cp config/lightstack.yaml /etc/lightstack/
+sudo cp -R migrations /etc/lightstack/
 
 # Edit config
 sudo nano /etc/lightstack/lightstack.yaml
@@ -181,17 +195,29 @@ database:
 
 #### Step 5: Run Migrations
 
+The local Glance/Cinder backends need a writable `state_path`. For a foreground
+development install, prepare it for the user that will run the binary:
+
 ```bash
-lightstack-migrate up
+sudo install -d -o "$USER" -m 0750 /var/lib/lightstack
+```
+
+For systemd, give it to the service account instead. On macOS, use a directory under
+your home directory and write its absolute path into `state_path`; YAML does not
+expand `$HOME`. The [source quickstart](QUICKSTART.md#path-c--binary-from-source)
+shows that setup without a system-wide state directory.
+
+```bash
+lightstack-migrate up --config /etc/lightstack/lightstack.yaml --migrations /etc/lightstack/migrations
 ```
 
 #### Step 6: Start Lightstack
 
 ```bash
 # Run in foreground
-lightstack --config /etc/lightstack/lightstack.yaml
+lightstack --config /etc/lightstack/lightstack.yaml --migrations /etc/lightstack/migrations
 
-# Or create systemd service (see docs/OPERATIONS.md)
+# The shipped deployments/systemd/lightstack.service uses those same paths.
 ```
 
 ✅ **Installation Complete!** Jump to [Verification](#verification).
@@ -216,7 +242,7 @@ Project:  default
 All OpenStack CLI commands need these environment variables:
 
 ```bash
-export OS_AUTH_URL=http://localhost:5001/v3  # or :35357 for binary
+export OS_AUTH_URL=http://localhost:35357/v3
 export OS_PROJECT_NAME=default
 export OS_PROJECT_DOMAIN_NAME=Default
 export OS_USERNAME=admin
@@ -238,7 +264,7 @@ source ~/.lightstack-env
 
 **Docker Compose:**
 ```bash
-docker compose ps
+docker compose -f deployments/docker-compose.yml ps
 
 # Should show:
 # lightstack            Up (healthy)
@@ -285,9 +311,16 @@ openstack quota show --compute
 
 ### 4. Create Test VM
 
+No image is seeded, so upload one first (the same steps as the quickstart):
+
 ```bash
 # Create network
 openstack network create test-net
+openstack subnet create --network test-net --subnet-range 10.0.0.0/24 test-subnet
+
+# Download and upload a test image
+curl -LO https://download.cirros-cloud.net/0.6.2/cirros-0.6.2-x86_64-disk.img
+openstack image create --file cirros-0.6.2-x86_64-disk.img --disk-format qcow2 cirros
 
 # Create VM
 openstack server create \
@@ -315,7 +348,7 @@ invalid credentials (HTTP 401)
 
 **Solutions:**
 1. Check credentials match defaults (Domain: "Default" with capital D)
-2. Verify Lightstack is running: `docker compose ps` or `curl http://localhost:35357/v3`
+2. Verify Lightstack is running: `docker compose -f deployments/docker-compose.yml ps` or `curl http://localhost:35357/v3`
 3. Check database has domain:
    ```bash
    docker exec lightstack-postgres psql -U lightstack -d lightstack \
@@ -326,15 +359,15 @@ invalid credentials (HTTP 401)
 
 **Symptoms:**
 ```
-Bind for 0.0.0.0:5001 failed: port is already allocated
+Bind for 0.0.0.0:35357 failed: port is already allocated
 ```
 
 **Solutions:**
 ```bash
 # Find what's using the port
-lsof -i:5001
+lsof -i:35357
 
-# Kill the process or change port in docker-compose.yml
+# Kill the process or change port in deployments/docker-compose.yml
 ```
 
 ### Issue: Database Connection Failed
@@ -347,7 +380,7 @@ failed to connect to postgres
 **Solutions:**
 1. Verify PostgreSQL is running:
    ```bash
-   docker compose ps postgres
+   docker compose -f deployments/docker-compose.yml ps postgres
    # or: sudo systemctl status postgresql
    ```
 
@@ -391,7 +424,7 @@ lightstack   Up 2 minutes (unhealthy)
 **Solutions:**
 ```bash
 # Check logs
-docker compose logs lightstack --tail=50
+docker compose -f deployments/docker-compose.yml logs lightstack --tail=50
 
 # Common issues:
 # - Database not ready: wait 10 more seconds
@@ -422,7 +455,7 @@ openstack --version
 
 1. **Check logs:**
    ```bash
-   docker compose logs lightstack
+   docker compose -f deployments/docker-compose.yml logs lightstack
    ```
 
 2. **Check database:**
@@ -432,7 +465,7 @@ openstack --version
 
 3. **Test APIs directly:**
    ```bash
-   curl http://localhost:5001/v3
+   curl http://localhost:35357/v3
    curl http://localhost:8774/v2.1/
    ```
 
@@ -471,10 +504,10 @@ See `docs/OPERATIONS.md` for:
 
 ```bash
 # Docker Compose
-docker compose up -d          # Start services
-docker compose down           # Stop services
-docker compose ps             # Check status
-docker compose logs -f lightstack    # View logs
+docker compose -f deployments/docker-compose.yml up -d          # Start services
+docker compose -f deployments/docker-compose.yml down           # Stop services
+docker compose -f deployments/docker-compose.yml ps             # Check status
+docker compose -f deployments/docker-compose.yml logs -f lightstack    # View logs
 
 # OpenStack CLI
 source ~/.lightstack-env             # Load environment
@@ -492,12 +525,12 @@ docker exec lightstack /app/lightstack-migrate status                    # Migra
 
 | Service | Port | Description |
 |---------|------|-------------|
-| Keystone | 5001 | Identity/Auth (Docker) |
-| Keystone | 35357 | Identity/Auth (Binary) |
+| Keystone | 35357 | Identity/Auth |
 | Nova | 8774 | Compute |
 | Neutron | 9696 | Network |
 | Cinder | 8776 | Block Storage |
 | Glance | 9292 | Images |
+| Placement | 8778 | Placement API (stub; published by the plain Compose stack) |
 | Metadata | 8775 | VM Metadata |
 | PostgreSQL | 5432 | Database |
 

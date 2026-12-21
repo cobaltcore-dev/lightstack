@@ -1,21 +1,21 @@
 # lightstack-Horizon Integration Guide
 
-**Date**: March 17, 2026
-**Version**: Lightstack v1.0 + Horizon Flamingo 2025.2
-**Status**: ⚠️ The Horizon dashboard is **usable for resource management**; its open UI gaps (the noVNC console and others) are listed in the [Horizon Compatibility Report](compatibility/HORIZON_COMPATIBILITY_REPORT.md)
+**Date**: December 21, 2026
+**Version**: Lightstack Unreleased (post-v0.6.1); APIs: 2026.2 Hibiscus or 2026.1 Gazpacho via `api_version`; bundled Horizon: Flamingo 2025.2
+**Status**: ⚠️ The Horizon dashboard is **usable for resource management**; the remaining open UI gap is domain switching (F18) — see the [Horizon Compatibility Report](compatibility/HORIZON_COMPATIBILITY_REPORT.md)
 
 ## Executive Summary
 
-Lightstack serves the APIs OpenStack Horizon (Flamingo 2025.2) consumes, and Horizon renders against it without modifications, patches or workarounds. **The dashboard is usable for resource management**: creating a network with a subnet, creating a volume and launching an instance all work from the UI, verified in stub and real mode (#532, #533). Open UI gaps: the noVNC console (F1), standalone port create in real mode (F10), router gateways (F11), project create (F13) and domain switching (F18). See the [Horizon Compatibility Report](compatibility/HORIZON_COMPATIBILITY_REPORT.md) (findings F1–F18).
+Lightstack serves the APIs OpenStack Horizon (Flamingo 2025.2) consumes, and Horizon renders against it without modifications, patches or workarounds. **The dashboard is usable for resource management**: creating a network with a subnet, creating a volume and launching an instance all work from the UI, verified in stub and real mode (#532, #533). The noVNC console works in real mode (#534, SPEC-021) — it is absent from the stub compose stacks, which ship no console proxy. Standalone port create in real mode (F10) and router gateways (F11) were fixed by SPEC-024/#546 (Horizon re-pass outstanding); the remaining open UI gap is domain switching (F18). See the [Horizon Compatibility Report](compatibility/HORIZON_COMPATIBILITY_REPORT.md) (findings F1–F18).
 
 ### Key Features
 
-- ✅ **342/330 endpoints** implemented (104% coverage)
+- **Historical coverage**: the Flamingo-era [blueprint.md](blueprint.md) estimated ~335 functional operations against its 330-operation baseline; current API releases are validated separately
 - ✅ **JWT-based authentication** with service catalog
 - ✅ **Multi-tenant isolation** enforced at database level
 - ✅ **Microversion support** (Nova 2.1-2.90, Cinder 3.0-3.71)
 - ✅ **Zero modifications required** in Horizon
-- ✅ **Production-ready** deployment
+- ✅ **Deployment guide** for evaluation and proof-of-concept use; configure real secrets before exposing services
 
 ---
 
@@ -107,14 +107,19 @@ X-Auth-Token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
 
 ### Endpoint Coverage
 
-| Service | Endpoints | Coverage |
-|---------|-----------|----------|
-| **Keystone** (Identity) | 61 | 100% ✅ |
-| **Nova** (Compute) | 72 | 100% ✅ |
-| **Neutron** (Network) | 98 | 100% ✅ |
-| **Cinder** (Block Storage) | 73 | 100% ✅ |
-| **Glance** (Image) | 38 | 100% ✅ |
-| **Total** | **342** | **104%** ✅ |
+| Service | Raw routes (incl. aliases/discovery) |
+|---------|-----------|
+| **Keystone** (Identity) | 66 |
+| **Nova** (Compute) | 74 |
+| **Neutron** (Network) | 100 |
+| **Cinder** (Block Storage) | 116 |
+| **Glance** (Image) | 38 |
+| **Total** | **394** |
+
+> This Flamingo-era count estimated ~335 functional operations against the 330-operation baseline —
+> see [blueprint.md](blueprint.md) (the counting authority; its table explains
+> the per-service deductions for discovery routes and aliases) and
+> [API_COVERAGE_REPORT.md](API_COVERAGE_REPORT.md) for the earlier, superseded count.
 
 ### Microversions
 
@@ -200,37 +205,17 @@ X-Auth-Token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
 
 ### Docker Compose
 
-All services use **host networking** (`network_mode: host`) for KVM and namespace access.
+Use the shipped `deployments/docker-compose-kvm.yml` after preparing the Linux host and
+`/opt/lightstack/config/lightstack.yaml`. It supplies host networking, the same state-root
+mount inside and outside, shared `/run/netns`, kernel modules and an explicit config command.
 
-**File**: `deployments/docker-compose-turnkey.yml`
-
-```yaml
-services:
-  memcached:
-    image: memcached:1.6-alpine
-    network_mode: host
-    command: memcached -m 64 -l 0.0.0.0  # Listen on all interfaces
-
-  lightstack:
-    image: lightstack:latest
-    privileged: true  # Required for network namespaces
-    network_mode: host
-    volumes:
-      - /var/run/libvirt:/var/run/libvirt   # the socket's directory: survives a re-created socket
-      - /var/lib/lightstack:/var/lib/lightstack   # state root (state_path), same path on both sides
-      - /opt/lightstack/config:/opt/lightstack/config:ro
-      # The host's network namespaces, shared both ways: the router and DHCP namespaces outlive the
-      # container (SPEC-033 FR-036). The host's /run must be a shared mount, as systemd makes it.
-      - /run/netns:/run/netns:rshared
-      - /lib/modules:/lib/modules:ro   # for modprobe br_netfilter at start (FR-046)
-
-  horizon:
-    image: quay.io/openstack.kolla/horizon:2025.2-ubuntu-noble
-    network_mode: host
-    volumes:
-      - ./horizon-config/config.json:/var/lib/kolla/config_files/config.json:ro
-      - /opt/lightstack/config/horizon-config/local_settings:/var/lib/kolla/config_files/local_settings:ro
+```bash
+docker compose -f deployments/docker-compose-kvm.yml up -d
 ```
+
+For the complete host setup, use [SINGLE_NODE_DEPLOYMENT.md](SINGLE_NODE_DEPLOYMENT.md).
+Connect Horizon using [the standalone guide](HORIZON_DEPLOYMENT.md#standalone-horizon-for-an-existing-cloud).
+Do not turn the stub Horizon stack into a real-mode stack by adding only a libvirt mount.
 
 ### Lightstack Configuration
 
@@ -241,33 +226,27 @@ database:
   url: "postgres://lightstack:PASSWORD@localhost:5432/lightstack?sslmode=disable"
 
 keystone:
-  host: "0.0.0.0"
   port: 35357
   jwt_secret: "CHANGE-ME-IN-PRODUCTION"  # MUST change
   token_ttl: 24h
 
 nova:
-  host: "0.0.0.0"
   port: 8774
   libvirt_mode: real  # real for KVM, stub for development
   libvirt_uri: "qemu:///system"
   console_proxy_base_url: "http://10.2.199.101:6080"   # origin only, no path
 
 neutron:
-  host: "0.0.0.0"
   port: 9696
   networking_mode: iptables  # iptables for real, stub for development
-  external_bridge: "br-ext"
 
 cinder:
-  host: "0.0.0.0"
   port: 8776
-  storage_mode: local  # local, rbd, s3, or hybrid
+  storage_mode: local  # stub, local, rbd, or local,rbd
 
 glance:
-  host: "0.0.0.0"
   port: 9292
-  storage_mode: local
+  storage_mode: local  # stub, local, s3, or local,s3 (rbd is an unimplemented placeholder)
 ```
 
 ### Horizon Configuration
@@ -448,7 +427,8 @@ go test ./test/contract/... -v -count=1
 Lightstack serves the API surface OpenStack Horizon consumes: endpoints, authentication flows and response formats follow the OpenStack specifications, and Horizon needs no modifications to talk to it. Since #532 and #533 the dashboard is usable for resource management as well; the remaining UI gaps are listed in the [Horizon Compatibility Report](compatibility/HORIZON_COMPATIBILITY_REPORT.md) (findings F1–F18).
 
 **Key Strengths**:
-- Complete endpoint coverage (342/330 = 104%)
+- Complete endpoint coverage (~335 functional operations vs the 330-endpoint baseline, [blueprint.md](blueprint.md))
+- The counts above are historical; current validation runs the contract suite for both `api_version` values
 - JWT authentication with service catalog
 - Multi-tenant project isolation
 - Microversion support
