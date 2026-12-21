@@ -5,7 +5,7 @@
 
 **Purpose**: Deploy Lightstack on a single host with KVM hypervisor for demonstration and testing
 **Target Audience**: Developers, evaluators, demo environments
-**Production Ready**: No - for single-node demos only (see SCALING.md for production)
+**Production Ready**: No - for single-node demos only; [SCALING](SCALING.md) describes multi-node evaluation and its limits.
 
 ---
 
@@ -226,6 +226,8 @@ docker compose version
 
 ```bash
 # Install PostgreSQL 19
+sudo apt install -y postgresql-common
+sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
 sudo apt install -y postgresql-19 postgresql-client-19
 
 # Start and enable PostgreSQL
@@ -1123,7 +1125,7 @@ docker compose up -d
 - ❌ No firewall rules (if UFW disabled)
 - ❌ No intrusion detection
 
-**For Production**: See [SCALING.md](SCALING.md) for secure multi-node deployment.
+**Multi-Node Evaluation**: See [SCALING.md](SCALING.md) for the reference topology and remaining host-validation limits.
 
 ---
 

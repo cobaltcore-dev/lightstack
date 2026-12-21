@@ -50,7 +50,8 @@ metadata:
 
 ### Secret
 
-Sensitive values (database password, JWT secret) belong in a Secret, not a ConfigMap.
+Sensitive values (database password, JWT secret and bootstrap admin password) belong in Secrets.
+The full configuration is a Secret because the admin password has no environment override.
 
 ```yaml
 apiVersion: v1
@@ -70,17 +71,18 @@ Generate a strong JWT secret:
 openssl rand -hex 32
 ```
 
-### ConfigMap
+### Configuration Secret
 
-The ConfigMap carries the full `lightstack.yaml` configuration. The database URL and JWT secret are injected at runtime via environment variables (the application reads `LIGHTSTACK_DB_URL` and `LIGHTSTACK_JWT_SECRET` when present, overriding the config file values) — so the ConfigMap itself contains **neither**: Kubernetes expands `$(VAR)` only in container `env:` values, never in ConfigMap data, and the Lightstack loader performs no `${...}` expansion either, so anything left in the file is used verbatim.
+The configuration Secret carries the full `lightstack.yaml` configuration. The database URL and JWT secret are injected at runtime via environment variables (the application reads `LIGHTSTACK_DB_URL` and `LIGHTSTACK_JWT_SECRET` when present, overriding the config file values) — so the configuration file itself contains **neither**: Kubernetes expands `$(VAR)` only in container `env:` values, never in ConfigMap data, and the Lightstack loader performs no `${...}` expansion either, so anything left in the file is used verbatim.
 
 ```yaml
 apiVersion: v1
-kind: ConfigMap
+kind: Secret
 metadata:
   name: lightstack-config
   namespace: lightstack
-data:
+type: Opaque
+stringData:
   lightstack.yaml: |
     database:
       # No url: here — LIGHTSTACK_DB_URL supplies it (see the Deployment env)
@@ -149,12 +151,37 @@ Key settings to adjust before deploying:
 
 | Setting | Description |
 |---------|-------------|
-| `LIGHTSTACK_DB_URL` (Deployment env) | Point at your PostgreSQL instance — the ConfigMap carries no `database.url`; the Deployment's env builds the DSN from the secret-backed `DB_PASSWORD` |
+| `LIGHTSTACK_DB_URL` (Deployment env) | Point at your PostgreSQL instance — the configuration Secret carries no `database.url`; the Deployment's env builds the DSN from the secret-backed `DB_PASSWORD` |
 | `nova.libvirt_mode` | `stub` (dev) or `real` (Linux with KVM) |
 | `neutron.networking_mode` | `stub` (dev) or `iptables` (Linux with privileges) |
 | `cinder.storage_mode` | `stub`, `local`, `rbd`, or `local,rbd` |
 | `glance.storage_mode` | `stub`, `local`, `s3`, or `local,s3` (`rbd`/`local,rbd` accepted but RBD ops are unimplemented placeholders) |
 | `server.cors_allowed_origins` | Your actual Horizon URL(s) |
+
+### PersistentVolumeClaim (local storage mode)
+
+Apply this PVC before the Deployment. The default manifest uses local Cinder/Glance
+backing and one pod; a pod replacement must retain its files.
+
+```yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: lightstack-storage
+  namespace: lightstack
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: standard
+  resources:
+    requests:
+      storage: 50Gi
+```
+
+`ReadWriteOnce` permits read/write mounts on one node, not necessarily one pod.
+It does not coordinate local backing across replicas. This example uses one pod and
+`Recreate`. For multiple nodes, use the chart's multi-node topology with shared
+Glance S3/Cinder RBD and its networking requirements.
 
 ### Deployment
 
@@ -167,15 +194,13 @@ metadata:
   labels:
     app: lightstack
 spec:
-  replicas: 2
+  replicas: 1
   selector:
     matchLabels:
       app: lightstack
   strategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxUnavailable: 0
-      maxSurge: 1
+    # One local-storage pod; avoid a rolling-update overlap on the same PVC.
+    type: Recreate
   template:
     metadata:
       labels:
@@ -278,45 +303,12 @@ spec:
               memory: "1Gi"
       volumes:
         - name: config
-          configMap:
-            name: lightstack-config
+          secret:
+            secretName: lightstack-config
         - name: storage
-          # For local storage mode. Replace with a PVC for persistent storage,
-          # or remove entirely when using rbd/s3 backends.
-          emptyDir: {}
+          persistentVolumeClaim:
+            claimName: lightstack-storage
 ```
-
-> Note: If `cinder.storage_mode` or `glance.storage_mode` is set to `local`, the storage volume above should be a PersistentVolumeClaim, not an `emptyDir`, so image/volume data survives pod restarts.
-
-### PersistentVolumeClaim (local storage mode)
-
-Replace the `emptyDir` volume with this PVC when using `local` storage:
-
-```yaml
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: lightstack-storage
-  namespace: lightstack
-spec:
-  accessModes:
-    - ReadWriteOnce
-  storageClassName: standard
-  resources:
-    requests:
-      storage: 50Gi
-```
-
-Then update the Deployment volume entry:
-
-```yaml
-volumes:
-  - name: storage
-    persistentVolumeClaim:
-      claimName: lightstack-storage
-```
-
-Note that `ReadWriteOnce` limits you to a single replica when using local storage. For multi-replica deployments, use shared backends: Glance `s3` (e.g. Ceph RGW — Glance `rbd` is an unimplemented placeholder) and Cinder `rbd` (Cinder has no `s3` mode).
 
 ### Service
 
@@ -510,10 +502,14 @@ Repeat for each service. This matches the port layout used in the Docker Compose
 For API scaling, persist the database and any local backing files, and configure the multi-node networking/storage requirements in the [chart](../charts/lightstack/README.md). Increasing `replicas` alone does not provide those guarantees:
 
 ```bash
+# Only after replacing local backing and configuring a multi-node topology:
 kubectl scale deployment lightstack -n lightstack --replicas=3
 ```
 
 ### HorizontalPodAutoscaler
+
+This example is for a separately configured shared-backend API deployment. Do not apply
+it to the one-pod local-storage manifest above.
 
 ```yaml
 apiVersion: autoscaling/v2
@@ -644,10 +640,10 @@ nodeSelector:
 
 ```bash
 helm install ls charts/lightstack \
-  --set image.repository=<registry>/lightstack \
-  --set secrets.jwtSecret=<jwt> --set secrets.adminPassword=<pw> \
+  --set image.repository='REPLACE_REGISTRY/lightstack' \
+  --set secrets.jwtSecret='REPLACE_JWT' --set secrets.adminPassword='REPLACE_PASSWORD' \
   --set database.url='sqlite:///var/lib/lightstack/db/lightstack.db' \
-  --set nodeSelector."kubernetes\.io/hostname"=<your-node>
+  --set nodeSelector."kubernetes\.io/hostname"='REPLACE_NODE_NAME'
 ```
 
 What the chart does for a SQLite URL:
@@ -734,7 +730,7 @@ exit
 
 ```bash
 # 3. Remove the debug pod (kubectl debug names it node-debugger-<node>-<suffix>), then start Lightstack.
-kubectl delete pod <node-debugger-pod>
+kubectl delete pod 'REPLACE_NODE_DEBUGGER_POD'
 kubectl scale deployment ls-lightstack --replicas=1
 ```
 
@@ -778,7 +774,7 @@ Do not put the JWT secret or database password in a ConfigMap. Options beyond na
 
 For `cinder.storage_mode: local` or `glance.storage_mode: local`:
 - Use a PVC backed by a block storage class, not `emptyDir`
-- `ReadWriteOnce` limits you to a single pod — for multi-replica deployments use shared backends: Glance `s3` (e.g. Ceph RGW; Glance `rbd` is an unimplemented placeholder) and Cinder `rbd` (Cinder has no `s3` mode)
+- `ReadWriteOnce` confines writable mounts to one node; coordinate replicas and use shared backends for multiple nodes: Glance `s3` (e.g. Ceph RGW; Glance `rbd` is an unimplemented placeholder) and Cinder `rbd` (Cinder has no `s3` mode)
 
 For `rbd` mode, provide Ceph credentials and `ceph.conf` via a separate Secret and mount them at `/etc/ceph/`.
 

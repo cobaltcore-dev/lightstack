@@ -1,1171 +1,278 @@
-# Scaling lightstack: Production Multi-Node Deployment
+# Scaling Lightstack: Multi-Node Evaluation
 
-**📚 Complete Documentation**: See **[INDEX.md](INDEX.md)** for full documentation index with learning paths.
+**Last Updated**: December 21, 2026
 
-
-**Purpose**: Scale Lightstack from single-node demo to production-ready multi-node cluster
-**Target Audience**: DevOps engineers, cloud operators, production deployments
-**Prerequisites**: Understanding of [SINGLE_NODE_DEPLOYMENT.md](SINGLE_NODE_DEPLOYMENT.md)
-
----
-
-## Overview
-
-This guide covers scaling Lightstack from a single demonstration node to a production-ready multi-node cluster with high availability, shared storage, and load balancing.
-
-**Key Differences from Single-Node**:
-- ✅ High Availability (HA) for control plane
-- ✅ Multiple compute nodes for VM distribution
-- ✅ Shared storage backend (Ceph RBD)
-- ✅ VXLAN overlay networking for multi-node
-- ✅ Load balancing for API services
-- ✅ TLS encryption for all endpoints
-- ✅ Production-grade monitoring and logging
-- ✅ Backup and disaster recovery
-
----
+This guide describes a reference topology for evaluating multiple Lightstack nodes.
+Single-node real mode has host validation; multi-node guest networking and failover
+remain gated on [issue #52](https://github.com/cobaltcore-dev/lightstack/issues/52).
+See [the chart's validation scope](../charts/lightstack/README.md). These examples do
+not establish production readiness, VM live migration, network-node failover, or a
+supported VM capacity. Start with [SINGLE_NODE_DEPLOYMENT](SINGLE_NODE_DEPLOYMENT.md).
+Adding API or database replicas does not move existing guests or their disks.
 
 ## Architecture Overview
 
-### Small Production Cluster (3-5 Nodes)
+Use separate load-balancer hosts, Lightstack hosts, a PostgreSQL writer endpoint, and
+the selected storage services. A Lightstack process runs all APIs and dials local
+libvirt; this recipe has no separate API-only controller switch. Every host running
+`nova.libvirt_mode: real`, including controllers, needs KVM/libvirt and local state.
 
-**Recommended for**: 100-500 VMs, small-medium enterprises
+| Example role | Address | Responsibilities |
+|---|---|---|
+| Load balancer | 192.168.10.10 (VIP) | API listeners; separate hosts from Lightstack |
+| controller1 | 192.168.10.11, tunnel 192.168.20.11 | Lightstack, KVM, selected network node |
+| controller2 | 192.168.10.12, tunnel 192.168.20.12 | Lightstack and KVM |
+| compute1 | 192.168.10.21, tunnel 192.168.20.21 | Lightstack and KVM |
+| PostgreSQL | db-writer.example.com:5432 | Externally provisioned PostgreSQL 19 writer endpoint |
+| Ceph / RGW | Site-specific | RBD volumes and separately provisioned S3 image bucket |
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                     Load Balancer (HAProxy)                      │
-│  API Endpoints: 35357, 8774, 8776, 9292, 9696 (HTTPS)          │
-└────────┬──────────────────────────────────┬─────────────────────┘
-         │                                   │
-┌────────▼─────────────┐          ┌─────────▼────────────┐
-│   Controller Node 1   │          │  Controller Node 2   │
-│  (Active)             │◄────────►│  (Standby)           │
-│                       │  Keepalived│                    │
-│ - lightstack Services        │          │ - lightstack Services       │
-│ - PostgreSQL Primary  │          │ - PostgreSQL Replica │
-│ - Horizon Dashboard   │          │ - Horizon Dashboard  │
-└───────┬───────────────┘          └──────┬───────────────┘
-        │                                  │
-        │         ┌────────────────────────┤
-        │         │                        │
-┌───────▼─────────▼───┐  ┌────────────┐  ┌▼────────────┐
-│  Compute Node 1     │  │ Compute 2  │  │ Compute 3   │
-│  - KVM Hypervisor   │  │ - KVM      │  │ - KVM       │
-│  - libvirt          │  │ - libvirt  │  │ - libvirt   │
-│  - VXLAN tunneling  │  │ - VXLAN    │  │ - VXLAN     │
-└──────┬──────────────┘  └─────┬──────┘  └─┬───────────┘
-       │                        │            │
-       └────────────┬───────────┴────────────┘
-                    │
-         ┌──────────▼──────────┐
-         │   Ceph Cluster      │
-         │  (Shared Storage)   │
-         │  - 3+ OSDs          │
-         │  - RBD pools        │
-         └─────────────────────┘
-```
+Assign management and tunnel addresses and verify routing and hostname resolution.
+All nodes need the same database, JWT secret, API release and `neutron.network_node`.
+Give each host a unique stable `LIGHTSTACK_NODE_NAME`, compute UUID and tunnel IP.
 
-**Node Requirements**:
+One node holds every router and network's DHCP namespace. Its uplink must reach the
+external network; route or allow the floating range to that node. Do not advertise it
+from another node or load balancer. See
+[the floating-IP requirements](../charts/lightstack/README.md#floating-ips-real-mode).
 
-| Node Type | Count | CPU | RAM | Disk | Role |
-|-----------|-------|-----|-----|------|------|
-| Controller | 2 | 8 cores | 32 GB | 200 GB SSD | API, DB, UI |
-| Compute | 3+ | 16 cores | 64 GB | 500 GB SSD | VMs (KVM) |
-| Ceph OSD | 3+ | 4 cores | 16 GB | 2-4 TB HDD | Storage |
+## Infrastructure Prerequisites
 
-**Total Minimum**: 8 nodes (2 controllers + 3 compute + 3 Ceph)
+Provision and validate the database and storage independently before Lightstack:
 
-### Large Production Cluster (10+ Nodes)
+- A PostgreSQL 19 database owned by the application/migration role. See
+  [INSTALLATION](INSTALLATION.md) for PostgreSQL and PGDG setup on Ubuntu/Debian.
+  Follow your database provider's tested HA procedure and expose the writable primary.
+  A two-member etcd cluster loses quorum when either member fails; a Patroni design
+  needs a fault-tolerant DCS, such as three members. Install Python tooling in a venv.
+- An initialized Ceph RBD `volumes` pool, matching client libraries and a working
+  config/keyring on each host. The native client opens librados' default identity;
+  copying `ceph.client.lightstack.keyring` alone does not select that identity.
+  Verify access with the same config and identity that the process will use.
+- For `glance.storage_mode: s3`, a separately provisioned RGW/S3 endpoint, existing
+  `images` bucket and credentials for reading/writing/deleting its objects. RBD pools
+  do not create RGW or an S3 bucket. Glance's RBD mode is unimplemented.
+- KVM, libvirt, qemu-img, dnsmasq, iptables, iproute2 and genisoimage on every real-mode
+  host. Follow the single-node guide's host preparation, synchronize clocks, and
+  configure forwarding and bridge netfilter.
+- VXLAN UDP 4789 and node-to-node Neutron TCP 9696 on tunnel addresses, plus the
+  database/storage endpoints. Signed node calls use the shared JWT secret. Select an
+  overlay MTU that fits the underlay.
 
-**Recommended for**: 1000+ VMs, large enterprises, cloud providers
+Lightstack creates per-network VXLAN devices. A separate hard-coded `vxlan-tunnel`
+device does not configure its networks.
 
-```
-┌──────────────────────────────────────────────────────────────────┐
-│              External Load Balancer (Hardware/Cloud)              │
-│         HTTPS: 443 → backends (TLS termination)                  │
-└───────────┬──────────────────────────────────────────────────────┘
-            │
-┌───────────▼─────────────────────────────────────────────────────┐
-│                  Internal Load Balancer Cluster                  │
-│  HAProxy (2 nodes) + Keepalived (VIP: 192.168.10.10)           │
-│  Routes to: Keystone, Nova, Neutron, Cinder, Glance            │
-└───────┬───────────────────┬────────────────────┬─────────────────┘
-        │                   │                    │
-┌───────▼──────┐  ┌────────▼───────┐  ┌────────▼───────┐
-│ Controller 1 │  │ Controller 2   │  │ Controller 3   │
-│ (Active)     │  │ (Active)       │  │ (Standby)      │
-│              │  │                │  │                │
-│ - lightstack API    │  │ - lightstack API      │  │ - lightstack API      │
-│ - Horizon    │  │ - Horizon      │  │ - Horizon      │
-└──────┬───────┘  └────────┬───────┘  └────────┬───────┘
-       │                   │                    │
-       └───────────────────┴────────────────────┘
-                           │
-           ┌───────────────▼─────────────────┐
-           │     PostgreSQL Cluster (HA)     │
-           │  - Patroni (3 nodes)            │
-           │  - etcd (3 nodes)               │
-           │  - Automatic failover           │
-           └───────────────┬─────────────────┘
-                           │
-       ┌───────────────────┴─────────────────────────────┐
-       │                                                  │
-┌──────▼────────┐  ┌──────────────┐  ... ┌──────────────┐
-│ Compute 1     │  │ Compute 2    │      │ Compute N    │
-│ - KVM/libvirt │  │ - KVM/libvirt│      │ - KVM/libvirt│
-│ - VXLAN       │  │ - VXLAN      │      │ - VXLAN      │
-│ - Node Reg    │  │ - Node Reg   │      │ - Node Reg   │
-└───────┬───────┘  └──────┬───────┘      └──────┬───────┘
-        │                  │                     │
-        └──────────────────┴─────────────────────┘
-                           │
-              ┌────────────▼──────────────┐
-              │   Ceph Cluster (HA)       │
-              │  - 5+ OSDs (redundancy)   │
-              │  - RBD pool (replica=3)   │
-              │  - S3 gateway (RGW)       │
-              │  - CephFS (shared files)  │
-              └───────────────────────────┘
-```
+## Build and Configure Each Lightstack Host
 
-**Node Requirements**:
-
-| Node Type | Count | CPU | RAM | Disk | Role |
-|-----------|-------|-----|-----|------|------|
-| Load Balancer | 2 | 4 cores | 8 GB | 100 GB | HA Proxy |
-| Controller | 3 | 16 cores | 64 GB | 500 GB SSD | API, UI |
-| Database | 3 | 8 cores | 32 GB | 500 GB SSD | PostgreSQL + etcd |
-| Compute | 10+ | 32 cores | 128 GB | 1 TB NVMe | VMs |
-| Ceph OSD | 5+ | 8 cores | 32 GB | 4-8 TB HDD | Storage |
-| Ceph MON | 3 | 4 cores | 16 GB | 200 GB SSD | Monitors |
-
-**Total Minimum**: 26 nodes (2 LB + 3 controller + 3 DB + 10 compute + 5 OSD + 3 MON)
-
----
-
-## Scaling Strategy
-
-### Phase 1: Single Node → 3-Node Cluster
-
-**Goal**: Achieve basic high availability
-
-**Steps**:
-1. Add 2nd controller node (PostgreSQL replica)
-2. Add 1st compute node (move VMs from controller)
-3. Deploy Ceph cluster (3 OSDs minimum)
-4. Configure VXLAN networking
-5. Set up load balancer (HAProxy + Keepalived)
-
-**Timeline**: 2-3 days
-
-### Phase 2: 3-Node → 5-Node Cluster
-
-**Goal**: Improve compute capacity and storage redundancy
-
-**Steps**:
-1. Add 2 more compute nodes (total 3 compute)
-2. Add 2 more Ceph OSDs (total 5 OSDs)
-3. Configure Ceph replica factor to 3
-4. Enable VM live migration
-
-**Timeline**: 1-2 days
-
-### Phase 3: 5-Node → Production Cluster (10+ Nodes)
-
-**Goal**: Production-scale deployment
-
-**Steps**:
-1. Add 3rd controller node
-2. Scale compute nodes based on workload
-3. Separate database to dedicated nodes (Patroni + etcd)
-4. Add Ceph MON nodes for monitoring
-5. Implement monitoring (Prometheus + Grafana)
-6. Add backup infrastructure
-
-**Timeline**: 1-2 weeks
-
----
-
-## Deployment Guide: 3-Node HA Cluster
-
-### Node Configuration
-
-**Controller Nodes (2)**:
-- controller1: 192.168.10.11
-- controller2: 192.168.10.12
-- VIP (Keepalived): 192.168.10.10
-
-**Compute Nodes (1-3)**:
-- compute1: 192.168.10.21
-- compute2: 192.168.10.22
-- compute3: 192.168.10.23
-
-**Ceph Nodes (3)**:
-- ceph1: 192.168.10.31 (OSD + MON)
-- ceph2: 192.168.10.32 (OSD + MON)
-- ceph3: 192.168.10.33 (OSD + MON)
-
-**Network Architecture**:
-- Management: 192.168.10.0/24 (all nodes)
-- Tunnel: 192.168.20.0/24 (VXLAN overlay)
-- Storage: 192.168.30.0/24 (Ceph backend)
-- External: 192.168.1.0/24 (floating IPs)
-
-One node is the **network node** (`neutron.network_node`): it holds every router and every network's
-DHCP, and it alone answers ARP for the routers' and floating addresses on its uplink (SPEC-033). Its
-uplink must be on the external network, and the floating range must reach it: on a LAN its ARP answers
-do that; where an underlay delivers only the addresses assigned to a node — a cloud provider's network,
-most routed fabrics — allow the floating range for the network node there.
-
-### Step 1: Prepare All Nodes
-
-**On all nodes**:
+The default `make build` does not include native Ceph support. For the Ceph Quincy
+client path, build on Linux with matching development libraries:
 
 ```bash
-# Update system
-sudo apt update && sudo apt upgrade -y
-
-# Install common packages
-sudo apt install -y \
-    vim \
-    curl \
-    wget \
-    net-tools \
-    htop \
-    iotop \
-    iftop \
-    tcpdump \
-    chrony \
-    python3-pip
-
-# Synchronize time (CRITICAL for distributed systems)
-sudo systemctl enable --now chrony
-sudo chronyc sources
-
-# Configure /etc/hosts with all nodes
-sudo tee -a /etc/hosts <<EOF
-# lightstack Cluster Nodes
-192.168.10.10   lightstack-api lightstack-api.example.com
-192.168.10.11   controller1
-192.168.10.12   controller2
-192.168.10.21   compute1
-192.168.10.22   compute2
-192.168.10.23   compute3
-192.168.10.31   ceph1
-192.168.10.32   ceph2
-192.168.10.33   ceph3
-EOF
-
-# Enable IP forwarding. Lightstack loads br_netfilter and sets net.bridge.bridge-nf-call-iptables
-# and -ip6tables itself at start, and its readiness fails while they do not hold.
-sudo tee -a /etc/sysctl.conf <<EOF
-net.ipv4.ip_forward=1
-net.ipv4.conf.all.forwarding=1
-net.ipv6.conf.all.forwarding=1
-EOF
-
-sudo sysctl -p
+sudo apt install -y gcc pkg-config librados-dev librbd-dev
+mkdir -p bin
+CGO_ENABLED=1 go build -tags ceph,quincy -o bin/lightstack ./cmd/lightstack
+CGO_ENABLED=0 go build -o bin/lightstack-migrate ./cmd/lightstack-migrate
 ```
 
-### Step 2: Deploy PostgreSQL HA (Patroni + etcd)
-
-**On controller1**:
-
-```bash
-# Install PostgreSQL and Patroni
-sudo apt install -y postgresql-19 postgresql-contrib-19 python3-psycopg2
-sudo pip3 install patroni[etcd] python-etcd
-
-# Stop default PostgreSQL
-sudo systemctl stop postgresql
-sudo systemctl disable postgresql
-
-# Install etcd
-sudo apt install -y etcd
-
-# Configure etcd on controller1
-sudo tee /etc/default/etcd <<EOF
-ETCD_NAME="controller1"
-ETCD_DATA_DIR="/var/lib/etcd/controller1"
-ETCD_LISTEN_CLIENT_URLS="http://192.168.10.11:2379,http://127.0.0.1:2379"
-ETCD_ADVERTISE_CLIENT_URLS="http://192.168.10.11:2379"
-ETCD_LISTEN_PEER_URLS="http://192.168.10.11:2380"
-ETCD_INITIAL_ADVERTISE_PEER_URLS="http://192.168.10.11:2380"
-ETCD_INITIAL_CLUSTER="controller1=http://192.168.10.11:2380,controller2=http://192.168.10.12:2380"
-ETCD_INITIAL_CLUSTER_STATE="new"
-ETCD_INITIAL_CLUSTER_TOKEN="etcd-cluster-lightstack"
-EOF
-
-sudo systemctl enable --now etcd
-```
-
-**On controller2** (similar etcd config with different IP):
-
-```bash
-# Install and configure etcd
-sudo apt install -y etcd
-
-sudo tee /etc/default/etcd <<EOF
-ETCD_NAME="controller2"
-ETCD_DATA_DIR="/var/lib/etcd/controller2"
-ETCD_LISTEN_CLIENT_URLS="http://192.168.10.12:2379,http://127.0.0.1:2379"
-ETCD_ADVERTISE_CLIENT_URLS="http://192.168.10.12:2379"
-ETCD_LISTEN_PEER_URLS="http://192.168.10.12:2380"
-ETCD_INITIAL_ADVERTISE_PEER_URLS="http://192.168.10.12:2380"
-ETCD_INITIAL_CLUSTER="controller1=http://192.168.10.11:2380,controller2=http://192.168.10.12:2380"
-ETCD_INITIAL_CLUSTER_STATE="new"
-ETCD_INITIAL_CLUSTER_TOKEN="etcd-cluster-lightstack"
-EOF
-
-sudo systemctl enable --now etcd
-```
-
-**Verify etcd cluster**:
-
-```bash
-etcdctl member list
-etcdctl cluster-health
-```
-
-**Configure Patroni on controller1**:
-
-```bash
-sudo tee /etc/patroni.yml <<EOF
-scope: lightstack-postgres
-namespace: /db/
-name: controller1
-
-restapi:
-  listen: 192.168.10.11:8008
-  connect_address: 192.168.10.11:8008
-
-etcd:
-  hosts: 192.168.10.11:2379,192.168.10.12:2379
-
-bootstrap:
-  dcs:
-    ttl: 30
-    loop_wait: 10
-    retry_timeout: 10
-    maximum_lag_on_failover: 1048576
-    postgresql:
-      use_pg_rewind: true
-      parameters:
-        max_connections: 200
-        shared_buffers: 4GB
-        effective_cache_size: 12GB
-        work_mem: 128MB
-
-  initdb:
-  - encoding: UTF8
-  - data-checksums
-
-  pg_hba:
-  - host replication replicator 192.168.10.0/24 md5
-  - host all all 192.168.10.0/24 md5
-  - host all all 0.0.0.0/0 md5
-
-  users:
-    admin:
-      password: admin-password
-      options:
-        - createrole
-        - createdb
-    replicator:
-      password: replicator-password
-      options:
-        - replication
-
-postgresql:
-  listen: 192.168.10.11:5432
-  connect_address: 192.168.10.11:5432
-  data_dir: /var/lib/postgresql/19/main
-  bin_dir: /usr/lib/postgresql/19/bin
-  pgpass: /tmp/pgpass
-  authentication:
-    replication:
-      username: replicator
-      password: replicator-password
-    superuser:
-      username: postgres
-      password: postgres-password
-  parameters:
-    unix_socket_directories: '/var/run/postgresql'
-
-tags:
-    nofailover: false
-    noloadbalance: false
-    clonefrom: false
-    nosync: false
-EOF
-
-# Create systemd service
-sudo tee /etc/systemd/system/patroni.service <<EOF
-[Unit]
-Description=Patroni PostgreSQL Cluster Manager
-After=syslog.target network.target etcd.service
-
-[Service]
-Type=simple
-User=postgres
-Group=postgres
-ExecStart=/usr/local/bin/patroni /etc/patroni.yml
-KillMode=process
-TimeoutSec=30
-Restart=on-failure
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-sudo systemctl daemon-reload
-sudo systemctl enable --now patroni
-```
-
-**Configure Patroni on controller2** (similar config with different IP).
-
-**Verify Patroni cluster**:
-
-```bash
-patronictl -c /etc/patroni.yml list
-```
-
-Expected output:
-```
-+ Cluster: lightstack-postgres ----+----+-----------+
-| Member      | Host          | Role   | State   |
-+-------------+---------------+--------+---------+
-| controller1 | 192.168.10.11 | Leader | running |
-| controller2 | 192.168.10.12 | Replica| running |
-+-------------+---------------+--------+---------+
-```
-
-### Step 3: Deploy Ceph Storage Cluster
-
-**On all Ceph nodes (ceph1, ceph2, ceph3)**:
-
-```bash
-# Install cephadm
-curl --silent --remote-name --location https://github.com/ceph/ceph/raw/quincy/src/cephadm/cephadm
-chmod +x cephadm
-sudo mv cephadm /usr/local/bin/
-
-# Add Ceph repository
-sudo cephadm add-repo --release quincy
-sudo cephadm install ceph-common
-```
-
-**On ceph1 (bootstrap node)**:
-
-```bash
-# Bootstrap Ceph cluster
-sudo cephadm bootstrap \
-  --mon-ip 192.168.10.31 \
-  --cluster-network 192.168.30.0/24 \
-  --public-network 192.168.10.0/24 \
-  --initial-dashboard-user admin \
-  --initial-dashboard-password admin-password
-
-# Copy SSH keys to other nodes
-ssh-copy-id ceph2
-ssh-copy-id ceph3
-
-# Add nodes to cluster
-sudo ceph orch host add ceph2 192.168.10.32
-sudo ceph orch host add ceph3 192.168.10.33
-
-# Label nodes for MON
-sudo ceph orch host label add ceph1 mon
-sudo ceph orch host label add ceph2 mon
-sudo ceph orch host label add ceph3 mon
-
-# Deploy MONs
-sudo ceph orch apply mon --placement="ceph1,ceph2,ceph3"
-
-# Add OSDs (assuming /dev/sdb is dedicated disk on each node)
-sudo ceph orch daemon add osd ceph1:/dev/sdb
-sudo ceph orch daemon add osd ceph2:/dev/sdb
-sudo ceph orch daemon add osd ceph3:/dev/sdb
-
-# Wait for OSDs to be up
-sudo ceph -s
-```
-
-**Create RBD pools for lightstack**:
-
-```bash
-# Create pools
-sudo ceph osd pool create volumes 128 128
-sudo ceph osd pool create images 64 64
-sudo ceph osd pool create vms 128 128
-
-# Enable RBD application
-sudo ceph osd pool application enable volumes rbd
-sudo ceph osd pool application enable images rbd
-sudo ceph osd pool application enable vms rbd
-
-# Set replica size
-sudo ceph osd pool set volumes size 3
-sudo ceph osd pool set images size 3
-sudo ceph osd pool set vms size 3
-
-# Create Ceph user for lightstack
-sudo ceph auth get-or-create client.lightstack \
-  mon 'allow r' \
-  osd 'allow class-read object_prefix rbd_children, allow rwx pool=volumes, allow rwx pool=images, allow rwx pool=vms' \
-  -o /etc/ceph/ceph.client.lightstack.keyring
-
-# Copy keyring to lightstack nodes
-scp /etc/ceph/ceph.conf controller1:/tmp/
-scp /etc/ceph/ceph.client.lightstack.keyring controller1:/tmp/
-# Repeat for controller2, compute1, compute2, compute3
-```
-
-**Verify Ceph cluster**:
-
-```bash
-sudo ceph -s
-sudo ceph osd tree
-sudo ceph df
-```
-
-### Step 4: Configure Compute Nodes
-
-**On all compute nodes**:
-
-```bash
-# Install KVM and libvirt
-sudo apt install -y \
-    qemu-kvm \
-    libvirt-daemon-system \
-    libvirt-clients \
-    bridge-utils \
-    virt-manager
-
-# Install Ceph client libraries
-sudo apt install -y ceph-common librbd-dev
-
-# Copy Ceph configuration
-sudo cp /tmp/ceph.conf /etc/ceph/
-sudo cp /tmp/ceph.client.lightstack.keyring /etc/ceph/
-sudo chmod 644 /etc/ceph/ceph.conf
-sudo chmod 600 /etc/ceph/ceph.client.lightstack.keyring
-
-# Enable libvirt
-sudo systemctl enable --now libvirtd
-
-# Configure Ceph RBD for libvirt
-sudo tee /etc/libvirt/qemu.conf <<EOF
-user = "root"
-group = "root"
-cgroup_device_acl = [
-    "/dev/null", "/dev/full", "/dev/zero",
-    "/dev/random", "/dev/urandom",
-    "/dev/ptmx", "/dev/kvm", "/dev/kqemu",
-    "/dev/rtc","/dev/hpet", "/dev/vfio/vfio"
-]
-EOF
-
-sudo systemctl restart libvirtd
-
-# Verify Ceph connectivity
-rbd --id lightstack ls volumes
-```
-
-**Configure VXLAN networking**:
-
-```bash
-# Create VXLAN interface for tunneling
-sudo ip link add vxlan-tunnel type vxlan \
-  id 1000 \
-  dstport 4789 \
-  local 192.168.20.21 \  # Change per node: .21, .22, .23
-  nolearning
-
-sudo ip addr add 10.255.0.21/24 dev vxlan-tunnel  # Change per node
-sudo ip link set vxlan-tunnel up
-
-# Make persistent (add to /etc/network/interfaces or netplan)
-```
-
-### Step 5: Deploy Lightstack on Controller Nodes
-
-**On controller1 and controller2**:
-
-```bash
-# Clone lightstack
-cd /opt
-sudo git clone https://github.com/cobaltcore-dev/lightstack.git
-sudo chown -R $USER:$USER lightstack
-cd lightstack
-
-# Build lightstack
-make build
-
-# Create configuration
-mkdir -p /opt/lightstack/config
-cat > /opt/lightstack/config/lightstack.yaml <<EOF
+Use a pinned checkout and matching builds on all hosts. For another Ceph release,
+select its go-ceph tag and libraries; `quincy` does not suit every installed release.
+The native CI job uses `ceph,quincy`.
+
+Create private `/opt/lightstack/config/lightstack.yaml`. Replace example secrets and
+endpoints. This is controller1's config; change its compute UUID/tunnel IP per host:
+
+```yaml
+state_path: /var/lib/lightstack
+api_version: actual
 database:
-  url: "postgres://lightstack:lightstack-password@192.168.10.10:5432/lightstack?sslmode=disable"  # VIP from HAProxy
-
+  url: "postgres://lightstack:REPLACE_DB_PASSWORD@db-writer.example.com:5432/lightstack?sslmode=verify-full"
 keystone:
   port: 35357
-  jwt_secret: "PRODUCTION-SECRET-MIN-32-CHARS-CHANGE-THIS-IMMEDIATELY"
+  jwt_secret: "REPLACE_WITH_ONE_SHARED_RANDOM_SECRET"
+  admin_user: admin
+  admin_password: "REPLACE_ADMIN_PASSWORD"
   token_ttl: 24h
-
 nova:
   port: 8774
   libvirt_mode: real
-  libvirt_uri: "qemu:///system"  # each node dials its own local libvirt
-  # The noVNC console is single-node only in v1 (SPEC-021): each node's token projection
-  # and guest console sockets are node-local. With this, console requests answer 400
-  # "Unavailable console type novnc" instead of a URL that leads nowhere;
-  # `openstack console log show` still works.
+  libvirt_uri: "qemu:///system"
   console_enabled: false
-
 neutron:
   port: 9696
   networking_mode: iptables
-  vxlan_enabled: true  # IMPORTANT: Enable for multi-node
-
+  iptables_enabled: true
+  vxlan_enabled: true
+  network_node: controller1
+  vni_range_start: 1000
+  vni_range_end: 10000
+  vxlan_mtu: 1450
 cinder:
   port: 8776
-  storage_mode: rbd  # IMPORTANT: Use Ceph RBD
+  storage_mode: rbd
   ceph_pool: volumes
   ceph_conf: /etc/ceph/ceph.conf
-
 glance:
   port: 9292
-  storage_mode: s3  # IMPORTANT: Shared image storage via Ceph RGW (S3 API) — Glance RBD is unimplemented
+  storage_mode: s3
   s3_bucket: images
-  s3_endpoint: "http://192.168.10.31:7480"  # Ceph RGW endpoint
-
+  s3_region: us-east-1
+  s3_endpoint: "https://rgw.example.com"
 metadata:
   bind_address: "0.0.0.0:8775"
-
 compute:
-  node_id: "controller1"  # Change per node
-  tunnel_ip: "192.168.20.11"  # Change per node (VXLAN tunnel IP)
-EOF
+  node_id: "b1e0fdca-6247-4b07-8919-4e3583f92a66"
+  tunnel_ip: "192.168.20.11"
+  vxlan_port: 4789
+  heartbeat_interval: 30s
+```
 
-# Run migrations (only on controller1); make build builds bin/lightstack-migrate beside the server
-./bin/lightstack-migrate up -config config/lightstack.yaml
+Install the database CA for `sslmode=verify-full` and URL-encode the password. For an
+RGW private CA, set `glance.s3_ca_bundle` to its PEM bundle and retain verification.
+RBD Cinder does not make Nova's local instance overlays shared or add live migration.
+Multi-node noVNC is unavailable; `console_enabled: false` prevents invalid URLs.
 
-# Create systemd service
-sudo tee /etc/systemd/system/lightstack.service <<EOF
+Create root-owned mode-0600 `/etc/lightstack/s3.env` for the SDK credentials:
+
+```text
+AWS_ACCESS_KEY_ID=REPLACE_ACCESS_KEY
+AWS_SECRET_ACCESS_KEY=REPLACE_SECRET_KEY
+```
+
+Protect the config, prepare local state, and run migrations once with all API writers
+stopped, from the pinned checkout:
+
+```bash
+sudo install -d -m 0700 /var/lib/lightstack
+sudo chmod 0600 /opt/lightstack/config/lightstack.yaml /etc/lightstack/s3.env
+sudo /opt/lightstack/bin/lightstack-migrate up \
+  --config /opt/lightstack/config/lightstack.yaml \
+  --migrations /opt/lightstack/migrations
+```
+
+Install `/etc/systemd/system/lightstack.service` with a different node name per host:
+
+```ini
 [Unit]
-Description=lightstack OpenStack Services
-After=network.target patroni.service
+Description=Lightstack OpenStack Services
+Wants=network-online.target
+After=network-online.target libvirtd.service
 
 [Service]
 Type=simple
 User=root
 WorkingDirectory=/opt/lightstack
+Environment=LIGHTSTACK_NODE_NAME=controller1
+Environment=LIGHTSTACK_ENDPOINT_HOST=lightstack-api.example.com
+Environment=LIGHTSTACK_ENDPOINT_SCHEME=https
+EnvironmentFile=/etc/lightstack/s3.env
 ExecStart=/opt/lightstack/bin/lightstack --config /opt/lightstack/config/lightstack.yaml
 Restart=on-failure
 RestartSec=5
-StandardOutput=journal
-StandardError=journal
 
 [Install]
 WantedBy=multi-user.target
-EOF
+```
 
-# Enable and start
+```bash
 sudo systemctl daemon-reload
 sudo systemctl enable --now lightstack.service
+curl --fail http://localhost:35357/readyz
 ```
 
-### Step 6: Deploy HAProxy Load Balancer
+## API Load Balancing and TLS
 
-**On controller1 and controller2**:
+Use separate load-balancer hosts: Lightstack binds its API ports on all interfaces,
+so HAProxy on a controller's same service port conflicts with it. Provision VIP/failover
+with your tested load-balancer procedure. Enable nonlocal binding if a standby must
+bind a VIP it does not currently own.
 
-```bash
-# Install HAProxy and Keepalived
-sudo apt install -y haproxy keepalived
+Route each API port to the same port on selected nodes, checking `/readyz`. Configure
+TLS and the same advertised DNS name/ports on every node. Routing everything on 443
+to Keystone does not route Nova, Cinder, Glance and Neutron.
 
-# Configure HAProxy
-sudo tee /etc/haproxy/haproxy.cfg <<EOF
-global
-    log /dev/log local0
-    log /dev/log local1 notice
-    chroot /var/lib/haproxy
-    stats socket /run/haproxy/admin.sock mode 660 level admin
-    stats timeout 30s
-    user haproxy
-    group haproxy
-    daemon
+This HAProxy fragment handles Keystone only. Configure catalog ports 8774, 8776, 9292,
+9696 and Placement 8778 similarly before using the cloud:
 
-defaults
-    log     global
-    mode    http
-    option  httplog
-    option  dontlognull
-    timeout connect 5000
-    timeout client  50000
-    timeout server  50000
-
-# Statistics
-listen stats
-    bind *:9000
+```text
+frontend keystone_tls
+    bind :35357 ssl crt /etc/ssl/lightstack/lightstack.pem
     mode http
-    stats enable
-    stats uri /stats
-    stats refresh 30s
-    stats realm HAProxy\ Statistics
-    stats auth admin:password
+    default_backend keystone_api
 
-# Keystone
-listen keystone
-    bind 192.168.10.10:35357
+backend keystone_api
     mode http
     balance roundrobin
-    option httpchk GET /v3
-    server controller1 192.168.10.11:35357 check inter 2000 rise 2 fall 5
-    server controller2 192.168.10.12:35357 check inter 2000 rise 2 fall 5
-
-# Nova
-listen nova
-    bind 192.168.10.10:8774
-    mode http
-    balance roundrobin
-    option httpchk GET /
-    server controller1 192.168.10.11:8774 check inter 2000 rise 2 fall 5
-    server controller2 192.168.10.12:8774 check inter 2000 rise 2 fall 5
-
-# Neutron
-listen neutron
-    bind 192.168.10.10:9696
-    mode http
-    balance roundrobin
-    option httpchk GET /
-    server controller1 192.168.10.11:9696 check inter 2000 rise 2 fall 5
-    server controller2 192.168.10.12:9696 check inter 2000 rise 2 fall 5
-
-# Cinder
-listen cinder
-    bind 192.168.10.10:8776
-    mode http
-    balance roundrobin
-    option httpchk GET /v3
-    server controller1 192.168.10.11:8776 check inter 2000 rise 2 fall 5
-    server controller2 192.168.10.12:8776 check inter 2000 rise 2 fall 5
-
-# Glance
-listen glance
-    bind 192.168.10.10:9292
-    mode http
-    balance roundrobin
-    option httpchk GET /
-    server controller1 192.168.10.11:9292 check inter 2000 rise 2 fall 5
-    server controller2 192.168.10.12:9292 check inter 2000 rise 2 fall 5
-
-# Horizon
-listen horizon
-    bind 192.168.10.10:80
-    mode http
-    balance roundrobin
-    option httpchk GET /
-    server controller1 192.168.10.11:80 check inter 2000 rise 2 fall 5
-    server controller2 192.168.10.12:80 check inter 2000 rise 2 fall 5
-EOF
-
-# Configure Keepalived (controller1 - MASTER)
-sudo tee /etc/keepalived/keepalived.conf <<EOF
-vrrp_script chk_haproxy {
-    script "killall -0 haproxy"
-    interval 2
-    weight 2
-}
-
-vrrp_instance VI_1 {
-    state MASTER  # BACKUP on controller2
-    interface eth0  # Change to your interface
-    virtual_router_id 51
-    priority 101  # 100 on controller2
-    advert_int 1
-
-    authentication {
-        auth_type PASS
-        auth_pass keepalived-secret
-    }
-
-    virtual_ipaddress {
-        192.168.10.10/24 dev eth0 label eth0:vip
-    }
-
-    track_script {
-        chk_haproxy
-    }
-}
-EOF
-
-# Enable services
-sudo systemctl enable --now haproxy
-sudo systemctl enable --now keepalived
-
-# Verify VIP is assigned
-ip addr show eth0
-# Should see 192.168.10.10 on MASTER
-```
-
-### Step 7: TLS Certificate Configuration
-
-**Generate self-signed certificate** (for testing):
-
-```bash
-# On controller1
-sudo mkdir -p /etc/ssl/lightstack
-sudo openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
-  -keyout /etc/ssl/lightstack/lightstack.key \
-  -out /etc/ssl/lightstack/lightstack.crt \
-  -subj "/CN=lightstack-api.example.com"
-
-# Combine for HAProxy
-sudo cat /etc/ssl/lightstack/lightstack.crt /etc/ssl/lightstack/lightstack.key | \
-  sudo tee /etc/ssl/lightstack/lightstack.pem
-
-# Copy to controller2
-scp /etc/ssl/lightstack/* controller2:/tmp/
-ssh controller2 "sudo mkdir -p /etc/ssl/lightstack && sudo mv /tmp/lightstack.* /etc/ssl/lightstack/"
-
-# Update HAProxy config for HTTPS
-sudo tee -a /etc/haproxy/haproxy.cfg <<EOF
-# HTTPS Frontend
-frontend https_front
-    bind *:443 ssl crt /etc/ssl/lightstack/lightstack.pem
-    mode http
-    default_backend keystone
-
-backend keystone
-    mode http
-    balance roundrobin
+    option httpchk GET /readyz
+    http-check expect status 200
     server controller1 192.168.10.11:35357 check
     server controller2 192.168.10.12:35357 check
-EOF
-
-sudo systemctl restart haproxy
 ```
 
-**For production, use Let's Encrypt**:
-
-```bash
-sudo apt install -y certbot python3-certbot-haproxy
-sudo certbot --haproxy -d lightstack-api.example.com
-```
-
-### Step 8: Monitoring and Logging
-
-**Deploy Prometheus + Grafana** — the repository ships no monitoring compose file; create `deployments/monitoring/docker-compose.yml` with the following contents, then:
-
-```bash
-# On separate monitoring node or controller1
-docker compose -f deployments/monitoring/docker-compose.yml up -d
-```
-
-```yaml
-version: '3.8'
-
-services:
-  prometheus:
-    image: prom/prometheus:latest
-    container_name: prometheus
-    restart: unless-stopped
-    ports:
-      - "9090:9090"
-    volumes:
-      - ./prometheus.yml:/etc/prometheus/prometheus.yml
-      - prometheus-data:/prometheus
-    command:
-      - '--config.file=/etc/prometheus/prometheus.yml'
-
-  grafana:
-    image: grafana/grafana:latest
-    container_name: grafana
-    restart: unless-stopped
-    ports:
-      - "3000:3000"
-    environment:
-      - GF_SECURITY_ADMIN_PASSWORD=admin
-    volumes:
-      - grafana-data:/var/lib/grafana
-
-  node-exporter:
-    image: prom/node-exporter:latest
-    container_name: node-exporter
-    restart: unless-stopped
-    ports:
-      - "9100:9100"
-
-volumes:
-  prometheus-data:
-  grafana-data:
-```
-
-**Prometheus configuration** (`prometheus.yml`):
-
-```yaml
-global:
-  scrape_interval: 15s
-
-scrape_configs:
-  # NOTE: Lightstack itself exposes no /metrics endpoint as of v0.6.x — the
-  # lightstack-controllers job below is the planned shape and will scrape
-  # nothing until that ships. Node and C exporters work today.
-  - job_name: 'lightstack-controllers'
-    static_configs:
-      - targets:
-        - '192.168.10.11:9090'
-        - '192.168.10.12:9090'
-
-  - job_name: 'lightstack-compute'
-    static_configs:
-      - targets:
-        - '192.168.10.21:9100'
-        - '192.168.10.22:9100'
-        - '192.168.10.23:9100'
-
-  - job_name: 'ceph'
-    static_configs:
-      - targets:
-        - '192.168.10.31:9283'  # Ceph exporter
-```
-
----
+Use a certificate trusted by clients and proxy timeouts suitable for synchronous VM
+operations. Validate the full HAProxy config before reload. Deploy Horizon separately
+using [HORIZON_DEPLOYMENT](HORIZON_DEPLOYMENT.md); API nodes do not serve a dashboard.
 
 ## Operations
 
 ### Health Checks
 
-**Check cluster status**:
+Check each node's `/readyz`, database writer, Ceph/RGW access and journal logs. The
+process has no Prometheus `/metrics` endpoint; use host/database/storage exporters
+and health monitoring as described in [OPERATIONS](OPERATIONS.md).
 
-```bash
-# PostgreSQL HA
-patronictl -c /etc/patroni.yml list
+### Adding a Node
 
-# HAProxy stats
-curl http://192.168.10.10:9000/stats
-
-# Ceph cluster
-sudo ceph -s
-sudo ceph osd tree
-
-# lightstack services
-systemctl status lightstack.service
-
-# Compute nodes
-openstack compute service list
-```
-
-### Scaling Operations
-
-**Add new compute node**:
-
-```bash
-# 1. Prepare node (install KVM, configure networking)
-# 2. Copy lightstack binary and config
-# 3. Register with compute registry
-# 4. Start lightstack service
-# 5. Verify: openstack compute service list
-```
-
-**Add new OSD**:
-
-```bash
-sudo ceph orch daemon add osd ceph4:/dev/sdb
-sudo ceph osd tree
-```
+Prepare KVM/networking, install the pinned build and private config, assign a unique
+stable node name/compute UUID/tunnel IP and start the service. Registry registration
+happens at startup; there is no separate manual registration command. Verify the
+`compute_nodes` registry and intended guest/network workflow before adding it to the
+API pool. Do not rename a node to repair heartbeats: storage/port bindings use its name.
 
 ### Backup and Disaster Recovery
 
-**Database backup**:
+Use [OPERATIONS](OPERATIONS.md#backup-and-recovery). For external PostgreSQL, replace
+its `docker exec ... pg_dump` producer with `pg_dump` against the writer endpoint using
+private `.pgpass`/`PGPASSFILE` credentials. Preserve `set -euo pipefail`, temporary
+output, gzip validation and publication before pruning. Do not replace an existing
+crontab with a single backup entry.
+
+Dumps do not contain VM disks. Quiesce guests and coordinate the database backup with
+node-local state, RBD snapshots and S3 backups. Snapshots name individual RBD images,
+not pools. On a prepared Ceph administration host, snapshot each image explicitly:
 
 ```bash
-# Automated daily backup script
-sudo tee /usr/local/bin/backup-lightstack-db.sh <<'EOF'
-#!/bin/bash
-BACKUP_DIR="/backup/postgres"
-DATE=$(date +%Y%m%d-%H%M%S)
-mkdir -p $BACKUP_DIR
-
-# Backup from primary
-pg_dump -h 192.168.10.10 -U lightstack -d lightstack | gzip > \
-  $BACKUP_DIR/lightstack-$DATE.sql.gz
-
-# Retain last 7 days
-find $BACKUP_DIR -name "lightstack-*.sql.gz" -mtime +7 -delete
-EOF
-
-sudo chmod +x /usr/local/bin/backup-lightstack-db.sh
-
-# Schedule daily at 2 AM
-echo "0 2 * * * /usr/local/bin/backup-lightstack-db.sh" | sudo crontab -
+set -euo pipefail
+SNAPSHOT_NAME="daily-$(date +%Y%m%d-%H%M%S)"
+IMAGE_LIST=$(sudo rbd ls --pool volumes)
+while IFS= read -r image; do
+  if [ -n "$image" ]; then
+    sudo rbd snap create "volumes/$image@$SNAPSHOT_NAME"
+  fi
+done <<< "$IMAGE_LIST"
 ```
 
-**Ceph snapshots**:
+Inspect/roll back a selected image with consumers stopped and the snapshot matching
+the database/storage recovery point:
 
 ```bash
-# Snapshot volumes pool
-sudo rbd snap create volumes@daily-$(date +%Y%m%d)
-sudo rbd snap ls volumes
-
-# Restore from snapshot
-sudo rbd snap rollback volumes@daily-20260317
+VOLUME_IMAGE=volume-REPLACE_VOLUME_UUID
+SNAPSHOT_NAME=REPLACE_SNAPSHOT_NAME
+sudo rbd snap ls "volumes/$VOLUME_IMAGE"
+sudo rbd snap rollback "volumes/$VOLUME_IMAGE@$SNAPSHOT_NAME"
 ```
+
+An image loop is not an atomic pool-wide snapshot. Snapshots in the same cluster do
+not provide an independent disaster-recovery copy.
 
 ### Failover Testing
 
-**Test database failover**:
+On disposable infrastructure, independently test database primary loss, load-balancer
+loss, API process loss and network-node loss. Observe existing guests/cross-node traffic
+rather than only API liveness. Record recovery steps/data loss. API/DB failover does
+not prove guest migration or network-node failover; resolve these limits before production.
 
-```bash
-# On controller1 (primary)
-sudo systemctl stop patroni
+## Further Reading
 
-# Verify failover
-patronictl -c /etc/patroni.yml list
-# controller2 should become Leader
-
-# Restart controller1
-sudo systemctl start patroni
-# Should rejoin as Replica
-```
-
-**Test HAProxy failover**:
-
-```bash
-# On controller1
-sudo systemctl stop keepalived
-
-# Verify VIP moved to controller2
-ip addr show eth0
-
-# Restart
-sudo systemctl start keepalived
-```
-
----
-
-## Performance Tuning
-
-### Database Optimization
-
-```sql
--- Connection pooling (PgBouncer)
-sudo apt install -y pgbouncer
-
--- /etc/pgbouncer/pgbouncer.ini
-[databases]
-lightstack = host=192.168.10.10 port=5432 dbname=lightstack
-
-[pgbouncer]
-listen_addr = 127.0.0.1
-listen_port = 6432
-auth_type = md5
-auth_file = /etc/pgbouncer/userlist.txt
-pool_mode = transaction
-max_client_conn = 1000
-default_pool_size = 50
-```
-
-### Ceph Performance
-
-```bash
-# Enable fast read for RBD
-sudo rbd feature enable volumes fast-diff
-sudo rbd feature enable images fast-diff
-
-# Tune OSD settings
-sudo ceph tell osd.* config set osd_max_backfills 4
-sudo ceph tell osd.* config set osd_recovery_max_active 4
-```
-
-### Network Optimization
-
-```bash
-# Increase MTU for VXLAN
-sudo ip link set dev vxlan-tunnel mtu 8950
-
-# Enable jumbo frames on storage network
-sudo ip link set dev eth1 mtu 9000  # Ceph storage network
-```
-
----
-
-## Troubleshooting
-
-### Compute Node Not Registering
-
-```bash
-# Check compute registry
-psql -h 192.168.10.10 -U lightstack -d lightstack \
-  -c "SELECT * FROM compute_nodes;"
-
-# Force re-registration
-# Edit config: change node_id
-sudo systemctl restart lightstack.service
-```
-
-### VXLAN Connectivity Issues
-
-```bash
-# Check VXLAN interface
-ip -d link show vxlan-tunnel
-
-# Test tunnel connectivity
-ping 10.255.0.22  # From compute1 to compute2
-
-# Verify FDB entries
-bridge fdb show dev vxlan-tunnel
-```
-
-### Ceph Slow Performance
-
-```bash
-# Check OSD performance
-sudo ceph osd perf
-
-# Check network latency
-iperf3 -c ceph2  # From ceph1
-
-# Reweight slow OSDs
-sudo ceph osd reweight osd.1 0.9
-```
-
----
-
-## Security Best Practices
-
-1. **Change all default passwords**
-2. **Use TLS for all endpoints** (Let's Encrypt)
-3. **Isolate management network** (VLANs)
-4. **Enable firewall rules** (iptables/UFW)
-5. **Regular security updates** (unattended-upgrades)
-6. **Audit logging** (centralized syslog)
-7. **Access control** (SSH keys only, no passwords)
-8. **Secrets management** (Vault for sensitive configs)
-
----
-
-## Conclusion
-
-This scaling guide provides a deployment pattern for a multi-node Lightstack with:
-- ✅ High Availability (2-3 controllers)
-- ✅ Horizontal Scaling (N compute nodes)
-- ✅ Shared Storage (Ceph RBD)
-- ✅ Load Balancing (HAProxy + Keepalived)
-- ✅ Multi-node Networking (VXLAN)
-- ✅ Monitoring (Prometheus + Grafana)
-- ✅ Backup & DR (automated backups)
-
-**Next Steps**:
-- Implement CI/CD for Lightstack updates
-- Add more compute nodes based on workload
-- Scale Ceph cluster for capacity
-- Integrate with external authentication (LDAP/AD)
-- Deploy additional OpenStack services (if needed)
-
----
-
-**Document Version**: 1.0
-**Last Updated**: December 21, 2026
-**Tested On**: Ubuntu 24.04 LTS (3-node cluster)
+- [Chart deployment and validation scope](../charts/lightstack/README.md)
+- [Single-node host testing](specs/009-single-node-real-mode/HOST-TESTING.md)
+- [Operations and recovery](OPERATIONS.md)
+- [Upgrading](UPGRADING.md)

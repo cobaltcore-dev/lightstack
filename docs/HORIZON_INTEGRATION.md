@@ -205,38 +205,17 @@ X-Auth-Token: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
 
 ### Docker Compose
 
-All services use **host networking** (`network_mode: host`) for KVM and namespace access.
+Use the shipped `deployments/docker-compose-kvm.yml` after preparing the Linux host and
+`/opt/lightstack/config/lightstack.yaml`. It supplies host networking, the same state-root
+mount inside and outside, shared `/run/netns`, kernel modules and an explicit config command.
 
-**File**: create `deployments/docker-compose-turnkey.yml` (the shipped KVM stack is
-`deployments/docker-compose-kvm.yml`; this example adds Horizon and memcached to it)
-
-```yaml
-services:
-  memcached:
-    image: memcached:1.6-alpine
-    network_mode: host
-    command: memcached -m 64 -l 0.0.0.0  # Listen on all interfaces
-
-  lightstack:
-    image: lightstack:latest
-    privileged: true  # Required for network namespaces
-    network_mode: host
-    volumes:
-      - /var/run/libvirt:/var/run/libvirt   # the socket's directory: survives a re-created socket
-      - /var/lib/lightstack:/var/lib/lightstack   # state root (state_path), same path on both sides
-      - /opt/lightstack/config:/opt/lightstack/config:ro
-      # The host's network namespaces, shared both ways: the router and DHCP namespaces outlive the
-      # container (SPEC-033 FR-036). The host's /run must be a shared mount, as systemd makes it.
-      - /run/netns:/run/netns:rshared
-      - /lib/modules:/lib/modules:ro   # for modprobe br_netfilter at start (FR-046)
-
-  horizon:
-    image: quay.io/openstack.kolla/horizon:2025.2-ubuntu-noble
-    network_mode: host
-    volumes:
-      - ./horizon-config/config.json:/var/lib/kolla/config_files/config.json:ro
-      - /opt/lightstack/config/horizon-config/local_settings:/var/lib/kolla/config_files/local_settings:ro
+```bash
+docker compose -f deployments/docker-compose-kvm.yml up -d
 ```
+
+For the complete host setup, use [SINGLE_NODE_DEPLOYMENT.md](SINGLE_NODE_DEPLOYMENT.md).
+Connect Horizon using [the standalone guide](HORIZON_DEPLOYMENT.md#standalone-horizon-for-an-existing-cloud).
+Do not turn the stub Horizon stack into a real-mode stack by adding only a libvirt mount.
 
 ### Lightstack Configuration
 

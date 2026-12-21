@@ -38,14 +38,12 @@ Choose your deployment strategy based on your use case.
   - Hardware requirements and setup guide
   - 6 demonstration scenarios included
 
-#### Production
+#### Scaling and Upgrades
 - **[SCALING](SCALING.md)** ⭐ **NEW**
-  - Multi-node production architecture (3-node to 10+ nodes)
-  - High availability (HAProxy + Keepalived + Patroni)
-  - Shared storage with Ceph (RBD pools)
-  - VXLAN multi-node networking
-  - Load balancing, monitoring, backup, disaster recovery
-  - Complete production operations guide
+  - Multi-node evaluation topology and current validation limits
+  - Requirements for external database HA, Ceph RBD and RGW
+  - Native Ceph build and per-node configuration
+  - Separate API load balancers, backup and recovery
 - **[UPGRADING](UPGRADING.md)** - What to do when upgrading to each release
 
 #### Kubernetes
@@ -215,7 +213,7 @@ Analysis of dashboard compatibility and integration options.
 ### Path 3: Production Deployment (1-2 weeks)
 1. [ARCHITECTURE](ARCHITECTURE.md) - Understand system design
 2. [SINGLE_NODE_DEPLOYMENT](SINGLE_NODE_DEPLOYMENT.md) - Test on single node first
-3. [SCALING](SCALING.md) - Deploy multi-node cluster
+3. [SCALING](SCALING.md) - Evaluate multi-node topology and remaining limits
 4. [OPERATIONS](OPERATIONS.md) - Learn operational tasks
 5. [TROUBLESHOOTING](TROUBLESHOOTING.md) - Handle common issues
 

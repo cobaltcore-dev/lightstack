@@ -27,7 +27,9 @@ macOS and non-Linux hosts. See [NETWORKING_MODES.md](NETWORKING_MODES.md) and
 ## Prerequisites
 
 - **Docker** (with Compose v2) — for paths A and B
-- **Go 1.27.3+** — for path C only
+- **Go 1.27.3+** and **Python 3** — for path C (Python writes a safely quoted local config)
+- **qemu-img** — for local volume operations in path C (`brew install qemu` on macOS,
+  `sudo apt install qemu-utils` on Ubuntu/Debian); the Docker image includes it
 - **OpenStack CLI** (optional but recommended):
 
 ```bash
@@ -159,16 +161,28 @@ Details: [UNIFIED_DEPLOYMENT.md](UNIFIED_DEPLOYMENT.md) ·
 git clone https://github.com/cobaltcore-dev/lightstack.git
 cd lightstack
 
-# Start PostgreSQL (the image configured by Makefile) and apply migrations
-make db-up
-make migrate   # runs lightstack-migrate via `go run` — no external CLI needed;
-               # make run also auto-applies at startup
+# Keep development config and local image/volume state writable by this user.
+umask 077
+export LIGHTSTACK_DEV_CONFIG="$HOME/.config/lightstack/dev.yaml"
+export LIGHTSTACK_DEV_STATE="$HOME/.local/share/lightstack"
+mkdir -p "$(dirname "$LIGHTSTACK_DEV_CONFIG")" "$LIGHTSTACK_DEV_STATE"
+cp config/lightstack.yaml "$LIGHTSTACK_DEV_CONFIG"
+python3 - "$LIGHTSTACK_DEV_CONFIG" "$LIGHTSTACK_DEV_STATE" <<'PYCFG'
+import json, pathlib, sys
+p = pathlib.Path(sys.argv[1])
+p.write_text(p.read_text() + "\nstate_path: " + json.dumps(sys.argv[2]) + "\n")
+PYCFG
 
-# Build and run (config/lightstack.yaml is used by default)
-make run
+# PostgreSQL uses the image configured by Makefile. Both binaries use the same config.
+make db-up
+make build
+./bin/lightstack-migrate up --config "$LIGHTSTACK_DEV_CONFIG" --migrations "$PWD/migrations"
+./bin/lightstack --config "$LIGHTSTACK_DEV_CONFIG" --migrations "$PWD/migrations"
 ```
 
-The binary is `bin/lightstack`. It starts seven HTTP servers on localhost:
+The binary is `bin/lightstack`. The shipped config uses stub compute/networking with local
+image and volume backing; `state_path` above avoids requiring write access to
+`/var/lib/lightstack`. It starts seven HTTP servers reachable on localhost:
 
 | Port | Service |
 |------|---------|

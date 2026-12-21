@@ -45,6 +45,7 @@ Complete installation guide for Lightstack (OpenStack-compatible cloud platform)
 **For Binary Installation:**
 - PostgreSQL 19+ ([install guide](https://www.postgresql.org/download/))
 - Go 1.27.3+ (for building from source)
+- `qemu-img` for local storage operations (`qemu-utils` on Ubuntu/Debian, `qemu` via Homebrew)
 
 ---
 
@@ -180,6 +181,7 @@ sudo mkdir -p /etc/lightstack
 
 # Copy config
 sudo cp config/lightstack.yaml /etc/lightstack/
+sudo cp -R migrations /etc/lightstack/
 
 # Edit config
 sudo nano /etc/lightstack/lightstack.yaml
@@ -193,17 +195,29 @@ database:
 
 #### Step 5: Run Migrations
 
+The local Glance/Cinder backends need a writable `state_path`. For a foreground
+development install, prepare it for the user that will run the binary:
+
 ```bash
-lightstack-migrate up
+sudo install -d -o "$USER" -m 0750 /var/lib/lightstack
+```
+
+For systemd, give it to the service account instead. On macOS, use a directory under
+your home directory and write its absolute path into `state_path`; YAML does not
+expand `$HOME`. The [source quickstart](QUICKSTART.md#path-c--binary-from-source)
+shows that setup without a system-wide state directory.
+
+```bash
+lightstack-migrate up --config /etc/lightstack/lightstack.yaml --migrations /etc/lightstack/migrations
 ```
 
 #### Step 6: Start Lightstack
 
 ```bash
 # Run in foreground
-lightstack --config /etc/lightstack/lightstack.yaml
+lightstack --config /etc/lightstack/lightstack.yaml --migrations /etc/lightstack/migrations
 
-# Or create systemd service (see docs/OPERATIONS.md)
+# The shipped deployments/systemd/lightstack.service uses those same paths.
 ```
 
 ✅ **Installation Complete!** Jump to [Verification](#verification).

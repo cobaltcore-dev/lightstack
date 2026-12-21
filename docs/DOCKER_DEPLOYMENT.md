@@ -262,26 +262,15 @@ Contains:
     - Survives container restarts
 ```
 
-> ⚠️ **Volume migration required when upgrading an existing deployment.** The
-> Postgres data-volume mount path changed from `/var/lib/postgresql/data` to
-> `/var/lib/postgresql` (Postgres 19+ stores its data in a versioned
-> subdirectory such as `18/docker/`, so the volume must be mounted one level
-> up). A pre-existing named volume that was mounted at the old `/data` path
-> will appear **empty** after `docker compose -f deployments/docker-compose.yml down && ... up` — the data is still
-> in the volume, but Postgres no longer reads it, so the apparent data loss is
-> silent.
-
-**Before upgrading**, back up the database:
-
-```bash
-docker exec lightstack-postgres pg_dump -U lightstack lightstack > lightstack-backup.sql
-```
-
-**After upgrading**, if the database appears empty, restore from the backup:
-
-```bash
-docker exec -i lightstack-postgres psql -U lightstack lightstack < lightstack-backup.sql
-```
+> PostgreSQL 19 stores data under a versioned directory such as `19/docker/` beneath
+> the mounted `/var/lib/postgresql` root. It cannot open a data directory initialized by
+> an older PostgreSQL major version. Back up before changing the image or volume layout.
+>
+> The Lightstack migration squash also requires a fresh application database. A pre-squash
+> dump cannot initialize the current build; restore it only with the matching earlier build
+> if reverting. Follow [UPGRADING.md](UPGRADING.md) rather than blindly restoring an old dump
+> after an image update. For same-version recovery, use the
+> [backup/restore procedure](OPERATIONS.md#backup-and-recovery).
 
 ---
 
@@ -423,10 +412,17 @@ docker exec lightstack-postgres psql -U lightstack -d lightstack \
   -c "SELECT id, name, status FROM instances;"
 
 # Backup database
-docker exec lightstack-postgres pg_dump -U lightstack lightstack > backup.sql
+set -euo pipefail
+umask 077
+docker exec lightstack-postgres pg_dump -U lightstack lightstack > backup.sql.tmp
+mv backup.sql.tmp backup.sql
+```
 
-# Restore database
-cat backup.sql | docker exec -i lightstack-postgres psql -U lightstack lightstack
+For same-version recovery, stop all API writers and restore into an empty application-owned
+database. Follow [OPERATIONS](OPERATIONS.md#database-restore), then run:
+
+```bash
+docker exec -i lightstack-postgres psql -v ON_ERROR_STOP=1 -U lightstack lightstack < backup.sql
 ```
 
 ### Running on SQLite (single node)
@@ -576,11 +572,14 @@ docker compose -f deployments/docker-compose.yml logs lightstack
 # Find what's using the port
 lsof -i:35357
 
-# Option 1: Kill the process
-kill -9 <PID>
+# Option 1: Stop the conflicting process after identifying it
+PID=REPLACE_WITH_IDENTIFIED_PID
+kill "$PID"
+```
 
-# Option 2: Change lightstack port
-# Edit deployments/docker-compose.yml:
+Or change the published port in `deployments/docker-compose.yml`:
+
+```yaml
 ports:
   - "35358:35357"   # Use different port
 ```
@@ -762,8 +761,8 @@ See [MULTIARCH.md](MULTIARCH.md) for detailed multi-architecture guide.
 
 6. **Backups:**
    ```bash
-   # Automated daily backup
-   0 2 * * * docker exec lightstack-postgres pg_dump -U lightstack lightstack | gzip > /backups/lightstack-$(date +\%Y\%m\%d).sql.gz
+   # Install the checked backup script from OPERATIONS.md first.
+   0 2 * * * /usr/local/bin/lightstack-backup.sh
    ```
 
 ### Monitoring

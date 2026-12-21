@@ -204,7 +204,7 @@ docker compose -f deployments/docker-compose.yml logs lightstack | grep "slow qu
 
 Lightstack exposes **no `/metrics` endpoint and no Prometheus listener as of
 v0.6.x** — the monitoring surface today is the per-service health endpoints
-(`lightstack healthcheck`, the `/v3`-style unauthenticated liveness probes) and
+(`lightstack healthcheck`, `/livez` and `/readyz`) and
 the structured JSON logs. A Prometheus exporter is planned; when it ships, the
 expected shape is:
 
@@ -231,17 +231,23 @@ curl http://localhost:9090/metrics
 #!/bin/bash
 # /usr/local/bin/lightstack-backup.sh
 
-BACKUP_DIR="/backups/lightstack"
+set -euo pipefail
+umask 077
+BACKUP_DIR="${LIGHTSTACK_BACKUP_DIR:-/backups/lightstack}"
 DATE=$(date +%Y%m%d-%H%M%S)
 BACKUP_FILE="$BACKUP_DIR/lightstack-$DATE.sql.gz"
 
-mkdir -p $BACKUP_DIR
+mkdir -p "$BACKUP_DIR"
+TEMP_BACKUP=$(mktemp "$BACKUP_DIR/.lightstack-backup.XXXXXX")
+trap 'rm -f "$TEMP_BACKUP"' EXIT
 
-# Create backup
-docker exec lightstack-postgres pg_dump -U lightstack lightstack | gzip > $BACKUP_FILE
+# Publish only a successful, readable dump. pipefail preserves pg_dump failures.
+docker exec lightstack-postgres pg_dump -U lightstack lightstack | gzip > "$TEMP_BACKUP"
+gzip -t "$TEMP_BACKUP"
+mv "$TEMP_BACKUP" "$BACKUP_FILE"
 
-# Keep only last 7 days
-find $BACKUP_DIR -name "lightstack-*.sql.gz" -mtime +7 -delete
+# Prune only after publishing a valid backup.
+find "$BACKUP_DIR" -name "lightstack-*.sql.gz" -mtime +7 -delete
 
 echo "Backup completed: $BACKUP_FILE"
 ```
@@ -255,29 +261,55 @@ echo "Backup completed: $BACKUP_FILE"
 **Manual backup:**
 ```bash
 # Backup
-docker exec lightstack-postgres pg_dump -U lightstack lightstack > lightstack-backup.sql
+set -euo pipefail
+umask 077
+docker exec lightstack-postgres pg_dump -U lightstack lightstack > lightstack-backup.sql.tmp
+mv lightstack-backup.sql.tmp lightstack-backup.sql
 
 # Compressed backup
-docker exec lightstack-postgres pg_dump -U lightstack lightstack | gzip > lightstack-backup.sql.gz
+docker exec lightstack-postgres pg_dump -U lightstack lightstack | gzip > lightstack-backup.sql.gz.tmp
+gzip -t lightstack-backup.sql.gz.tmp
+mv lightstack-backup.sql.gz.tmp lightstack-backup.sql.gz
 ```
 
 ### Database Restore
 
+Restore into an empty database owned by the application role, using the database version
+and Lightstack build matching the backup. Stop every API writer first. Choose one input
+format below; do not overlay a dump onto an already populated database. `ON_ERROR_STOP`
+makes an SQL error fail the command, and `pipefail` also detects decompression failures.
+
 ```bash
 # Stop lightstack (prevent writes during restore)
+set -euo pipefail
 docker compose -f deployments/docker-compose.yml stop lightstack
 
 # Restore from backup
-cat lightstack-backup.sql | docker exec -i lightstack-postgres psql -U lightstack lightstack
+docker exec -i lightstack-postgres psql -v ON_ERROR_STOP=1 -U lightstack lightstack < lightstack-backup.sql
+```
 
-# Or compressed:
-gunzip -c lightstack-backup.sql.gz | docker exec -i lightstack-postgres psql -U lightstack lightstack
+For a compressed dump instead, run:
 
+```bash
+set -euo pipefail
+gunzip -c lightstack-backup.sql.gz | docker exec -i lightstack-postgres psql -v ON_ERROR_STOP=1 -U lightstack lightstack
+```
+
+After the selected restore succeeds:
+
+```bash
 # Start lightstack
 docker compose -f deployments/docker-compose.yml start lightstack
 ```
 
 ### Configuration Backup
+
+**Backing storage also needs a backup.** A database dump does not include VM disks or
+image/volume bytes. Back up local `state_path` data consistently with the database,
+stopping guests or using a consistent storage snapshot. For RBD/S3, use the backend's
+backup procedures. Restore backing data before starting real-mode guests; database
+records alone cannot recover their disks. SQLite databases require their own consistent
+backup through `lightstack-migrate backup`.
 
 ```bash
 # Backup configuration
@@ -297,18 +329,23 @@ tar -czf lightstack-config-$(date +%Y%m%d).tar.gz deployments/ config/
 1. Install Lightstack on new system
 2. Restore configuration files
 3. Restore database from backup
-4. Start services
+4. Restore matching backing storage, then start services
 5. Verify all APIs respond
 6. Check resource counts
 
 ```bash
 # Recovery script
 #!/bin/bash
-set -e
+set -euo pipefail
+
+# Use a fresh recovery host/database and the Lightstack build matching the dump.
+# Verify the archive first; restore backing storage separately.
+BACKUP_ARCHIVE=/backups/lightstack/latest.sql.gz
+test -r "$BACKUP_ARCHIVE"
+gzip -t "$BACKUP_ARCHIVE"
 
 # 1. Setup
 cd /opt/lightstack
-docker compose -f deployments/docker-compose.yml down -v
 
 # 2. Restore config (from backup location)
 cp /backups/config/docker-compose.yml deployments/
@@ -316,18 +353,22 @@ cp /backups/config/lightstack.yaml config/
 
 # 3. Start database only
 docker compose -f deployments/docker-compose.yml up -d postgres
-sleep 10
+for attempt in {1..30}; do
+  if docker exec lightstack-postgres pg_isready -U lightstack >/dev/null; then break; fi
+  sleep 2
+done
+docker exec lightstack-postgres pg_isready -U lightstack >/dev/null
 
 # 4. Restore database
-gunzip -c /backups/lightstack/latest.sql.gz | docker exec -i lightstack-postgres psql -U lightstack lightstack
+gunzip -c "$BACKUP_ARCHIVE" | docker exec -i lightstack-postgres psql -v ON_ERROR_STOP=1 -U lightstack lightstack
 
 # 5. Start lightstack
 docker compose -f deployments/docker-compose.yml up -d lightstack
 
 # 6. Verify
-sleep 10
-curl http://localhost:35357/v3 || echo "ERROR: Keystone not responding"
-openstack token issue || echo "ERROR: Authentication failed"
+curl --fail --retry 30 --retry-connrefused --retry-delay 1 --max-time 5 http://localhost:35357/readyz
+source ~/.lightstack-env
+openstack token issue
 
 echo "Recovery complete!"
 ```
@@ -560,18 +601,18 @@ docker exec lightstack-postgres psql -U lightstack -d lightstack -c "
 ### Rotate JWT Secret
 
 ```bash
-# 1. Generate new secret
-NEW_SECRET=$(openssl rand -hex 32)
+# Generate once, persist securely for later recreations, and pass to the stack.
+export LIGHTSTACK_JWT_SECRET="$(openssl rand -hex 32)"
+docker compose -f deployments/docker-compose.yml up -d --no-deps --force-recreate lightstack
 
-# 2. Update config
-# Edit docker-compose.yml:
-# LIGHTSTACK_JWT_SECRET: "$NEW_SECRET"
-
-# 3. Restart lightstack
-docker compose -f deployments/docker-compose.yml restart lightstack
-
-# 4. All existing tokens invalidated - users must re-authenticate
+# Existing tokens must now be refused; users re-authenticate.
+openstack token issue
 ```
+
+Use the same secret on every node and recreate every affected container. Compose
+`restart` keeps the old container environment, so it cannot apply an environment-based
+rotation. For a mounted config file or a binary deployment, update that file and restart
+the process. Verify that an old token is rejected and a newly issued token works.
 
 ### Change Admin Password
 

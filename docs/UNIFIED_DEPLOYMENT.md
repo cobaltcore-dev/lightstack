@@ -248,12 +248,16 @@ openssl rand -base64 32   # JWT secret
 with a real `keystone.admin_password`, or rotate the seeded account through the API
 (`openstack user password set`). See [Changing the admin password](#changing-the-admin-password).
 
-**Horizon Secret Key** - Edit `horizon-config/local_settings`:
+**Horizon Secret Key** - Generate once and pass the same value to every worker:
 
-```python
-import secrets
-SECRET_KEY = secrets.token_hex(64)
+```bash
+export HORIZON_SECRET_KEY="$(openssl rand -hex 32)"
+docker compose -f docker-compose-horizon.yml up -d --no-deps --force-recreate horizon
 ```
+
+Persist the value securely for future recreations. The shipped settings read `SECRET_KEY`
+from the container environment; generating a value when settings import would give
+Apache workers different keys and cause intermittent CSRF/session failures.
 
 #### 2. Enable HTTPS
 
@@ -287,33 +291,26 @@ CSRF_COOKIE_SECURE = True
 
 #### 3. Real Mode (Linux Only)
 
-For production with actual VMs, set the modes in `lightstack.yaml` and mount it into the container (there are no environment variables for these settings):
+Use the [single-node installer](SINGLE_NODE_DEPLOYMENT.md) or the shipped
+`deployments/docker-compose-kvm.yml` for real VMs. Configure
+`/opt/lightstack/config/lightstack.yaml` (or `LIGHTSTACK_CONFIG_DIR`) with real Nova/Neutron
+modes, the database and secrets, and a `state_path` matching `LIGHTSTACK_STATE_PATH`.
+The host needs KVM/libvirt, a shared `/run/netns`, kernel modules and the storage root.
 
-```yaml
-# config/lightstack.yaml
-nova:
-  libvirt_mode: real        # "stub" or "real"
-neutron:
-  networking_mode: iptables  # "stub", "iptables", or "ebpf"
+```bash
+# On the prepared Linux host, from the repository root:
+docker compose -f deployments/docker-compose-kvm.yml up -d
 ```
 
-```yaml
-# docker-compose-horizon.yml
-services:
-  lightstack:
-    volumes:
-      - ../config/lightstack.yaml:/app/config/lightstack.yaml:ro
-      - /var/run/libvirt:/var/run/libvirt   # the socket's directory: survives a re-created socket
-    privileged: true  # Required for networking
-```
-
-**Prerequisites**:
-- libvirt + KVM installed on host
-- User has permissions for libvirt socket
+This stack uses host networking, mounts the entire state root at the same path inside
+and outside, shares network namespaces, and passes the mounted config explicitly.
+Setting real mode and mounting a libvirt socket in the Horizon stub stack does not
+provide those requirements. Connect Horizon separately with the
+[standalone Horizon guide](HORIZON_DEPLOYMENT.md#standalone-horizon-for-an-existing-cloud).
 
 ### Storage Backends
 
-Configure `cinder.storage_mode` and `glance.storage_mode` in a mounted `lightstack.yaml`, as shown in [Real Mode](#3-real-mode-linux-only). Glance additionally supports `LIGHTSTACK_GLANCE_STORAGE_MODE`; Cinder requires the config file.
+Configure `cinder.storage_mode` and `glance.storage_mode` in a mounted `lightstack.yaml`, as described in [Real Mode](#3-real-mode-linux-only). Glance additionally supports `LIGHTSTACK_GLANCE_STORAGE_MODE`; Cinder requires the config file.
 
 #### Local Storage (Default)
 

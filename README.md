@@ -131,7 +131,7 @@ Just as K3s removed heavyweight components from Kubernetes:
 **Quick Links**:
 - [Getting Started](docs/QUICKSTART.md) - 5-minute quick start
 - [Single-Node Deployment](docs/SINGLE_NODE_DEPLOYMENT.md) - Deploy with real KVM on one host
-- [Production Scaling](docs/SCALING.md) - Multi-node HA cluster (3-node to 10+)
+- [Multi-Node Evaluation](docs/SCALING.md) - Reference topology and validation limits
 - [Horizon Compatibility Report](docs/compatibility/HORIZON_COMPATIBILITY_REPORT.md) ⭐ **NEW** - Browser-level verification: dashboard **usable** for resource management after #532/#533 (findings F1–F18)
 - [Horizon Integration](docs/HORIZON_INTEGRATION.md) - Web dashboard integration architecture
 - [API Coverage Report](docs/API_COVERAGE_REPORT.md) - Superseded by [docs/blueprint.md](docs/blueprint.md)
@@ -141,7 +141,7 @@ Just as K3s removed heavyweight components from Kubernetes:
 |------|-------|------|
 | Quick Evaluation | [QUICKSTART](docs/QUICKSTART.md) → [QUICK_REFERENCE](docs/QUICK_REFERENCE.md) | 30 min |
 | Demo/POC | [SINGLE_NODE_DEPLOYMENT](docs/SINGLE_NODE_DEPLOYMENT.md) → [HORIZON_INTEGRATION](docs/HORIZON_INTEGRATION.md) | 1 day |
-| Production | [ARCHITECTURE](docs/ARCHITECTURE.md) → [SCALING](docs/SCALING.md) → [OPERATIONS](docs/OPERATIONS.md) | 1-2 weeks |
+| Multi-node evaluation | [ARCHITECTURE](docs/ARCHITECTURE.md) → [SCALING](docs/SCALING.md) → [OPERATIONS](docs/OPERATIONS.md) | Host validation required |
 
 ---
 
@@ -307,12 +307,11 @@ CONSOLE_TYPE = 'VNC'  # a Horizon CONSOLES key; 'novnc' is not one, and fails wi
 - 15-20 minute automated installation
 - See [scripts/README.md](scripts/README.md) for usage
 
-**Production Multi-Node Deployment (For Scaling)** ⭐ NEW:
+**Multi-Node Evaluation**:
 - See [docs/SCALING.md](docs/SCALING.md)
-- Scale from 3-node HA cluster to 10+ node production
-- High availability with HAProxy + Keepalived + Patroni
-- Shared storage with Ceph, VXLAN multi-node networking
-- Load balancing, monitoring, backup, disaster recovery
+- Reference topology, native Ceph build and per-node configuration
+- External database/storage and separate API load-balancer requirements
+- Cross-node guest networking and failover remain gated on issue #52
 
 **Upgrading lightstack**: see [docs/UPGRADING.md](docs/UPGRADING.md).
 
@@ -554,7 +553,7 @@ Contributions welcome! See `docs/CONTRIBUTING.md` for guidelines.
 ### Deployment Guides
 - **[Unified Deployment](docs/UNIFIED_DEPLOYMENT.md)** - lightstack + Horizon in one command
 - **[Single-Node Deployment](docs/SINGLE_NODE_DEPLOYMENT.md)** ⭐ NEW - Real KVM on one host (demos/POC)
-- **[Production Scaling](docs/SCALING.md)** ⭐ NEW - Multi-node HA cluster (3-node to 10+)
+- **[Multi-Node Evaluation](docs/SCALING.md)** - Reference topology and validation limits
 - **[Docker Deployment](docs/DOCKER_DEPLOYMENT.md)** - Container-specific guide
 - **[Multi-Architecture](docs/MULTIARCH.md)** - ARM64 and AMD64 support
 
